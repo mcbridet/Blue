@@ -590,7 +590,7 @@ static void test_machines(struct launcher *l)
 	CHECK(!strcmp(f->machine.name, "Mac OS 9"));
 
 	/* a copy: what the one chosen has, with an NVRAM of its own that has what the first's had */
-	char nvram[700];
+	char nvram[SETTINGS_PATH];
 	snprintf(nvram, sizeof nvram, "%s", f->machine.nvram);
 	CHECK(nvram[0]);
 	FILE *n = fopen(nvram, "w");
