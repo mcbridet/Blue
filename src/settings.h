@@ -22,8 +22,9 @@
  * [drives] (disk, cdrom and floppy images, one to a line, in order, and
  * share, a folder), [display] (scale, integer-scale, status-bar),
  * [network] (net, modem, modem-phonebook, modem-listen, and a forward line for
- * each host port forwarded to the guest: "tcp 8080 80") and [usb] (a device
- * line for each host device connected at startup: "046d:c077 Name");
+ * each host port forwarded to the guest: "tcp 8080 80"), [usb] (a device
+ * line for each host device connected at startup: "046d:c077 Name") and [serial] (port, the
+ * host serial device the Mac's serial port is on: "/dev/cu.usbserial-1410", or "pty");
  * switches are "on" or "off".
  * More machines are [machine NAME] sections, each with all of those lines
  * (see settings_machine_choose()), and [recent] has the disk, cdrom, floppy and
@@ -61,6 +62,7 @@
 #define SETTINGS_USB_SPEC 24            /* a device: VID:PID, or BUS-PORT (usbhost_info's id), with its end */
 #define SETTINGS_USB_NAME 64            /* ... and what it was called when it was chosen */
 #define SETTINGS_LISTEN 64              /* the modem's "[ADDRESS:]PORT" to answer on, with its end */
+#define SETTINGS_SERIAL 256             /* the host's serial device for the Mac's serial port, with its end (SERIAL_PATH) */
 
 /* A drive of the machine's: a disk image, or a CD-ROM drive with an image in it, or none (path "") */
 struct settings_drive {
@@ -103,6 +105,7 @@ struct settings_machine {
 	unsigned forwards;              /* [network] forward: host ports for the guest to serve on */
 	struct settings_forward forward[SETTINGS_FORWARDS];
 	char modem_listen[SETTINGS_LISTEN];     /* [network] modem-listen: "[ADDRESS:]PORT" calls come in on ("": none) */
+	char serial[SETTINGS_SERIAL];   /* [serial] port: the host device the Mac's serial port is on, or "pty" ("": the Mac has none) */
 	unsigned usbs;                  /* [usb] device: the host's devices connected at startup, in port order */
 	struct settings_usb usb[SETTINGS_USBS];
 };

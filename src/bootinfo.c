@@ -113,8 +113,9 @@ static void interrupt_set(struct dt_node *n, const uint32_t *sources, unsigned c
  * whose compatible names "cobalt" too, which the legacy one does here (8.5's
  * wants chrp,es2 alone; see findings.md).
  */
-static void escc_channel(struct dt_node *escc, bool a, bool legacy, bool index)
+static void escc_channel(struct dt_node *escc, const struct bootinfo_machine *hw, bool a, bool legacy)
 {
+	const bool index = hw->interrupt_index;
 	struct dt_node *ch = dt_add_node(escc, a ? "ch-a" : "ch-b");
 	const uint32_t control = legacy ? MACIO_SCC + (a ? 2u : 0) : MACIO_ESCC + (a ? 0x20u : 0);
 	const uint32_t data = legacy ? control + 4 : control + 0x10;
@@ -142,7 +143,7 @@ static void escc_channel(struct dt_node *escc, bool a, bool legacy, bool index)
 	dt_prop(ch, "slot-names", slot, a ? 10 : 9);
 }
 
-static void escc_node(struct dt_node *mio, bool legacy, bool index)
+static void escc_node(struct dt_node *mio, const struct bootinfo_machine *hw, bool legacy)
 {
 	static const char compatible[] = "escc\0CHRP,es0";
 	struct dt_node *escc = dt_add_node(mio, legacy ? "escc-legacy" : "escc");
@@ -156,8 +157,9 @@ static void escc_node(struct dt_node *mio, bool legacy, bool index)
 	dt_prop_u32(escc, "#address-cells", 1);
 	dt_prop_u32(escc, "#size-cells", 1);
 	dt_prop_empty(escc, "ranges");
-	escc_channel(escc, true, legacy, index);
-	escc_channel(escc, false, legacy, index);
+	if (hw->modem)
+		escc_channel(escc, hw, true, legacy);
+	escc_channel(escc, hw, false, legacy);
 }
 
 static void pci_ids(struct dt_node *n, uint32_t vendor, uint32_t device, uint32_t class_code, uint32_t rev)
@@ -350,8 +352,8 @@ static struct dt_node *build_tree(const struct bootinfo_machine *hw, unsigned *p
 	dt_prop_str(pm, "mgt-kind", "min-consumption-pwm-led");
 
 	if (hw->escc) {
-		escc_node(mio, true, hw->interrupt_index);
-		escc_node(mio, false, hw->interrupt_index);
+		escc_node(mio, hw, true);
+		escc_node(mio, hw, false);
 	}
 
 	/*

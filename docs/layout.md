@@ -11,7 +11,7 @@ src/      be.h, lzss.c, rom.c + parcels.c, mem.c (flat 4 GB guest space, its pag
           Services, NanoKernel 2's), priv.c (supervisor mode: the skeleton key),
           bootinfo.c + devtree.c (Trampoline replacement, device tree),
           rtas.c (clock/NVRAM/power/PCI configuration), mmio.c, macio.c,
-          dbdma.c, via.c, cuda.c, adb.c, scc.c (serial), burgundy.c (sound), ohci.c (USB), pci.c
+          dbdma.c, via.c, cuda.c, adb.c, scc.c (serial), serial.c (the Mac's serial port, on the host's), burgundy.c (sound), ohci.c (USB), pci.c
           (configuration space), nvram.c (devices), pad.c (game
           controllers as the keyboard and mouse), settings.c (Blue's
           settings file: the pads' mappings, sound input), wheel.c (the scroll wheel's

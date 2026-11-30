@@ -13,8 +13,11 @@
 #include "machinecfg.h"
 #include "net.h"
 #include "say.h"
+#include "serial.h"
 #include "usbhost.h"
 #include "welcome.h"
+
+_Static_assert(UI_LAUNCH_SERIAL_PATH == SERIAL_PATH, "the UI's serial device is the serial port's");
 
 #define NO_CHOOSER "This computer has no file chooser to ask with (Blue uses zenity's or kdialog's): drop it on this " \
 		   "window instead."
@@ -671,6 +674,9 @@ static void describe_devices(struct launcher *l, struct ui_launcher *out)
 		out->forward[k].guest_port = f->guest_port;
 	}
 	snprintf(out->modem_listen, sizeof out->modem_listen, "%s", m->modem_listen);
+	say(out->serial, sizeof out->serial, "%s", m->serial);
+	out->serials = l->serials;
+	memcpy(out->serial_name, l->serial_name, sizeof out->serial_name);
 	describe_usb(l, out);
 	if (!l->net_looked) {
 		l->net_ok = net_available(l->net_why, sizeof l->net_why);
@@ -763,6 +769,32 @@ static const char *modem_listen(struct launcher *l, const char *text)
 	if (spec[0] && !settings_listen_ok(spec, why, sizeof why))
 		return why;
 	say(l->file->machine.modem_listen, sizeof l->file->machine.modem_listen, "%s", spec);
+	return NULL;
+}
+
+/* The host's serial devices, listed again for the Devices page */
+static void serial_refresh(struct launcher *l)
+{
+	static char names[UI_LAUNCH_SERIALS][SERIAL_PATH];
+	l->serials = serial_list(names, UI_LAUNCH_SERIALS);
+	for (unsigned k = 0; k < l->serials; k++)
+		say(l->serial_name[k], sizeof l->serial_name[k], "%s", names[k]);
+}
+
+/* The host device the Mac's serial port is on, typed or chosen ("" for none) */
+static const char *serial_set(struct launcher *l, const char *text)
+{
+	static char why[200];
+	char spec[SETTINGS_SERIAL + 8];
+	while (*text == ' ')
+		text++;
+	say(spec, sizeof spec, "%s", text);
+	size_t n = strlen(spec);
+	while (n && spec[n - 1] == ' ')
+		spec[--n] = '\0';
+	if (spec[0] && !serial_spec_ok(spec, why, sizeof why))
+		return why;
+	say(l->file->machine.serial, sizeof l->file->machine.serial, "%s", spec);
 	return NULL;
 }
 
@@ -919,7 +951,13 @@ const char *launcher_do(struct launcher *l, enum ui_launch_what what, int index,
 		break;
 	case UI_LAUNCH_USB_REFRESH:
 		usb_refresh(l);
+		serial_refresh(l);
 		return NULL;                    /* (nothing changed in the machine: nothing to keep or say) */
+	case UI_LAUNCH_SERIAL:
+		if (!path)
+			return NULL;
+		msg = serial_set(l, path);
+		break;
 	case UI_LAUNCH_CHOOSE_FILE:
 	case UI_LAUNCH_SET_FILE:
 		if (index < 0 || index >= UI_FILES)

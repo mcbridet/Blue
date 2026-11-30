@@ -19,6 +19,7 @@
 #include "ppc.h"
 #include "rom.h"
 #include "rtas.h"
+#include "serial.h"
 #include "settings.h"
 #include "share.h"
 #include "startup.h"
@@ -108,7 +109,11 @@ static int usage(void)
 		"                               in real time, a connection to this port is a call\n"
 		"                               to the modem: it rings (ATA, or S0 answers)\n"
 		"      --modem-phonebook <file> numbers the modem dials: lines of\n"
-		"                               \"NUMBER HOST:PORT [telnet|raw]\"\n");
+		"                               \"NUMBER HOST:PORT [telnet|raw]\"\n"
+		"      --serial <device>        in real time, the Mac has a serial port (where the iMac's\n"
+		"                               infrared port was) on this host serial device, as\n"
+		"                               /dev/cu.usbserial-1410 or /dev/ttyUSB0; \"pty\" makes\n"
+		"                               a pseudo-terminal for other programs to open\n");
 	fprintf(stderr,
 		"      --no-gpu                 the guest tools' 3D engine draws in software (in real\n"
 		"                               time it draws with the GPU, if there's OpenGL 3.3)\n"
@@ -764,6 +769,13 @@ static int cmd_boot(int argc, char **argv)
 				return 2;
 			}
 			opt.modem_listen = argv[++k];
+		} else if (strcmp(argv[k], "--serial") == 0 && k + 1 < argc) {
+			char why[200];
+			if (!serial_spec_ok(argv[k + 1], why, sizeof why)) {
+				fprintf(stderr, "--serial %s: %s\n", argv[k + 1], why);
+				return 2;
+			}
+			opt.serial = argv[++k];
 		} else if (strcmp(argv[k], "--modem-phonebook") == 0 && k + 1 < argc) {
 			opt.modem_phonebook = argv[++k];
 		} else if (strcmp(argv[k], "--no-gpu") == 0) {

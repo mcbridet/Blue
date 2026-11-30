@@ -218,7 +218,7 @@ that changes. A ROM file or phone book that's gone stops Start, as an image does
 and says to choose another or clear it in Files.
 
 <p align="center">
-  <img src="images/launcher-devices.png" width="420" alt="The launcher's Devices page: the ports forwarded to the Mac, the port its modem answers calls on, the computer's USB devices with some ticked, and the network in words">
+  <img src="images/launcher-devices.png" width="420" alt="The launcher's Devices page: the ports forwarded to the Mac, the port its modem answers calls on, the serial device its serial port is on, the computer's USB devices with some ticked, and the network in words">
 </p>
 
 <p align="center">
@@ -226,9 +226,10 @@ and says to choose another or clear it in Files.
 </p>
 
 **The Devices page** (`launch_devices()`, and `forward_dialog()` for a port to
-forward): what the Mac meets of your computer, three things kept with the machine
-(`struct settings_machine`: `forward`, `modem_listen` and `usb`), and the network's
-state in words.
+forward): what the Mac meets of your computer, four things kept with the machine
+(`struct settings_machine`: `forward`, `modem_listen`, `serial` and `usb`), and the network's
+state in words. It's the tallest page, and sets `LAUNCH_PAGE`, the height they all have (the
+list of ports forwarded shows two rows, and scrolls).
 - *Ports forwarded to the Mac* (`UI_LAUNCH_FORWARD_ADD` with the text `tcp 8080 80`,
   `UI_LAUNCH_FORWARD_REMOVE` with the row). The box asks for TCP or UDP, the two
   ports and whether other computers may connect; the launcher parses the text
@@ -240,6 +241,12 @@ state in words.
 - *Modem answers calls on* (`UI_LAUNCH_MODEM_LISTEN`): `[ADDRESS:]PORT` as
   `--modem-listen` has it (`settings_listen_ok()`), or none. Like the other things
   the modem is made with, a change is for the Mac's next start (`machinecfg_restart_needed()`).
+- *Serial port on* (`UI_LAUNCH_SERIAL`): the host device the Mac's serial port is on, typed (a
+  device's path, or `pty`, a pseudo-terminal Blue makes: `serial_spec_ok()`), or chosen from
+  **Choose...**, which lists "none", a pseudo-terminal and the host's serial devices
+  (`serial_list()`, listed again with the USB devices' Refresh), the current one ticked. The Mac has
+  the port in its device tree from the start, so a change is for the next start too. In a run
+  the field's tooltip says what the port is on, or why it has no device, which Settings also says once.
 - *USB devices* (`UI_LAUNCH_USB_SET` with a row's spec, `UI_LAUNCH_USB_REFRESH`): the
   rows are your computer's devices (listed by a source: the launcher's own libusb before a
   Mac, started when the page is first shown and let go of before the Mac starts; in a
@@ -311,7 +318,7 @@ and clicks and types at them: the places are from the pictures, which
 for a high-density display, as the README's is). `build/blue-tests launcher`
 makes what's done in the launcher into the machine (the limits, what's
 kept, images dropped, new disks, the files, what was used lately, the machines,
-the ports forwarded, the modem's address and the USB devices (from a source of the test's),
+the ports forwarded, the modem's address, the serial port's device and the USB devices (from a source of the test's),
 when the startup disk is looked at again,
 and the machine of a run: see below) and runs the whole in a window of SDL's
 dummy video driver, clicked with mouse events pushed to SDL. `build/blue-tests

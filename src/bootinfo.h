@@ -110,7 +110,8 @@ struct bootinfo_machine {
 	bool settings;                  /* ... with Open Firmware's settings (/options, /openprom), */
 	const char *boot_device;        /* ... boot-device among them, from NVRAM (NULL: unset) */
 	unsigned first_disk;            /* the disk whose node comes first (the others in order): Mac OS drives them so */
-	bool escc;                      /* the SCC's channels, the modem's and the infrared's (see nk.c) */
+	bool escc;                      /* the SCC's channels (see nk.c): the modem's, and channel B, which the iMac had the infrared port on */
+	bool modem;                     /* ... channel A is there, the modem's (a Mac with a serial port and no modem has only B) */
 };
 
 struct bootinfo {

@@ -78,6 +78,8 @@ struct ui {
 	bool devices_shown;
 	char listen_text[UI_LAUNCH_LISTEN];
 	char listen_seen[UI_LAUNCH_LISTEN];     /* ... and as the machine had it (the field follows it when it changes) */
+	char serial_text[UI_LAUNCH_SERIAL_PATH];        /* the Devices page's field for the Mac's serial port */
+	char serial_seen[UI_LAUNCH_SERIAL_PATH];
 	/* ... and the box for a forwarded port: its kind, the two ports as they're typed, and who may connect */
 	unsigned forward_kind;
 	char forward_host[8], forward_guest[8];
@@ -1367,7 +1369,7 @@ static enum ui_action prompt(struct ui *u, const struct ui_state *s, const struc
 /* ---- the launcher ------------------------------------------------------------------ */
 
 #define LAUNCH_WIDTH 540.0f             /* its contents' width ... */
-#define LAUNCH_PAGE 268.0f              /* ... and a page's height (the tallest's: the box keeps its size) */
+#define LAUNCH_PAGE 273.0f              /* ... and a page's height (the tallest's, the Devices': the box keeps its size) */
 #define LAUNCH_NUMBER 20.0f             /* a drive's number, then its kind, then its image */
 #define LAUNCH_KIND 66.0f
 #define LAUNCH_CHANGE 76.0f             /* (the buttons at a row's end) */
@@ -2150,6 +2152,74 @@ static bool device_heading(const char *title, const char *label, float width, bo
 	return pressed;
 }
 
+/* "Serial port on", its device (typed, or chosen from what the host has) */
+static void serial_row(struct ui *u, const struct ui_launcher *l)
+{
+	const float pad = ImGui::GetStyle().WindowPadding.x;
+	const float choose = 92;
+	line_text_at(ImGui::GetCursorPosX(), ImGui::GetCursorPosY());
+	ImGui::TextUnformatted("Serial port on");
+	ImGui::SameLine();
+	ImGui::SetCursorPosY(ImGui::GetCursorPosY() - (BUTTON_HEIGHT - ImGui::GetFontSize()) / 2);
+	ImGui::SetCursorPosX(pad + 196);
+	if (text_field("##serial", u->serial_text, sizeof u->serial_text, LAUNCH_WIDTH - 196 - choose - 8))
+		launch(u, UI_LAUNCH_SERIAL, 0, 0, u->serial_text);
+	char about[700];
+	snprintf(about, sizeof about, "%s%sThe Mac's serial port, where the iMac had its infrared port, is on this serial device of "
+		 "your computer's (a USB serial adapter: /dev/cu.usbserial-1410, /dev/ttyUSB0), or \"pty\": a pseudo-terminal Blue makes "
+		 "for other programs to open. Empty: the Mac has no serial port. Takes effect when the Mac restarts",
+		 l->serial_info, l->serial_info[0] ? "\n\n" : "");
+	tip(about);
+	ImGui::SameLine(0, 8);
+	const ImVec2 at = ImGui::GetCursorScreenPos();
+	ImGui::PushID("serial");
+	if (button("Choose" ELLIPSIS, choose))
+		ImGui::OpenPopup("##serials");
+	tip("The serial devices your computer has, or a pseudo-terminal, or none");
+	const float width = 330;
+	ImGui::SetNextWindowPos(ImVec2(at.x + choose - width, at.y + BUTTON_HEIGHT));
+	ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0, 2));
+	ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(0, 0));
+	if (ImGui::BeginPopup("##serials", ImGuiWindowFlags_NoNav)) {
+		struct row {
+			const char *label, *spec;
+		};
+		row rows[UI_LAUNCH_SERIALS + 2];
+		unsigned n = 0;
+		rows[n++] = { "None: the Mac has no serial port", "" };
+		rows[n++] = { "A pseudo-terminal (other programs open it)", "pty" };
+		for (unsigned k = 0; k < l->serials && n < UI_LAUNCH_SERIALS + 2; k++)
+			rows[n++] = { l->serial_name[k], l->serial_name[k] };
+		bool chosen = false;
+		for (unsigned k = 0; k < n; k++) {
+			ImVec2 at_row;
+			ImGui::PushID((int)k);
+			const bool hovered = list_row("##serial", width, false, &at_row);
+			ImDrawList *p = ImGui::GetWindowDrawList();
+			if (hovered)
+				p->AddRectFilled(at_row, ImVec2(at_row.x + width, at_row.y + BROWSE_ROW), ACCENT_LIGHT);
+			if (!strcmp(rows[k].spec, l->serial)) {         /* (the one now: ticked) */
+				const ImVec2 t[] = { ImVec2(at_row.x + 7, at_row.y + 9), ImVec2(at_row.x + 10, at_row.y + 12),
+						     ImVec2(at_row.x + 15, at_row.y + 5) };
+				p->AddPolyline(t, 3, ACCENT, 2.0f);
+			}
+			char text[UI_LAUNCH_SERIAL_PATH + 8];
+			p->AddText(snap(ImVec2(at_row.x + 22, at_row.y + (BROWSE_ROW - ImGui::GetFontSize()) / 2)), INK,
+				   fit(text, sizeof text, rows[k].label, width - 30, 6));
+			if (hovered && ImGui::IsMouseClicked(0)) {
+				launch(u, UI_LAUNCH_SERIAL, 0, 0, rows[k].spec);
+				chosen = true;
+			}
+			ImGui::PopID();
+		}
+		if (chosen)
+			ImGui::CloseCurrentPopup();
+		ImGui::EndPopup();
+	}
+	ImGui::PopStyleVar(2);
+	ImGui::PopID();
+}
+
 static void launch_devices(struct ui *u, const struct ui_launcher *l)
 {
 	const float pad = ImGui::GetStyle().WindowPadding.x;
@@ -2160,6 +2230,10 @@ static void launch_devices(struct ui *u, const struct ui_launcher *l)
 	if (strcmp(l->modem_listen, u->listen_seen)) {          /* (the machine's changed: the field follows it) */
 		snprintf(u->listen_seen, sizeof u->listen_seen, "%s", l->modem_listen);
 		snprintf(u->listen_text, sizeof u->listen_text, "%s", l->modem_listen);
+	}
+	if (strcmp(l->serial, u->serial_seen)) {
+		snprintf(u->serial_seen, sizeof u->serial_seen, "%s", l->serial);
+		snprintf(u->serial_text, sizeof u->serial_text, "%s", l->serial);
 	}
 
 	/* the host's ports that go to the Mac's, so that Mac OS can serve */
@@ -2172,7 +2246,7 @@ static void launch_devices(struct ui *u, const struct ui_launcher *l)
 	}
 	tip("A connection to a port of your computer goes on to the Mac, so that Mac OS can serve: a web server, FTP, "
 	    "file sharing over IP. They take effect at once in a Mac that's running");
-	device_list_begin("##forwards", 3, DEVICE_ROW);
+	device_list_begin("##forwards", 2, DEVICE_ROW);
 	{
 		const float w = ImGui::GetContentRegionAvail().x;
 		if (!l->forwards) {
@@ -2213,6 +2287,9 @@ static void launch_devices(struct ui *u, const struct ui_launcher *l)
 	    "port, or ADDRESS:PORT (127.0.0.1:2323: this computer only); empty: none. Takes effect when the Mac restarts");
 	beside_buttons();
 	ImGui::TextDisabled("a port, or address:port");
+
+	/* the Mac's serial port, where the iMac had its infrared port: a serial device of the host's (opened when the Mac starts) */
+	serial_row(u, l);
 	separator();
 
 	/* the host's USB devices the Mac connects when it starts (and now, in a run) */

@@ -106,7 +106,7 @@ inside Mac OS X. Blue owes a lot to the first two (see
 | **Disk images** | Dropped on the window or inserted from the menu: CD images in most formats, compressed `.dmg` and Disk Copy images, floppies | Uncompressed images, and one at a time dropped in as a CD | Raw and QEMU's own formats, changed from a menu | Mac OS X's |
 | **Shared folders** | A folder of yours as a disk, its changes written back when Mac OS shuts down or puts it away, and offered again with yours | A folder as a live disk, though programs can't run from it | Separate experimental drivers | Mac OS X's disks, directly |
 | **Networking** | TCP/IP through its NAT, with port forwarding, so Mac OS can serve | TCP/IP through its NAT, with port forwarding; AppleTalk with extra setup, on some hosts | TCP/IP through its NAT, with port forwarding; AppleTalk through bridged networking, run as root | Mac OS X's, AppleTalk included |
-| **Modem** | The iMac's internal modem, its calls going over the internet | The modem and printer ports passed to the host's serial ports; no modem of its own | A host serial port, through an emulated USB serial adapter and FTDI's driver; no modem of its own | Mac OS X's dial-up connection, for internet programs; terminal and fax programs can't use the modem |
+| **Modem** | The iMac's internal modem, its calls going over the internet; and a serial port, on a serial device of your computer's | The modem and printer ports passed to the host's serial ports; no modem of its own | A host serial port, through an emulated USB serial adapter and FTDI's driver; no modem of its own | Mac OS X's dial-up connection, for internet programs; terminal and fax programs can't use the modem |
 | **Game controllers** | Gamepads, as keys or through InputSprocket | No | A USB gamepad, passed through | Unreliable |
 | **USB devices** | Passed through from the host, at USB 1.1 speeds, for Mac OS's drivers or their makers' | No | Passed through from the host | Through Mac OS X |
 | **Pippin titles** | Yes | No | No | No |
@@ -221,7 +221,7 @@ too (see [Starting the same machine each time](#starting-the-same-machine-each-t
 #### Devices
 
 <p align="center">
-  <img src="docs/images/launcher-devices.png" width="560" alt="The launcher's Devices page: ports forwarded to the Mac (TCP 8080 and UDP 5000), the port the modem answers calls on, the computer's USB devices with two ticked to connect at startup, and how the Mac's network is">
+  <img src="docs/images/launcher-devices.png" width="560" alt="The launcher's Devices page: ports forwarded to the Mac (TCP 8080 and UDP 5000), the port the modem answers calls on, the serial device the Mac's serial port is on, the computer's USB devices with two ticked to connect at startup, and how the Mac's network is">
 </p>
 
 - **Ports forwarded to the Mac:** **Add...** asks for TCP or UDP, a port of your
@@ -232,6 +232,9 @@ too (see [Starting the same machine each time](#starting-the-same-machine-each-t
 - **Modem answers calls on:** a port, or `ADDRESS:PORT`, for the modem to ring on
   when something connects to it (see [The modem](#the-modem)); kept with the Mac,
   it takes effect when the Mac starts.
+- **Serial port on:** a serial device of your computer's, or `pty`, for the Mac's
+  serial port (see [The serial port](#the-serial-port)); **Choose...** lists the
+  devices your computer has. Kept with the Mac; it takes effect when the Mac starts.
 - **USB devices:** your computer's devices, with a tick beside each for the Mac
   to connect when it starts (it has two ports), by the device's IDs, so
   the same device is found again wherever it's plugged in. A device that was
@@ -410,9 +413,9 @@ What it keeps is what the options say about the Mac and its window: the
 drives in order (`--disk`, `--cdrom`, `--cdrom-drive`), the floppies, the
 shared folder, `--ram`, `--rom`, `--nvram`, `--scale`, `--integer-scale`,
 `--no-status-bar`, `--no-net`, `--no-modem`, `--modem-phonebook`,
-`--no-sound` and `--no-gpu`, the `--forward` ports, `--modem-listen`'s port and
-the `--usb` devices, with the saved machine's for whatever the options leave
-out. Paths are kept whole, from where you were. Options
+`--no-sound` and `--no-gpu`, the `--forward` ports, `--modem-listen`'s port,
+`--serial`'s device and the `--usb` devices, with the saved machine's for
+whatever the options leave out. Paths are kept whole, from where you were. Options
 you give when you start it come first, one by one: `blue boot --ram 64` starts
 the saved machine with 64 MB, and `--disk`, `--cdrom` or `--cdrom-drive`
 replace all its drives (so does `--floppy` its floppies). An option that
@@ -452,6 +455,10 @@ modem-listen = 127.0.0.1:2323
 # Mac's (this computer only, unless it says an address: 0.0.0.0:8080 is all of them)
 forward = tcp 8080 80
 forward = udp 0.0.0.0:5000 5000
+
+[serial]
+# the serial device of your computer the Mac's serial port is on (or "pty")
+port = /dev/cu.usbserial-1410
 
 [usb]
 # devices of your computer the Mac connects when it starts: VID:PID, or where it's
@@ -1001,6 +1008,38 @@ port to, rather than a 56K line's. Blue's menu shows the call and can hang
 it up; `--no-modem` leaves the modem out. The commands are the usual Hayes
 ones: see [docs/devices.md](docs/devices.md#the-modem).
 
+### The serial port
+
+The iMac has no serial port, but its serial controller has a second channel,
+where its infrared port was, and Blue gives that to the Mac as one, on a
+serial device of your computer's: for what used to plug into a Mac's serial
+port, such as a terminal, a MIDI interface or lab equipment. The Mac has it
+when you choose a device, with `--serial` or in the [Devices](#devices) page, and
+it takes effect when the Mac starts.
+
+- **A serial device:** `--serial /dev/cu.usbserial-1410` on a Mac, `--serial
+  /dev/ttyUSB0` on Linux (**Choose...** lists the ones your computer has).
+  Mac OS sets the port's speed, data bits, parity and stop bits as a program asks,
+  and Blue sets the device to the same. The Mac's DTR and RTS go to the device's
+  lines, and the device's DCD and CTS to the Mac's.
+- **A pseudo-terminal:** `--serial pty` makes one, and says its name
+  (`/dev/ttys004`). Another program opens it to talk to the Mac as to a serial
+  device (`screen /dev/ttys004`, or `socat` to join it to anything else). It keeps
+  its name while Blue runs, through restarts and Apply Now.
+- **What Mac OS makes of it:** programs that open the Mac's second serial driver
+  (`.BOut` and `.BIn`) are talking to the device. Mac OS's own panels still take it
+  for the infrared port: AppleTalk's Connect via lists it as Infrared Port (IrDA),
+  and the Chooser's serial printers say they have no printer port.
+
+The serial port works in real time only (the window, or `--headless
+--realtime`), as the modem and the network do, and the Mac has one. Linux
+takes the usual speeds up to 230,400 bits a second; macOS takes any its driver
+does. A device that leaves CTS low, as some adapters do with nothing plugged into
+them, holds up a program that waits for it. If the device goes away, the Mac keeps
+its port with nothing behind it, and says so in Settings: restart the Mac to
+connect it again. On Linux your user has to be allowed to open the device (the
+`dialout` group, usually). More in [docs/devices.md](docs/devices.md#the-serial-port).
+
 ### USB devices
 
 Your computer's own USB devices can be passed through to Mac OS, as UTM
@@ -1216,6 +1255,12 @@ or CI), `blue boot` says so and stops: run it with `--headless`.
 | `--modem-listen [ADDRESS:]PORT` | A connection to this port is a call to the modem: it rings. |
 | `--modem-phonebook FILE` | Numbers the modem dials: lines of `NUMBER HOST:PORT`. |
 
+**The serial port**
+
+| Option | What it does |
+|---|---|
+| `--serial DEVICE` | The Mac has a serial port (where the iMac's infrared port was), on this serial device of your computer's (`/dev/cu.usbserial-1410`, `/dev/ttyUSB0`), or on a pseudo-terminal Blue makes (`pty`); real time only (see [The serial port](#the-serial-port)). |
+
 **USB**
 
 | Option | What it does |
@@ -1406,6 +1451,16 @@ Mac OS drivers in Mac OS (Mac OS 8.5 has no driver for USB disks at all).
   refused); `NO CARRIER`, that the host didn't answer or its name didn't
   resolve (either, after `ATX0` to `ATX2`). A Blue already in a call
   answers another and hangs it up at once.
+
+### The Mac's serial port has no device
+
+Blue says why in the terminal, and in Settings (Devices, with the pointer on
+the serial port's field): the device isn't there (is the adapter plugged in?),
+Blue isn't allowed to open it (on Linux, join the group that owns it, `dialout`
+usually, and log in again), or another program has it. Then restart the Mac: it
+tries again. The port is for real time only (not `--headless` unless
+`--realtime` is given too). A program that waits for CTS waits if the device
+leaves it low: see [The serial port](#the-serial-port).
 
 ### Blue says "no JIT"
 

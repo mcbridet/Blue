@@ -206,6 +206,7 @@ static void add_devices(struct ui_launcher *l)
 	l->forward[0] = (struct ui_launch_forward){ false, "127.0.0.1", 8080, 80 };
 	l->forward[1] = (struct ui_launch_forward){ true, "0.0.0.0", 5000, 5001 };
 	snprintf(l->modem_listen, sizeof l->modem_listen, "2323");
+	snprintf(l->serial, sizeof l->serial, "/dev/cu.usbserial-1410");
 	l->usbs = 4;
 	l->usb[0] = (struct ui_launch_usb){ "046d:c077", "Logitech USB Receiver", "046d:c077, low speed", "", true, true, false, false };
 	l->usb[1] = (struct ui_launch_usb){ "0781:5581", "SanDisk Ultra", "0781:5581, full speed", "", true, false, false, true };
@@ -843,13 +844,50 @@ static void test_devices_box(struct scene *c)
 	did = click_launcher(c, &s, 581, 226);
 	CHECK(DID(did, UI_LAUNCH_FORWARD_REMOVE, 1, 0));
 	/* the modem's address: typed after what's there, Return says it, leaving the field does too */
-	CHECK(click_launcher(c, &s, 400, 268).action == UI_NONE);
+	CHECK(click_launcher(c, &s, 400, 245).action == UI_NONE);
 	scene_draw(c, &s, 2);
 	press(c, &s, UI_KEY_END);
 	type(c, &s, "5");
 	did = commit(c, &s);
 	CHECK(DID(did, UI_LAUNCH_MODEM_LISTEN, 0, 0) && !strcmp(did.e.text, "23235"));
 	scene_draw(c, &s, 3);
+	/* the Mac's serial port: a device typed, or one chosen from what the host has */
+	snprintf(l.serial_name[0], sizeof l.serial_name[0], "/dev/cu.usbserial-1410");
+	snprintf(l.serial_name[1], sizeof l.serial_name[1], "/dev/cu.Keyspan-2");
+	l.serials = 2;
+	scene_draw(c, &s, 3);
+	CHECK(click_launcher(c, &s, 400, 271).action == UI_NONE);
+	scene_draw(c, &s, 2);
+	press(c, &s, UI_KEY_END);
+	type(c, &s, "2");
+	did = commit(c, &s);
+	CHECK(DID(did, UI_LAUNCH_SERIAL, 0, 0) && !strcmp(did.e.text, "/dev/cu.usbserial-14102"));
+	scene_draw(c, &s, 3);
+	CHECK(click_launcher(c, &s, 574, 271).action == UI_NONE);               /* (Choose...) */
+	scene_draw(c, &s, 4);
+	shot(c, "launcher-devices-serial");
+	did = click_launcher(c, &s, 400, 310);                                  /* (a pseudo-terminal) */
+	CHECK(DID(did, UI_LAUNCH_SERIAL, 0, 0) && !strcmp(did.e.text, "pty"));
+	scene_draw(c, &s, 3);
+	CHECK(click_launcher(c, &s, 574, 271).action == UI_NONE);
+	scene_draw(c, &s, 4);
+	did = click_launcher(c, &s, 400, 328);                                  /* (a device of the host's) */
+	CHECK(DID(did, UI_LAUNCH_SERIAL, 0, 0) && !strcmp(did.e.text, "/dev/cu.usbserial-1410"));
+	scene_draw(c, &s, 3);
+	CHECK(click_launcher(c, &s, 574, 271).action == UI_NONE);
+	scene_draw(c, &s, 4);
+	did = click_launcher(c, &s, 400, 292);                                  /* (none) */
+	CHECK(DID(did, UI_LAUNCH_SERIAL, 0, 0) && !strcmp(did.e.text, ""));
+	scene_draw(c, &s, 3);
+	/* the machine has another: the field follows it, and the list ticks it */
+	snprintf(l.serial, sizeof l.serial, "/dev/cu.Keyspan-2");
+	scene_draw(c, &s, 4);
+	CHECK(click_launcher(c, &s, 574, 271).action == UI_NONE);
+	scene_draw(c, &s, 4);
+	shot(c, "launcher-devices-serial-set");
+	press(c, &s, UI_KEY_ESCAPE);
+	scene_draw(c, &s, 3);
+	snprintf(l.serial, sizeof l.serial, "/dev/cu.usbserial-1410");
 	/* USB: Refresh, a device ticked or not by clicking its row, one that can't be, and one that's gone */
 	did = click_launcher(c, &s, 574, 311);
 	CHECK(DID(did, UI_LAUNCH_USB_REFRESH, 0, 0));

@@ -34,6 +34,7 @@ void test_mmio(void);
 void test_dbdma(void);
 void test_scc(void);
 void test_modem(void);
+void test_serial(void);
 void test_burgundy(void);
 void test_audio(void);
 void test_mic(void);

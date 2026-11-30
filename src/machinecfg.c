@@ -7,12 +7,14 @@
 #include "hfsread.h"
 #include "rom.h"
 #include "rtas.h"
+#include "serial.h"
 #include "startup.h"
 
 _Static_assert(SETTINGS_DRIVES == NK_MAX_DISKS, "the settings' drives are the options'");
 _Static_assert(SETTINGS_FLOPPIES == NK_MAX_FLOPPIES, "the settings' floppies are the options'");
 _Static_assert(SETTINGS_FORWARDS == NET_MAX_FORWARDS, "the settings' forwarded ports are the network's");
 _Static_assert(SETTINGS_USBS == NK_MAX_USB, "the settings' USB devices are the options'");
+_Static_assert(SETTINGS_SERIAL == SERIAL_PATH, "the settings' serial device is the serial port's");
 
 /* `from` into `to`; false if it doesn't fit (a NULL or empty one is none) */
 static bool copy_path(char *to, const char *from)
@@ -81,6 +83,12 @@ bool machinecfg_from_options(struct settings_machine *m, const struct nk_boot_op
 		else
 			ok = false;
 	}
+	if (opt->serial) {
+		if (serial_spec_ok(opt->serial, NULL, 0))
+			snprintf(m->serial, sizeof m->serial, "%s", opt->serial);
+		else
+			ok = false;
+	}
 	for (unsigned k = 0; k < opt->usbs && k < SETTINGS_USBS; k++)
 		ok = settings_usb_add(m, opt->usb[k], "", NULL, 0) && ok;
 	for (unsigned k = 0; k < opt->forwards && k < SETTINGS_FORWARDS; k++) {
@@ -126,6 +134,8 @@ void machinecfg_apply(const struct settings_machine *m, struct nk_boot_options *
 	}
 	if (m->modem_listen[0])
 		opt->modem_listen = m->modem_listen;
+	if (m->serial[0])
+		opt->serial = m->serial;
 	if (m->usbs) {
 		opt->usbs = m->usbs;
 		for (unsigned k = 0; k < m->usbs; k++)
@@ -156,6 +166,7 @@ void machinecfg_reset(struct nk_boot_options *opt)
 	opt->nvram = NULL;
 	opt->modem_phonebook = NULL;
 	opt->modem_listen = NULL;
+	opt->serial = NULL;
 	memset(opt->usb, 0, sizeof opt->usb);
 	opt->usbs = 0;
 	opt->forwards = 0;
@@ -230,7 +241,7 @@ bool machinecfg_restart_needed(const struct settings_machine *r, const struct se
 	if ((r->ram_mb ? r->ram_mb : MACHINECFG_DEFAULT_RAM_MB) != (w->ram_mb ? w->ram_mb : MACHINECFG_DEFAULT_RAM_MB))
 		return true;
 	if (strcmp(r->rom, w->rom) || strcmp(r->nvram, w->nvram) || strcmp(r->share, w->share) ||
-	    strcmp(r->phonebook, w->phonebook) || strcmp(r->modem_listen, w->modem_listen))
+	    strcmp(r->phonebook, w->phonebook) || strcmp(r->modem_listen, w->modem_listen) || strcmp(r->serial, w->serial))
 		return true;
 	if (is_on(r->gpu) != is_on(w->gpu) || is_on(r->net) != is_on(w->net) || is_on(r->modem) != is_on(w->modem) ||
 	    is_on(r->sound) != is_on(w->sound))

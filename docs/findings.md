@@ -3155,6 +3155,29 @@ made to start up.
   port, a change of speed) it drops DTR for a moment, so a modem set to
   hang up on DTR (`&D2`, as 9's script sets) has to wait a little (`S25`)
   before taking it as a hang-up.
+- **The Mac's serial port on channel B** (the serial port): Blue gives the SCC's channel B,
+  where the iMac has the infrared port, a host device ([devices.md](devices.md#the-serial-port)).
+  What Mac OS does with it (8.5 and 9.1, a pseudo-terminal behind it):
+  - 8.5 resets and opens channel B while it starts, in about 120 register writes (57,600
+    bits a second, DTR and RTS raised, then 9,600 with interrupts on, then closed), and sends no
+    characters at all; 9.1 only resets it once (WR9).
+  - The slot name makes no difference: `IrDA` (as the iMac has it), `Serial` and `Printer` gave the
+    same register writes and the same lists. AppleTalk's Connect via (8.5) has Ethernet,
+    Infrared Port (IrDA) and Remote Only; the Chooser's StyleWriter 1200 panel says `<No Printer
+    Port>` and `<No Modem Port>`; the Modem control panel says "Connect via: Internal Modem" as
+    text, not a menu. Choosing Infrared Port (IrDA) in AppleTalk opens channel B at 9,600 and
+    closes it, and leaves "Getting port information..." up, with a port behind it as with none.
+  - Where it's decided isn't in the ROM: the decoded 8.5 Toolbox ROM has no `IrDA` or `Printer`
+    string, and its SerialDMA finds `ch-a` and `ch-b` by name and `compatible` (`chrp,es2`,
+    `chrp,es3`) alone. On the 9.2.2 CD the one reader of `slot-names` found is the modem
+    extensions' (a `ch-a` that's `Modem`, or `cobalt`); the names "Printer Port" and "Modem Port" are in
+    the Communications Toolbox's serial tool (`.BIn`, `.BOut` and `.AIn`, `.AOut`), and AppleTalk's
+    in Open Transport's (Infrared Port (IRTalk), Modem/Printer Port, Printer Port). What would make
+    Mac OS offer a Printer Port on channel B isn't found.
+  - With the port and no modem, `escc` has `ch-b` alone, and 8.5 starts to the Finder.
+  - A pseudo-terminal that the other end has let go of: on macOS a read of the slave returns 0, not an
+    error, and `poll` says `POLLHUP|POLLIN` (0x11); on Linux the read fails with `EIO`. With nothing
+    wrong, `poll` says nothing and a read says 0 or `EAGAIN`.
 - **The modem scripts' strings** (the modem): 8.5's "iMac Internal 56k"
   sends `AT`, then `AT&FE0Q0V1X4&C1&K3S95=1S7=75S0=0` and, as its
   settings ask, `AT\N0` (no error correction), `AT%C0` (no compression),

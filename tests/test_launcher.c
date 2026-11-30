@@ -758,8 +758,27 @@ static void test_devices(struct launcher *l)
 	CHECK(launcher_do(l, UI_LAUNCH_MODEM_LISTEN, 0, 0, "   ") == NULL && !m->modem_listen[0]);
 	CHECK(launcher_do(l, UI_LAUNCH_MODEM_LISTEN, 0, 0, NULL) == NULL);
 
+	struct settings_machine was;
+	/* the serial port's device: kept as typed (spaces round it go), a pseudo-terminal, none, a fault said */
+	CHECK(launcher_do(l, UI_LAUNCH_SERIAL, 0, 0, "  /dev/cu.usbserial-1410 ") == NULL &&
+	      !strcmp(m->serial, "/dev/cu.usbserial-1410"));
+	CHECK(file_says(settings, "port = /dev/cu.usbserial-1410"));
+	msg = launcher_do(l, UI_LAUNCH_SERIAL, 0, 0, "COM1");
+	CHECK(msg && strstr(msg, "device's path") && !strcmp(m->serial, "/dev/cu.usbserial-1410"));
+	CHECK(launcher_do(l, UI_LAUNCH_SERIAL, 0, 0, "pty") == NULL && !strcmp(m->serial, "pty"));
+	launcher_describe(l, &ui);
+	CHECK(!strcmp(ui.serial, "pty"));
+	CHECK(launcher_do(l, UI_LAUNCH_SERIAL, 0, 0, "   ") == NULL && !m->serial[0]);
+	CHECK(launcher_do(l, UI_LAUNCH_SERIAL, 0, 0, NULL) == NULL);
+	/* ... and the Mac needs a restart for the port, as it has it in its device tree */
+	was = *m;
+	CHECK(launcher_do(l, UI_LAUNCH_SERIAL, 0, 0, "pty") == NULL);
+	CHECK(machinecfg_restart_needed(&was, m));
+	CHECK(launcher_do(l, UI_LAUNCH_SERIAL, 0, 0, "") == NULL);
+	CHECK(!machinecfg_restart_needed(&was, m));
+
 	/* the machine needs a restart for the modem's address, not for the ports forwarded or the devices */
-	struct settings_machine was = *m;
+	was = *m;
 	CHECK(launcher_do(l, UI_LAUNCH_MODEM_LISTEN, 0, 0, "7000") == NULL);
 	CHECK(machinecfg_restart_needed(&was, m));
 	was = *m;
@@ -847,23 +866,32 @@ static void test_devices(struct launcher *l)
 	CHECK(ui.net_problem && (strstr(ui.net_info, "is off") || strstr(ui.net_info, "libslirp")));
 	CHECK(launcher_do(l, UI_LAUNCH_SWITCH, UI_SWITCH_NET, 1, NULL) == NULL);
 
+	/* the host's serial devices are listed when the page asks (the USB devices' refresh), whatever the host has */
+	CHECK(launcher_do(l, UI_LAUNCH_USB_REFRESH, 0, 0, NULL) == NULL);
+	launcher_describe(l, &ui);
+	CHECK(ui.serials <= UI_LAUNCH_SERIALS);
+	for (unsigned k = 0; k < ui.serials; k++)
+		CHECK(!strncmp(ui.serial_name[k], "/dev/", 5));
+
 	/* all of it kept, and read back: ports, address and devices */
 	CHECK(launcher_do(l, UI_LAUNCH_USB_SET, 0, 1, "1-3.1") == NULL);
+	CHECK(launcher_do(l, UI_LAUNCH_SERIAL, 0, 0, "/dev/ttyUSB7") == NULL);
 	struct launcher *again = malloc(sizeof *again);
 	CHECK(launcher_init(again, settings, check, NULL));
 	CHECK(again->file->machine.forwards == m->forwards && again->file->machine.forwards >= 2 &&
 	      !strcmp(again->file->machine.modem_listen, "7000") && again->file->machine.usbs == 1 &&
-	      !strcmp(again->file->machine.usb[0].spec, "1-3.1"));
+	      !strcmp(again->file->machine.usb[0].spec, "1-3.1") && !strcmp(again->file->machine.serial, "/dev/ttyUSB7"));
 	launcher_free(again);
 	free(again);
 
 	/* a machine of its own has its own (a new one has none), and going back finds them there */
 	CHECK(launcher_do(l, UI_LAUNCH_MACHINE_NEW, 0, 0, "Server") == NULL);
-	CHECK(m->forwards == 0 && !m->modem_listen[0] && m->usbs == 0);
+	CHECK(m->forwards == 0 && !m->modem_listen[0] && m->usbs == 0 && !m->serial[0]);
 	CHECK(launcher_do(l, UI_LAUNCH_MACHINE_SWITCH, 0, 0, "Mac") == NULL);
-	CHECK(m->forwards >= 2 && !strcmp(m->modem_listen, "7000") && m->usbs == 1);
+	CHECK(m->forwards >= 2 && !strcmp(m->modem_listen, "7000") && m->usbs == 1 && !strcmp(m->serial, "/dev/ttyUSB7"));
 	CHECK(launcher_do(l, UI_LAUNCH_MACHINE_DUPLICATE, 0, 0, "Copy") == NULL);
-	CHECK(m->forwards >= 2 && !strcmp(m->modem_listen, "7000") && m->usbs == 1);            /* (a copy has them too) */
+	CHECK(m->forwards >= 2 && !strcmp(m->modem_listen, "7000") && m->usbs == 1 &&
+	      !strcmp(m->serial, "/dev/ttyUSB7"));                                              /* (a copy has them too) */
 
 	/* the launcher's own libusb, without a source: it lists what the host has, if it can, and lets go of it */
 	launcher_usb_source(l, NULL, NULL);

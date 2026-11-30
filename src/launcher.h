@@ -66,6 +66,9 @@ struct launcher {
 	struct launcher_usb usb[UI_LAUNCH_USBS];
 	unsigned usbs;
 	char usb_why[240];
+	/* the host's serial devices, as the Devices page last listed them (with the USB devices) */
+	unsigned serials;
+	char serial_name[UI_LAUNCH_SERIALS][UI_LAUNCH_SERIAL_PATH];
 	/* whether libslirp can be loaded, once looked for */
 	bool net_looked, net_ok;
 	char net_why[240];

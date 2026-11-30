@@ -51,6 +51,7 @@
 #include "rtas.h"
 #include "say.h"
 #include "scc.h"
+#include "serial.h"
 #include "settings.h"
 #include "share.h"
 #include "startup.h"
@@ -674,6 +675,13 @@ struct machine {
 		int port;
 	} usb_waiting[OHCI_PORTS];
 	unsigned usb_waiting_count;
+	/* the Mac's serial port, on the SCC's channel B where the infrared port was (see serial_setup()) */
+	bool serial_on;                 /* it's there: a host device was chosen for it (the run isn't in instruction time) */
+	struct serial serial;           /* ... the host's side of it, which a restart keeps open */
+	char serial_spec[SERIAL_PATH];  /* ... what it was opened as */
+	uint64_t serial_poll_ns;        /* ... host time it was last serviced */
+	char serial_why[300];           /* ... why it has no device now ("": it has one) */
+	bool serial_told;               /* ... and Settings has said so */
 	/* the internal modem, on the SCC's channel A (see modem_setup()) */
 	bool modem_on;                  /* it's there */
 	struct modem modem;
@@ -1232,6 +1240,79 @@ static unsigned forwards_set(struct machine *m, const struct net_forward *f, uns
 	return in;
 }
 
+/*
+ * The Mac's serial port is the SCC's channel B, which on the iMac is the infrared port's: a host serial device (or a
+ * pseudo-terminal Blue makes) behind it, in real time. The SCC paces the characters in guest time; the device is set
+ * to what Mac OS programs, and its modem lines go both ways (see serial.h).
+ */
+static void scc_to_serial(void *ctx, uint8_t byte, uint64_t tb)
+{
+	struct machine *m = ctx;
+	(void)tb;
+	serial_send(&m->serial, byte);
+}
+
+static int serial_to_scc(void *ctx, uint64_t tb)
+{
+	struct machine *m = ctx;
+	(void)tb;
+	return serial_recv(&m->serial);
+}
+
+static void scc_lines_to_serial(void *ctx, bool dtr, bool rts, uint64_t tb)
+{
+	struct machine *m = ctx;
+	(void)tb;
+	serial_set_lines(&m->serial, dtr, rts);
+}
+
+/* Attaches the port, and opens the host's device unless it's open already (a restart keeps it: a pty keeps its name) */
+static void serial_setup(struct machine *m, const struct nk_boot_options *opt)
+{
+	scc_attach(&m->scc, SCC_B, &(struct scc_port){ scc_to_serial, serial_to_scc, scc_lines_to_serial, m });
+	m->serial_why[0] = '\0';
+	if (serial_is_open(&m->serial) && !strcmp(m->serial_spec, opt->serial)) {
+		serial_set_lines(&m->serial, false, false);     /* (the Mac is new: its lines are low, and it sets its format when it opens the port) */
+		m->serial.formatted = false;
+		m->serial.lines_changed = true;
+		return;
+	}
+	char err[300];
+	if (serial_open(&m->serial, opt->serial, err, sizeof err)) {
+		say(m->serial_spec, sizeof m->serial_spec, "%s", opt->serial);
+		if (m->serial.pty)
+			printf("serial: the Mac's serial port is the pseudo-terminal %s\n", m->serial.path);
+		else
+			printf("serial: the Mac's serial port is %s\n", m->serial.path);
+	} else {
+		m->serial_spec[0] = '\0';
+		fprintf(stderr, "serial: %s\n", err);
+		say(m->serial_why, sizeof m->serial_why, "%s", err);
+	}
+}
+
+/* Services the host's side: what Mac OS programmed is put on the device, what it sent is written, what came is the SCC's */
+static void serial_step(struct machine *m)
+{
+	struct serial *s = &m->serial;
+	const struct scc_channel *c = &m->scc.ch[SCC_B];
+	if ((c->wr[3] & 0x01) || (c->wr[5] & 0x08)) {           /* (the driver has opened the port: its receiver or transmitter is on) */
+		const struct scc_format f = scc_format(&m->scc, SCC_B);
+		serial_set_format(s, &(struct serial_format){ f.rate, f.data, (enum serial_parity)f.parity, f.stop });
+	}
+	if (serial_poll(s) || s->in_count)
+		scc_rx_ready(&m->scc, SCC_B);
+	if (serial_lines_changed(s))
+		scc_set_inputs(&m->scc, SCC_B, s->dcd, s->cts);
+	if (s->lost) {
+		s->lost = false;
+		fprintf(stderr, "serial: %s\n", s->error);
+		say(m->serial_why, sizeof m->serial_why, "%s", s->error);
+		if (m->conf)
+			say(m->conf->news, sizeof m->conf->news, "%s", s->error);
+	}
+}
+
 static void modem_setup(struct machine *m, const struct nk_boot_options *opt)
 {
 	m->modem.log = getenv("BLUE_LOG_MODEM") != NULL;
@@ -1632,7 +1713,8 @@ static int setup_machine(struct machine *m, const struct nk_boot_options *opt)
 		.boot_device = have_boot_device ? boot_device : NULL,
 		/* (a ROM file before 9.1's has its Start Manager take the first drive that works: the chosen one) */
 		.first_disk = !parcels && opt->rom_from_disk && opt->rom_chosen ? opt->rom_disk : 0,
-		.escc = m->modem_on,
+		.escc = m->modem_on || m->serial_on,
+		.modem = m->modem_on,
 	};
 	memcpy(hw.mac, mac, 6);
 	for (unsigned k = 0; k < m->disks; k++) {
@@ -1669,6 +1751,8 @@ static int setup_machine(struct machine *m, const struct nk_boot_options *opt)
 	scc_dma(&m->scc, &m->dbdma);
 	if (m->modem_on)
 		modem_setup(m, opt);
+	if (m->serial_on)
+		serial_setup(m, opt);
 	burgundy_init(&m->sound, &m->dbdma, TIMEBASE_HZ);
 	m->sound.log = getenv("BLUE_LOG_SOUND") != NULL;
 	m->audio_log = getenv("BLUE_LOG_AUDIO") != NULL;
@@ -2058,8 +2142,9 @@ static void nap(struct machine *m, uint64_t deadline, bool idle)
 		until = m->next_frame_ns;
 	if (sound && now + SOUND_WAKE_NS < until)
 		until = now + SOUND_WAKE_NS;   /* (the sound DMA moves only as time is seen to pass) */
-	if ((m->net.backend || (m->modem_on && modemnet_active(&m->modemnet))) && now + NET_WAKE_NS < until)
-		until = now + NET_WAKE_NS;     /* (to see the host network's traffic, and the modem's calls) */
+	if ((m->net.backend || (m->modem_on && modemnet_active(&m->modemnet)) ||
+	     (m->serial_on && (serial_is_open(&m->serial) || m->serial.lost))) && now + NET_WAKE_NS < until)
+		until = now + NET_WAKE_NS;     /* (to see the host network's traffic, the modem's calls and the serial port's device) */
 	if (m->usbhost && ohci_waiting(&m->ohci) && now + USB_WAKE_NS < until)
 		until = now + USB_WAKE_NS;     /* (to see the host's USB devices' answers) */
 	if (until <= now + 20000)       /* not worth a system call */
@@ -3159,6 +3244,22 @@ static void settings_state(struct machine *m)
 	} else if (m->net_why[0]) {
 		ui.net_problem = true;
 		snprintf(ui.net_info, sizeof ui.net_info, "%s", m->net_why);
+	}
+	if (m->serial_on) {
+		if (serial_is_open(&m->serial)) {
+			say(ui.serial_info, sizeof ui.serial_info, "In use now: the Mac's serial port is %s%s%s.",
+			    m->serial.pty ? "the pseudo-terminal " : "", m->serial.path,
+			    m->serial.pty ? " (another program opens it to talk to the Mac)" : "");
+		} else if (m->serial_why[0]) {
+			ui.serial_problem = true;
+			say(ui.serial_info, sizeof ui.serial_info, "The Mac's serial port has no device: %s", m->serial_why);
+			if (!m->serial_told) {
+				m->serial_told = true;
+				say(m->conf->news, sizeof m->conf->news, "%s", ui.serial_info);
+				ui.news[0] = '\0';
+				say(ui.news, sizeof ui.news, "%s", ui.serial_info);
+			}
+		}
 	}
 	if (ui.armed && !ui.pending) {          /* (what was to be applied was taken back: Mac OS's shutting down just ends the run) */
 		m->apply_on_off = m->conf->armed = ui.armed = false;
@@ -6173,6 +6274,7 @@ static void stop_machine(struct machine *m)
 	net_free(&m->net);
 	if (m->modem_on)
 		modemnet_free(&m->modemnet);
+	serial_free(&m->serial);
 	ohci_free(&m->ohci);
 	jit_free(m->cpu.jit);
 	mem_free(&m->mem);
@@ -6236,6 +6338,7 @@ static int restart_machine(struct machine *m, struct nk_boot_options *opt)
 	for (unsigned k = 0; k < OHCI_PORTS; k++)
 		usb[k] = ohci_disconnect(&m->ohci, k);
 	old = *m;
+	serial_init(&m->serial);        /* (the host's serial device stays open: it's `old`'s, then the next machine's) */
 	stop_machine(m);
 	memset(m, 0, sizeof *m);
 	m->rom = old.rom;
@@ -6316,6 +6419,10 @@ static int restart_machine(struct machine *m, struct nk_boot_options *opt)
 	m->usb_listed_count = old.usb_listed_count;
 	memcpy(m->usb_lost, old.usb_lost, sizeof m->usb_lost);
 	m->modem_on = old.modem_on;
+	m->serial_on = old.serial_on;
+	m->serial = old.serial;
+	memcpy(m->serial_spec, old.serial_spec, sizeof m->serial_spec);
+	m->serial_poll_ns = old.serial_poll_ns;
 	m->phonebook = old.phonebook;
 	/* (discs stay in their drives) */
 	snprintf(m->floppy_path, sizeof m->floppy_path, "%s", old.floppy.media ? old.floppy.media_path : "");
@@ -6362,9 +6469,18 @@ int nk_boot(const struct rom *rom, const struct nk_boot_options *options)
 {
 	static struct machine m;
 	static struct usbremote *kept_usb_helper;       /* (the one a run that's applying settings leaves for the next) */
+	static struct serial kept_serial;               /* (so is the host's serial device: open, so that a pty keeps its name) */
+	static char kept_serial_spec[SERIAL_PATH];
+	static bool have_kept_serial;
 	struct nk_boot_options run = *options, *opt = &run;    /* (a restart may change where the ROM file comes from) */
 
 	memset(&m, 0, sizeof m);
+	serial_init(&m.serial);
+	if (have_kept_serial) {
+		m.serial = kept_serial;
+		memcpy(m.serial_spec, kept_serial_spec, sizeof m.serial_spec);
+		have_kept_serial = false;
+	}
 	m.usb_helper = kept_usb_helper;
 	kept_usb_helper = NULL;
 	m.rom = rom;
@@ -6439,6 +6555,12 @@ int nk_boot(const struct rom *rom, const struct nk_boot_options *options)
 	for (size_t k = 0; k < script.count; k++)
 		m.modem_on |= strcmp(script.ev[k].cmd, "modem") == 0;
 	m.modem_on &= !opt->no_modem;
+	/* The serial port, where a device is chosen for it, in real time (the host's side is real) */
+	m.serial_on = opt->serial && (opt->window || opt->realtime);
+	if (opt->serial && !m.serial_on)
+		printf("serial: --serial is for real time (the window, or --headless --realtime): the Mac has no serial port\n");
+	if (!m.serial_on)
+		serial_free(&m.serial);         /* (one a run left open that this one doesn't want) */
 	if (m.modem_on && opt->modem_phonebook && modem_load_phonebook(&m.phonebook, opt->modem_phonebook))
 		return 1;
 	if (opt->modem_listen && !opt->realtime && !opt->no_modem)
@@ -6569,6 +6691,14 @@ int nk_boot(const struct rom *rom, const struct nk_boot_options *options)
 					m.modem_poll_ns = now;
 					update_device_time(&m);
 					modemnet_poll(&m.modemnet);
+				}
+			}
+			if (m.serial_on && (serial_is_open(&m.serial) || m.serial.lost)) {
+				uint64_t now = host_ns();
+				if (now - m.serial_poll_ns >= NET_POLL_NS) {
+					m.serial_poll_ns = now;
+					update_device_time(&m);
+					serial_step(&m);
 				}
 			}
 			if (m.modem_far_len)
@@ -6909,6 +7039,9 @@ int nk_boot(const struct rom *rom, const struct nk_boot_options *options)
 	if (m.modem_on && (m.modem.calls || m.scc.ch[SCC_A].tx_bytes || m.scc.ch[SCC_A].rx_bytes))
 		printf("modem: %lu calls; the serial port sent %lu characters and received %lu\n", m.modem.calls,
 		       m.scc.ch[SCC_A].tx_bytes, m.scc.ch[SCC_A].rx_bytes);
+	if (m.serial_on && (m.serial.sent || m.serial.received || m.serial.dropped))
+		printf("serial: %lu characters sent to the device, %lu received%s\n", m.serial.sent, m.serial.received,
+		       m.serial.dropped ? " (some sent were dropped: the device was too slow)" : "");
 	uint64_t cycles, insns;
 	if (m.perf_on && perf_read(&m.perf, &cycles, &insns) && m.cpu.icount)
 		printf("perf total: %.3f billion host cycles; %.2f instructions and %.3f cycles per guest instruction\n",
@@ -6938,6 +7071,12 @@ int nk_boot(const struct rom *rom, const struct nk_boot_options *options)
 			fprintf(stderr, "cannot write %s\n", opt->dump_ram);
 		if (f)
 			fclose(f);
+	}
+	if (applying && m.serial_on && serial_is_open(&m.serial)) {
+		kept_serial = m.serial;                 /* (the Mac starts again at once, with the same device) */
+		memcpy(kept_serial_spec, m.serial_spec, sizeof kept_serial_spec);
+		have_kept_serial = true;
+		serial_init(&m.serial);
 	}
 	stop_machine(&m);
 	if (applying && m.usb_helper && usb_helper_is(&m, USBREMOTE_READY))

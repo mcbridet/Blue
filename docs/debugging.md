@@ -340,7 +340,7 @@ and doesn't read it.
 | `BLUE_LOG_PADS=1` | the game controllers' buttons and axes, and the mapping each went to; InputSprocket's calls to Blue Game Controllers, and each of a game's needs ([input.md](input.md#testing)) |
 | `BLUE_LOG_PCI=1` | PCI configuration space accesses |
 | `BLUE_LOG_RAVE=1` | every call to the 3D engine |
-| `BLUE_LOG_SERIAL=1` | the serial controller's register accesses (the modem's channel), and its DCD, CTS, DTR and RTS |
+| `BLUE_LOG_SERIAL=1` | the serial controller's register accesses (both channels: the modem's, and the serial port's), and their DCD, CTS, DTR and RTS |
 | `BLUE_LOG_SHARE=1` | Mac OS's writes to the shared folder |
 | `BLUE_LOG_SOUND=1` | the sound chip's register accesses, and the codec's registers as they're written |
 | `BLUE_LOG_USB=1` | USB's transfers and requests (`2`: the controller's register accesses too, not the frame number) |

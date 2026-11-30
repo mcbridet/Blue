@@ -11,6 +11,8 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+#include "serial.h"
+
 #define FILE_NAME "settings.ini"
 #define SECTION "controller"
 
@@ -57,7 +59,7 @@ bool settings_machine_given(const struct settings_machine *m)
 {
 	return m->ram_mb || m->rom[0] || m->nvram[0] || m->share[0] || m->phonebook[0] || m->gpu >= 0 || m->net >= 0 ||
 	       m->modem >= 0 || m->sound >= 0 || m->status_bar >= 0 || m->integer_scale >= 0 || m->scale >= 0 ||
-	       m->drives || m->floppies || m->forwards || m->modem_listen[0] || m->usbs;
+	       m->drives || m->floppies || m->forwards || m->modem_listen[0] || m->usbs || m->serial[0];
 }
 
 void settings_machine_overlay(struct settings_machine *base, const struct settings_machine *over)
@@ -71,6 +73,7 @@ void settings_machine_overlay(struct settings_machine *base, const struct settin
 	TAKE_PATH(share);
 	TAKE_PATH(phonebook);
 	TAKE_PATH(modem_listen);
+	TAKE_PATH(serial);
 	TAKE_SWITCH(gpu);
 	TAKE_SWITCH(net);
 	TAKE_SWITCH(modem);
@@ -210,14 +213,14 @@ static void keep(struct settings *s, size_t *kept, const char *raw, unsigned n, 
 	s->other[*kept] = '\0';
 }
 
-enum section { SEC_NONE, SEC_SOUND, SEC_MACHINE, SEC_DRIVES, SEC_DISPLAY, SEC_NETWORK, SEC_RECENT, SEC_USB };
+enum section { SEC_NONE, SEC_SOUND, SEC_MACHINE, SEC_DRIVES, SEC_DISPLAY, SEC_NETWORK, SEC_RECENT, SEC_USB, SEC_SERIAL };
 
 static const struct {
 	const char *name;
 	enum section section;
 } sections[] = {
 	{ "sound", SEC_SOUND }, { "machine", SEC_MACHINE }, { "drives", SEC_DRIVES }, { "display", SEC_DISPLAY },
-	{ "network", SEC_NETWORK }, { "recent", SEC_RECENT }, { "usb", SEC_USB },
+	{ "network", SEC_NETWORK }, { "recent", SEC_RECENT }, { "usb", SEC_USB }, { "serial", SEC_SERIAL },
 };
 
 static const char *section_name(enum section sec)
@@ -584,7 +587,7 @@ static void named_line(struct settings *s, struct settings_machine *m, char *lin
 		{ "disk", SEC_DRIVES }, { "cdrom", SEC_DRIVES }, { "floppy", SEC_DRIVES }, { "share", SEC_DRIVES },
 		{ "scale", SEC_DISPLAY }, { "integer-scale", SEC_DISPLAY }, { "status-bar", SEC_DISPLAY },
 		{ "net", SEC_NETWORK }, { "modem", SEC_NETWORK }, { "modem-phonebook", SEC_NETWORK }, { "sound", SEC_SOUND },
-		{ "forward", SEC_NETWORK }, { "modem-listen", SEC_NETWORK }, { "device", SEC_USB },
+		{ "forward", SEC_NETWORK }, { "modem-listen", SEC_NETWORK }, { "device", SEC_USB }, { "serial-port", SEC_SERIAL },
 	};
 	char copy[SETTINGS_PATH + 128];
 	snprintf(copy, sizeof copy, "%s", line);
@@ -708,6 +711,12 @@ static void section_line(struct settings *s, struct settings_machine *m, enum se
 		struct settings_forward f;
 		char why[160];
 		if (!settings_forward_parse(value, &f, why, sizeof why) || !settings_forward_add(m, &f, why, sizeof why))
+			warn_in(warn, warn_size, n, sec, name, why);
+	} else if (sec == SEC_SERIAL && (!strcasecmp(name, "port") || !strcasecmp(name, "serial-port"))) {
+		char why[200];
+		if (serial_spec_ok(value, why, sizeof why))
+			snprintf(m->serial, sizeof m->serial, "%s", value);
+		else
 			warn_in(warn, warn_size, n, sec, name, why);
 	} else if (sec == SEC_USB && !strcasecmp(name, "device")) {
 		char *rest = value;
@@ -974,6 +983,11 @@ size_t settings_format(const struct settings *s, char *out, size_t size)
 			PUT("forward = %s\n", f);
 		}
 	}
+	if (m->serial[0])
+		PUT("\n[serial]\n"
+		    "# The host serial device the Mac's serial port is on (in real time), as /dev/cu.usbserial-1410\n"
+		    "# or /dev/ttyUSB0; or \"pty\", a pseudo-terminal Blue makes for other programs to open\n"
+		    "port = %s\n", m->serial);
 	if (m->usbs) {
 		PUT("\n[usb]\n"
 		    "# The host's USB devices the Mac connects at startup (in real time): VID:PID, in hex, as\n"
@@ -1035,6 +1049,8 @@ size_t settings_format(const struct settings *s, char *out, size_t size)
 			PUT("modem-phonebook = %s\n", sp->phonebook);
 		if (sp->modem_listen[0])
 			PUT("modem-listen = %s\n", sp->modem_listen);
+		if (sp->serial[0])
+			PUT("serial-port = %s\n", sp->serial);
 		for (unsigned j = 0; j < sp->forwards; j++) {
 			char f[100];
 			settings_forward_format(&sp->forward[j], f, sizeof f);

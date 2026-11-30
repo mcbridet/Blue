@@ -20,6 +20,7 @@ int main(int argc, char **argv)
 		{ "dbdma", test_dbdma },
 		{ "scc", test_scc },
 		{ "modem", test_modem },
+		{ "serial", test_serial },
 		{ "burgundy", test_burgundy },
 		{ "audio", test_audio },
 		{ "mic", test_mic },

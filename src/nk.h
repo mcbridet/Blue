@@ -136,6 +136,7 @@ struct nk_boot_options {
 	struct net_forward forward[NET_MAX_FORWARDS];   /* host ports forwarded to the guest (real time) */
 	unsigned forwards;
 	const char *modem_phonebook;    /* numbers the modem dials: lines of "NUMBER HOST:PORT", or NULL */
+	const char *serial;     /* the Mac has a serial port, on this host device (real time; serial.h: "pty" makes one), or NULL */
 	bool no_gpu;            /* the 3D engine never draws with the host's GPU (real time does, if it can) */
 	double max_seconds;     /* stop after this much host time (0: no limit) */
 	int64_t fixed_time;     /* real-time clock starts here (Unix time) instead of the host's */

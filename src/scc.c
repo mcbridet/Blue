@@ -33,6 +33,7 @@
 /* WR3, WR4, WR5 */
 #define WR3_RX_ENABLE 0x01
 #define WR4_PARITY 0x01
+#define WR4_EVEN 0x02
 #define WR5_RTS 0x02
 #define WR5_TX_ENABLE 0x08
 #define WR5_DTR 0x80
@@ -103,6 +104,19 @@ uint64_t scc_char_time(const struct scc *s, int ch, bool rx)
 	unsigned half_bits = 2 * (1 + data + (c->wr[4] & WR4_PARITY)) + stop2;
 	uint64_t t = (uint64_t)half_bits * s->timebase_hz / (2 * (uint64_t)scc_bit_rate(s, ch, rx));
 	return t ? t : 1;
+}
+
+struct scc_format scc_format(const struct scc *s, int ch)
+{
+	const struct scc_channel *c = &s->ch[ch];
+	static const unsigned bits[4] = { 5, 7, 6, 8 };
+	unsigned stop = (c->wr[4] >> 2) & 3;
+	return (struct scc_format){
+		.rate = scc_bit_rate(s, ch, false),
+		.data = bits[(c->wr[5] >> 5) & 3],
+		.parity = (c->wr[4] & WR4_PARITY) ? ((c->wr[4] & WR4_EVEN) ? 2u : 1u) : 0u,
+		.stop = stop ? stop + 1 : 2,
+	};
 }
 
 /* ---- the transmitter ---- */

@@ -117,4 +117,14 @@ uint32_t scc_bit_rate(const struct scc *s, int ch, bool rx);
 /* Guest time one character takes, start and stop bits included */
 uint64_t scc_char_time(const struct scc *s, int ch, bool rx);
 
+/* The format of a channel's characters, as Mac OS has programmed the transmitter's (the receiver's is the same, as the driver sets them) */
+struct scc_format {
+	uint32_t rate;                  /* bits a second */
+	unsigned data;                  /* data bits, 5 to 8 */
+	unsigned parity;                /* 0 none, 1 odd, 2 even */
+	unsigned stop;                  /* stop bits, in halves: 2 is one, 3 one and a half, 4 two */
+};
+
+struct scc_format scc_format(const struct scc *s, int ch);
+
 #endif

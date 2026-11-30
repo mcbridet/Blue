@@ -291,7 +291,7 @@ What the Trampoline replacement (`src/bootinfo.c`) tells the ROM:
 - The SCC, with the internal modem (see
   [devices.md](devices.md#the-serial-controller)): `escc` and
   `escc-legacy`, each with `ch-a` (the modem's: DMA channels 4 and 5) and
-  `ch-b` (the infrared port's: 6 and 7).
+  `ch-b` (the infrared port's, or the Mac's serial port: 6 and 7).
 - Ethernet: `ethernet` at Mac I/O `+0x11000` (`bmac+`, DMA channels 2 and 3;
   nothing answers at those addresses, lanLib being the driver's way to the
   hardware), station address 52:54:00:12:34:56. Its lanLib is Blue's even

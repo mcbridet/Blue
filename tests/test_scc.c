@@ -123,16 +123,28 @@ static void test_rates(void)
 	setup(10);                      /* 3.6864 MHz / (2 * 12) / 16 */
 	CHECK_EQ(scc_bit_rate(&scc, SCC_A, false), 9600);
 	CHECK_EQ(scc_char_time(&scc, SCC_A, false), 10ull * TB / 9600);
+	struct scc_format f = scc_format(&scc, SCC_A);          /* (what a host serial port is set to) */
+	CHECK(f.rate == 9600 && f.data == 8 && f.parity == 0 && f.stop == 2);
 	setup(0);
 	CHECK_EQ(scc_bit_rate(&scc, SCC_A, true), 57600);
 	wr(A_CTRL, 11, 0x00);           /* (the RTxC pin's clock, x32: 115200, as Mac OS gets it) */
 	wr(A_CTRL, 4, 0x8C);            /* (... with 2 stop bits) */
 	CHECK_EQ(scc_bit_rate(&scc, SCC_A, false), 115200);
 	CHECK_EQ(scc_char_time(&scc, SCC_A, false), 11ull * TB / 115200);
+	f = scc_format(&scc, SCC_A);
+	CHECK(f.rate == 115200 && f.data == 8 && f.parity == 0 && f.stop == 4);
 	wr(A_CTRL, 4, 0x45);            /* (parity, 1 stop bit) */
 	wr(A_CTRL, 5, 0xAA);            /* (7 data bits) */
 	wr(A_CTRL, 11, 0x50);
 	CHECK_EQ(scc_char_time(&scc, SCC_A, false), 10ull * TB / 57600);
+	f = scc_format(&scc, SCC_A);
+	CHECK(f.rate == 57600 && f.data == 7 && f.parity == 1 && f.stop == 2);     /* (odd) */
+	wr(A_CTRL, 4, 0x47);
+	wr(A_CTRL, 5, 0xCA);            /* (6 data bits) */
+	f = scc_format(&scc, SCC_A);
+	CHECK(f.data == 6 && f.parity == 2);                    /* (even) */
+	wr(A_CTRL, 4, 0x4B);            /* (1.5 stop bits) */
+	CHECK(scc_format(&scc, SCC_A).stop == 3);
 }
 
 static void test_transmit(void)
@@ -325,6 +337,122 @@ static void test_dma(void)
 	mem_free(&mem);
 }
 
+/* Channel B (where the iMac had the infrared port): the same port model through B's registers, DMA channels and interrupt bits */
+#define B_DATA 0x1010u
+
+static void setup_b(unsigned tc)
+{
+	wr(B_CTRL, 9, 0x40);            /* (reset B) */
+	wr(B_CTRL, 4, 0x44);
+	wr(B_CTRL, 3, 0xC0);
+	wr(B_CTRL, 5, 0xE2);
+	wr(B_CTRL, 11, 0x50);
+	wr(B_CTRL, 12, (uint8_t)tc);
+	wr(B_CTRL, 13, (uint8_t)(tc >> 8));
+	wr(B_CTRL, 14, 0x01);
+	wr(B_CTRL, 3, 0xC1);
+	wr(B_CTRL, 5, 0xEA);
+}
+
+static void fresh_b(void)
+{
+	scc_init(&scc, TB);
+	memset(&port, 0, sizeof port);
+	scc_attach(&scc, SCC_B, &(struct scc_port){ port_tx, port_rx, port_lines, NULL });
+}
+
+static void test_channel_b(void)
+{
+	fresh_b();
+	CHECK(!scc.ch[SCC_A].attached && scc.ch[SCC_B].attached);
+	/* A has nothing: it's as it was; B has the port, its inputs asserted */
+	CHECK_EQ(rr(A_CTRL, 0), 0x7C);
+	CHECK_EQ(rr(B_CTRL, 0) & 0x28, 0x08);           /* (DCD; CTS reads inverted: clear while asserted) */
+	setup_b(10);                                    /* 9600 bits a second */
+	wr(A_CTRL, 9, 0x08);                            /* (the master interrupt enable is shared, and a channel's reset clears it) */
+	CHECK_EQ(scc_bit_rate(&scc, SCC_B, false), 9600);
+	struct scc_format f = scc_format(&scc, SCC_B);
+	CHECK(f.rate == 9600 && f.data == 8 && f.parity == 0 && f.stop == 2);
+	CHECK(port.dtr && port.rts);                    /* (WR5: the Mac raised them) */
+	uint64_t ct = scc_char_time(&scc, SCC_B, false);
+
+	/* transmit: a character at its character time */
+	scc_mmio_ops.write(&scc, B_DATA, 1, 'B');
+	CHECK_EQ(port.sent_len, 0);
+	scc_set_time(&scc, scc.tb + ct);
+	CHECK_EQ(port.sent_len, 1);
+	CHECK(port.sent[0] == 'B');
+	CHECK_EQ(scc.ch[SCC_B].tx_bytes, 1);
+	CHECK_EQ(scc.ch[SCC_A].tx_bytes, 0);
+
+	/* receive, with an interrupt on every character: B's bits in RR3 (A's register, shifted down 3), vector code 010 */
+	wr(B_CTRL, 1, 0x10);
+	port.to_send = "hi";
+	scc_rx_ready(&scc, SCC_B);
+	scc_set_time(&scc, scc.tb + 2 * ct);
+	CHECK_EQ(rr(B_CTRL, 0) & 1, 1);
+	CHECK(scc_irq(&scc, SCC_B) && !scc_irq(&scc, SCC_A));
+	CHECK_EQ(rr(A_CTRL, 3), 0x04);                  /* (B receive) */
+	CHECK_EQ(rr(B_CTRL, 2) & 0x0E, 0x04);           /* (modified vector: B receive is 010) */
+	CHECK_EQ(scc_mmio_ops.read(&scc, B_DATA, 1), 'h');
+	CHECK(scc_irq(&scc, SCC_B));                    /* (one more) */
+	CHECK_EQ(scc_mmio_ops.read(&scc, B_DATA, 1), 'i');
+	CHECK(!scc_irq(&scc, SCC_B));
+
+	/* DCD and CTS from the port: external/status interrupt, RR0 */
+	wr(B_CTRL, 1, 0x01);
+	wr(B_CTRL, 15, 0x28);
+	scc_set_inputs(&scc, SCC_B, false, true);
+	CHECK((rr(B_CTRL, 0) & 0x08) == 0);
+	CHECK(scc_irq(&scc, SCC_B));
+	CHECK_EQ(rr(A_CTRL, 3), 0x01);                  /* (B external/status) */
+	wr(B_CTRL, 0, 0x10);                            /* (reset external/status interrupts) */
+	CHECK(!scc_irq(&scc, SCC_B));
+	scc_set_inputs(&scc, SCC_B, true, false);
+	CHECK((rr(B_CTRL, 0) & 0x28) == 0x28);          /* (DCD up; CTS dropped: its inverted bit is set) */
+}
+
+static void test_channel_b_dma(void)
+{
+	static struct mem mem;
+	static struct dbdma dma;
+	if (mem_init(&mem)) {
+		CHECK(!"mem_init");
+		return;
+	}
+	mem_map(&mem, 0, 0x10000, MEM_RWX);
+	dbdma_init(&dma, &mem, 0x10000);
+	fresh_b();
+	scc_dma(&scc, &dma);
+	setup_b(10);
+	uint64_t ct = scc_char_time(&scc, SCC_B, false);
+	uint8_t *p = mem_ptr(&mem, 0);
+	memcpy(p + 0x2000, "ATZ\r", 4);
+	put_le32(p + 0x1000, (uint32_t)DBDMA_OUTPUT_LAST << 28 | 4);
+	put_le32(p + 0x1004, 0x2000);
+	put_le32(p + 0x1010, (uint32_t)DBDMA_STOP << 28);
+	/* B's transmit is DMA channel 6, its receive 7 (A's are 4 and 5) */
+	dbdma_mmio_ops.write(&dma, 6 * DBDMA_CHANNEL_SIZE + DBDMA_CMDPTR, 4, __builtin_bswap32(0x1000));
+	dbdma_mmio_ops.write(&dma, 6 * DBDMA_CHANNEL_SIZE + DBDMA_CONTROL, 4, __builtin_bswap32(0x80008000));
+	scc_set_time(&scc, scc.tb + 4 * ct);
+	CHECK_EQ(port.sent_len, 4);
+	CHECK(memcmp(port.sent, "ATZ\r", 4) == 0);
+	CHECK_EQ(scc.ch[SCC_A].tx_bytes, 0);
+
+	put_le32(p + 0x1100, (uint32_t)DBDMA_INPUT_MORE << 28 | 64);
+	put_le32(p + 0x1104, 0x3000);
+	dbdma_mmio_ops.write(&dma, 7 * DBDMA_CHANNEL_SIZE + DBDMA_CMDPTR, 4, __builtin_bswap32(0x1100));
+	dbdma_mmio_ops.write(&dma, 7 * DBDMA_CHANNEL_SIZE + DBDMA_CONTROL, 4, __builtin_bswap32(0x80008000));
+	port.to_send = "OK\r";
+	scc_rx_ready(&scc, SCC_B);
+	scc_set_time(&scc, scc.tb + 4 * ct);
+	CHECK_EQ(scc.ch[SCC_B].rx_count, 3);            /* (waiting for the DMA request: WR1) */
+	wr(B_CTRL, 1, 0xE0);
+	CHECK_EQ(scc.ch[SCC_B].rx_count, 0);
+	CHECK(memcmp(p + 0x3000, "OK\r", 3) == 0);
+	mem_free(&mem);
+}
+
 void test_scc(void)
 {
 	test_idle();
@@ -333,4 +461,6 @@ void test_scc(void)
 	test_receive();
 	test_status();
 	test_dma();
+	test_channel_b();
+	test_channel_b_dma();
 }

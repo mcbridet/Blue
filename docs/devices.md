@@ -13,7 +13,8 @@ Blue emulates RTAS (clock, NVRAM, power), a 6522 VIA with timers, the Cuda (time
 PRAM, power, ADB with autopoll), an ADB keyboard and mouse, a Heathrow-style
 interrupt controller, a Z8530 SCC (its channel A the internal
 [modem's](#the-modem); channel B, the infrared port's, has nothing
-attached, so LocalTalk there sees an idle network), and for ROM files with
+attached, unless the Mac has a [serial port](#the-serial-port), so LocalTalk there sees an idle
+network), and for ROM files with
 parcels the NVRAM chip behind Mac I/O
 (`src/nvram.c`; see [Mac OS 9.1](bring-up.md#mac-os-91-from-its-cd)). Device registers are emulated by decoding the faulting
 load/store (`src/mmio.c`), without an exit where it would do nothing more
@@ -90,8 +91,8 @@ names the port "Internal Modem" in the Modem control panel, finds the
 modem by channel A's `slot-names` (Modem) on Mac OS 8.5 and by a channel
 A whose `compatible` names `cobalt` on Mac OS 9 (Blue's legacy one does:
 see [findings.md](findings.md), "The iMac's serial controller in the
-device tree"). The nodes are in the tree only with the modem (see
-[below](#the-modem)): other runs are as they were without it.
+device tree"). The nodes are in the tree only with the modem or the serial port (see
+[below](#the-modem)): other runs are as they were without them.
 
 With the modem attached, channel A carries data both ways. What Mac OS
 sends goes through the transmit FIFO (4 characters) to the shift register,
@@ -108,7 +109,8 @@ modem) and DCD and CTS (from it) are the SCC's, with RR0's CTS bit
 inverted, as on every Power Mac (the bit is clear while CTS is
 asserted). Channel B, with nothing attached, is as the whole SCC used to
 be: what Mac OS sends vanishes at once, the receiver sees an idle line,
-and it raises no interrupts.
+and it raises no interrupts; with the Mac's [serial port](#the-serial-port) it carries data
+as A does.
 
 ## The modem
 
@@ -171,6 +173,66 @@ Mac OS 9's extension for the modem resets it through a GPIO of Heathrow's
 at the real iMac's Mac I/O address (`0x8000006D`), which it has written
 in; Blue's Mac I/O is elsewhere, so with the modem there that byte is
 answered there too (it's only kept: the modem needs no resetting).
+
+## The serial port
+
+The iMac has no serial port, and the SCC's channel B is where it had its infrared
+port. Blue gives that channel to the Mac as a serial port (`src/serial.c`, joined to
+the SCC by `serial_setup()` and `serial_step()` in `nk.c`), on a host serial device
+(a USB serial adapter's, say) or a pseudo-terminal of Blue's own. The Mac has it
+when the machine says which (`--serial`, or `[serial] port` in the settings file, which the Devices
+page sets: see [window.md](window.md#the-launcher)), in real time only (the window, or
+`--headless --realtime`): in instruction time there's no host to talk to, as for the
+modem and Ethernet, and the run says so. Without one, channel B is as it was, so that other
+runs are the same instruction for instruction.
+
+- **The device tree** is as it was: `ch-b` keeps its `slot-names` of `IrDA`. Changing
+  it did nothing that Mac OS shows (see [findings.md](findings.md)). With the
+  serial port and no modem (`--no-modem`) the `escc` nodes have `ch-b` alone.
+- **The host's device** is opened non-blocking, with no controlling terminal and
+  exclusive (`TIOCEXCL`: no other program has it meanwhile), raw (no echo or
+  translation, no hardware flow control of the host's: the lines are the Mac's to use), at
+  9,600 bits a second, 8 data bits and no parity until Mac OS sets its own, and its
+  settings are put back when Blue lets it go. `pty` makes a pseudo-terminal: its
+  master end is Blue's, and Blue keeps its slave end open too, so that it stays up and
+  keeps its name between one program's opening it and the next's.
+- **The line** is what Mac OS has programmed: `scc_format()` reads the bit rate (the
+  baud-rate generator's, or the clock pin's), data bits, parity and stop bits from the
+  channel's registers, and `serial_set_format()` sets the device to the same: the rate
+  by name if it's within 3% of one of termios' (Mac OS's clock makes 57,603 of 57,600),
+  else, on macOS, as it is (through termios, or IOKit's `IOSSIOSPEED` if the driver
+  won't take it there). Linux has the usual rates, 50 to 230,400. One and a half stop
+  bits are two. It's set once Mac OS has turned the channel's receiver or transmitter on,
+  and again when it changes (looked at every millisecond), and a pseudo-terminal's
+  settings follow it too, so that `stty` shows what the Mac set.
+- **The lines:** the Mac's DTR and RTS (WR5) go to the device's (`TIOCMSET`), low until Mac OS
+  raises them; the device's DCD and CTS (`TIOCMGET`, every millisecond) go to the SCC's,
+  with the inverted CTS bit as ever. A pseudo-terminal, or a device with no lines, reads as
+  asserted. A device with nothing plugged into its CTS may read it low, which a program that
+  does hardware handshaking will wait for.
+- **Characters** pass as for the modem's: the SCC sends one at a character time, in guest time, and
+  `serial_send()` writes it to the device at once, keeping up to 4,096 if the device is slow (more
+  are dropped, and counted); what the device sends waits in a ring of 4,096 (the device
+  holds the rest), and goes into the SCC's FIFO at the programmed rate, as `scc_rx_ready()`
+  and `serial_recv()` are asked. The host side is looked at every millisecond while the Mac
+  runs, and a Mac that's idle sleeps no longer than 4 ms.
+- **A device that goes away** (a read or write fails, or the terminal hangs up: Linux says
+  `EIO`; macOS reads 0, and `poll` says `POLLHUP`) is closed, with a message in the terminal
+  and in Settings, and the Mac's DCD and CTS go back to asserted. The Mac keeps its port,
+  with nothing behind it; a restart opens the device again. A restart, and Apply
+  Now, keep an open device (and so a pseudo-terminal's name) if the setting is the same.
+- **Listing** the host's devices for the Devices page (`serial_list()`): on macOS, `/dev/cu.*`
+  but for Bluetooth's and the system's own; on Linux, `ttyUSB*`, `ttyACM*` and `ttyAMA*`.
+  Others can be typed.
+- `BLUE_LOG_SERIAL=1` logs the SCC's registers (both channels); the run's summary says
+  what the port passed: `serial: N characters sent to the device, N received`.
+
+**Tried and not:** the unit tests (`tests/test_serial.c`: a pseudo-terminal as the device,
+and Blue's own, both ways, the line settings, a device that goes away, and the SCC's channel B
+joined to it as `nk.c` does; `tests/test_scc.c`: channel B's transmit, receive, interrupts, external
+status and DMA channels 6 and 7), and runs of Mac OS 8.5 and 9.1 with the port, on a pseudo-terminal, to the
+Finder. Mac OS 8.5 opens channel B while it starts (and sends nothing); 9.1 only resets it. Not tried: a
+program of the time using the serial driver, or a real adapter, which is a thing to try.
 
 ## Display and the vertical blank
 

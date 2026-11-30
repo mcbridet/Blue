@@ -191,7 +191,8 @@ enum ui_launch_what {
 	UI_LAUNCH_FORWARD_REMOVE,       /* index: that forwarded port */
 	UI_LAUNCH_MODEM_LISTEN,         /* text: "[ADDRESS:]PORT" the modem answers calls on ("": none) */
 	UI_LAUNCH_USB_SET,              /* text: a device's spec (a row's), value: 1 to connect it at startup, 0 not to */
-	UI_LAUNCH_USB_REFRESH,          /* the host's USB devices, listed again */
+	UI_LAUNCH_USB_REFRESH,          /* the host's USB devices, listed again (and its serial devices) */
+	UI_LAUNCH_SERIAL,               /* text: the host device the Mac's serial port is on, or "pty" ("": the Mac has none) */
 };
 
 /* The Files page's: files of the machine's that aren't drives */
@@ -200,6 +201,8 @@ enum ui_launch_file { UI_FILE_ROM, UI_FILE_NVRAM, UI_FILE_PHONEBOOK, UI_FILES };
 #define UI_LAUNCH_FORWARDS 16           /* (SETTINGS_FORWARDS) */
 #define UI_LAUNCH_USBS 16               /* the devices the Devices page lists: the host's, and the Mac's that aren't plugged in */
 #define UI_LAUNCH_LISTEN 64             /* (SETTINGS_LISTEN) */
+#define UI_LAUNCH_SERIALS 12            /* the host's serial devices the Devices page offers */
+#define UI_LAUNCH_SERIAL_PATH 256       /* (SERIAL_PATH) */
 #define UI_MACHINES 16                  /* (SETTINGS_MACHINES) */
 #define UI_MACHINE_NAME 64              /* (SETTINGS_NAME) */
 #define UI_RECENT_KINDS 4               /* (SETTINGS_RECENTS) */
@@ -273,6 +276,11 @@ struct ui_launcher {
 	unsigned forwards;
 	struct ui_launch_forward forward[UI_LAUNCH_FORWARDS];
 	char modem_listen[UI_LAUNCH_LISTEN];    /* "[ADDRESS:]PORT" calls come in on ("": none) */
+	char serial[UI_LAUNCH_SERIAL_PATH];     /* the host device the Mac's serial port is on, or "pty" ("": none) */
+	unsigned serials;                       /* the host's serial devices that can be chosen (as last listed) */
+	char serial_name[UI_LAUNCH_SERIALS][UI_LAUNCH_SERIAL_PATH];
+	char serial_info[300];                  /* in a run: what the port is on, or why it has no device ("": nothing to say) */
+	bool serial_problem;                    /* ... it has no device it should have (shown as a problem) */
 	unsigned usbs;
 	struct ui_launch_usb usb[UI_LAUNCH_USBS];
 	unsigned usbs_saved;            /* ... how many the Mac connects at startup (it has two ports) */

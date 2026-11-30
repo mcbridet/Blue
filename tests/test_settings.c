@@ -512,6 +512,7 @@ static void test_machine_network_options(void)
 	opt.usb[0] = "46D:C077";
 	opt.usb[1] = "1-2.3";
 	opt.modem_listen = "0.0.0.0:2323";
+	opt.serial = "/dev/cu.usbserial-1410";
 	CHECK(machinecfg_from_options(&given, &opt, NULL, NULL, false, false));
 	CHECK(settings_machine_given(&given));
 	CHECK(given.forwards == 2 && !given.forward[0].udp && !strcmp(given.forward[0].address, "127.0.0.1") &&
@@ -519,6 +520,7 @@ static void test_machine_network_options(void)
 	CHECK(given.forward[1].udp && !strcmp(given.forward[1].address, "0.0.0.0") && given.forward[1].guest_port == 5001);
 	CHECK(given.usbs == 2 && !strcmp(given.usb[0].spec, "046d:c077") && !strcmp(given.usb[1].spec, "1-2.3"));
 	CHECK(!strcmp(given.modem_listen, "0.0.0.0:2323"));
+	CHECK(!strcmp(given.serial, "/dev/cu.usbserial-1410"));
 	/* a machine into options, and back out */
 	struct nk_boot_options run = { .ram_size = 128u << 20 };
 	const char *rom = NULL, *share = NULL;
@@ -527,19 +529,20 @@ static void test_machine_network_options(void)
 	      run.forward[1].udp && run.forward[1].address == 0 && run.forward[1].guest_port == 5001);
 	CHECK(run.usbs == 2 && !strcmp(run.usb[0], "046d:c077") && !strcmp(run.usb[1], "1-2.3"));
 	CHECK(run.modem_listen && !strcmp(run.modem_listen, "0.0.0.0:2323"));
+	CHECK(run.serial && !strcmp(run.serial, "/dev/cu.usbserial-1410"));
 	/* a machine with none leaves the options' own, and one with some has them over the options' */
 	struct settings_machine none;
 	settings_machine_init(&none);
 	struct nk_boot_options keep = opt;
 	machinecfg_apply(&none, &keep, &rom, &share);
-	CHECK(keep.forwards == 2 && keep.usbs == 2 && !strcmp(keep.modem_listen, "0.0.0.0:2323"));
+	CHECK(keep.forwards == 2 && keep.usbs == 2 && !strcmp(keep.modem_listen, "0.0.0.0:2323") && !strcmp(keep.serial, "/dev/cu.usbserial-1410"));
 	whole = none;
 	CHECK(settings_forward_parse("tcp 99 99", &f, why, sizeof why) && settings_forward_add(&whole, &f, why, sizeof why));
 	machinecfg_apply(&whole, &keep, &rom, &share);
 	CHECK(keep.forwards == 1 && keep.forward[0].host_port == 99);
 	/* reset: as without them */
 	machinecfg_reset(&keep);
-	CHECK(!keep.forwards && !keep.usbs && !keep.modem_listen && !keep.usb[0]);
+	CHECK(!keep.forwards && !keep.usbs && !keep.modem_listen && !keep.usb[0] && !keep.serial);
 	/* the two ways there's of a forward, and an address that isn't one */
 	struct net_forward nf;
 	CHECK(settings_forward_parse("udp 10.1.2.3:9 10", &f, why, sizeof why) && machinecfg_forward_net(&f, &nf));
@@ -591,6 +594,11 @@ static void test_restart_needed(void)
 	snprintf(b.modem_listen, sizeof b.modem_listen, "2323");
 	CHECK(machinecfg_restart_needed(&a, &b) && machinecfg_restart_needed(&b, &a));
 	b.modem_listen[0] = '\0';
+	/* ... and so is the serial port: the Mac has it in its device tree from the start */
+	snprintf(b.serial, sizeof b.serial, "pty");
+	CHECK(machinecfg_restart_needed(&a, &b) && machinecfg_restart_needed(&b, &a));
+	b.serial[0] = '\0';
+	CHECK(!machinecfg_restart_needed(&a, &b));
 	b.forwards = 1;
 	b.forward[0] = (struct settings_forward){ .address = "127.0.0.1", .host_port = 80, .guest_port = 80 };
 	b.usbs = 1;
@@ -1049,11 +1057,13 @@ static void test_network_usb(void)
 	CHECK(settings_forward_parse("tcp 8080 80", &f, why, sizeof why) && settings_forward_add(&s->machine, &f, why, sizeof why));
 	CHECK(settings_forward_parse("udp 0.0.0.0:5000 5000", &f, why, sizeof why) && settings_forward_add(&s->machine, &f, why, sizeof why));
 	snprintf(s->machine.modem_listen, sizeof s->machine.modem_listen, "0.0.0.0:2323");
+	snprintf(s->machine.serial, sizeof s->machine.serial, "/dev/cu.usbserial-1410");
 	CHECK(settings_usb_add(&s->machine, "046d:c077", "Logitech USB Receiver", why, sizeof why));
 	settings_machine_init(m);
 	snprintf(m->name, sizeof m->name, "Server");
 	CHECK(settings_forward_parse("tcp 2121 21", &f, why, sizeof why) && settings_forward_add(m, &f, why, sizeof why));
 	snprintf(m->modem_listen, sizeof m->modem_listen, "6000");
+	snprintf(m->serial, sizeof m->serial, "pty");
 	CHECK(settings_usb_add(m, "1-2.3", "", why, sizeof why) && settings_usb_add(m, "0781:5581", "SanDisk", why, sizeof why));
 	CHECK(settings_machine_add(s, m, why, sizeof why));
 	size_t n = settings_format(s, file, sizeof file);
@@ -1061,6 +1071,8 @@ static void test_network_usb(void)
 	CHECK(strstr(file, "forward = tcp 8080 80\n") && strstr(file, "forward = udp 0.0.0.0:5000 5000\n") &&
 	      strstr(file, "modem-listen = 0.0.0.0:2323\n"));
 	CHECK(strstr(file, "[usb]") && strstr(file, "device = 046d:c077 Logitech USB Receiver\n"));
+	CHECK(strstr(file, "[serial]") && strstr(file, "port = /dev/cu.usbserial-1410\n"));
+	CHECK(strstr(strstr(file, "[machine Server]"), "serial-port = pty\n"));
 	CHECK(strstr(file, "[machine Server]") && strstr(strstr(file, "[machine Server]"), "forward = tcp 2121 21\n") &&
 	      strstr(strstr(file, "[machine Server]"), "device = 1-2.3\n") &&
 	      strstr(strstr(file, "[machine Server]"), "device = 0781:5581 SanDisk\n") &&
@@ -1073,9 +1085,11 @@ static void test_network_usb(void)
 	      !strcmp(again->machine.forward[0].address, "127.0.0.1"));
 	CHECK(again->machine.forward[1].udp && !strcmp(again->machine.forward[1].address, "0.0.0.0") && again->machine.forward[1].guest_port == 5000);
 	CHECK(!strcmp(again->machine.modem_listen, "0.0.0.0:2323"));
+	CHECK(!strcmp(again->machine.serial, "/dev/cu.usbserial-1410"));
 	CHECK(again->machine.usbs == 1 && !strcmp(again->machine.usb[0].spec, "046d:c077") &&
 	      !strcmp(again->machine.usb[0].name, "Logitech USB Receiver"));
 	const struct settings_machine *r = settings_machine_nth(again, 1);
+	CHECK(r && !strcmp(r->serial, "pty"));
 	CHECK(r && r->forwards == 1 && r->forward[0].host_port == 2121 && !strcmp(r->modem_listen, "6000") && r->usbs == 2 &&
 	      !strcmp(r->usb[0].spec, "1-2.3") && !r->usb[0].name[0] && !strcmp(r->usb[1].name, "SanDisk"));
 	/* read again over a struct that has others: replaced, not added to */
@@ -1095,6 +1109,16 @@ static void test_network_usb(void)
 	CHECK(again->machine.forward[0].host_port == 80 && again->machine.forward[1].host_port == 90 && again->machine.forward[1].udp);
 	CHECK(!strcmp(again->machine.modem_listen, "2323"));
 	CHECK(again->machine.usbs == 2 && !strcmp(again->machine.usb[0].spec, "046d:c077") && !strcmp(again->machine.usb[1].spec, "1-2"));
+	/* the serial port: a device's path or pty; anything else is said, and the line before it stays */
+	settings_init(again);
+	settings_parse(again, "[serial]\nport = /dev/ttyUSB0\nport = COM1\n", warn, sizeof warn);
+	CHECK(strstr(warn, "[serial] port") && strstr(warn, "device's path") && !strcmp(again->machine.serial, "/dev/ttyUSB0"));
+	settings_init(again);
+	settings_parse(again, "[serial]\nport = PTY\n", warn, sizeof warn);
+	CHECK(!warn[0] && !strcmp(again->machine.serial, "PTY"));
+	settings_init(again);
+	settings_parse(again, "[machine Other]\nserial-port = /dev/cu.x\nserial-port = nope\n", warn, sizeof warn);
+	CHECK(warn[0] && again->spares == 1 && !strcmp(again->spare[0].serial, "/dev/cu.x"));
 	/* (the first fault is the one said) */
 	settings_init(again);
 	settings_parse(again, "[network]\nforward = tcp\n", warn, sizeof warn);
@@ -1122,9 +1146,16 @@ static void test_network_usb(void)
 		CHECK(settings_forward_parse("tcp 1 1", &f, why, sizeof why) && settings_forward_add(base, &f, why, sizeof why));
 		CHECK(settings_usb_add(base, "1-1", "", why, sizeof why));
 		snprintf(base->modem_listen, sizeof base->modem_listen, "1111");
+		snprintf(base->serial, sizeof base->serial, "/dev/cu.base");
 		settings_machine_init(over);
 		settings_machine_overlay(base, over);
 		CHECK(base->forwards == 1 && base->usbs == 1 && !strcmp(base->modem_listen, "1111"));      /* (none given: kept) */
+		CHECK(!strcmp(base->serial, "/dev/cu.base"));
+		snprintf(over->serial, sizeof over->serial, "pty");
+		CHECK(settings_machine_given(over));
+		settings_machine_overlay(base, over);
+		CHECK(!strcmp(base->serial, "pty"));
+		over->serial[0] = '\0';
 		CHECK(settings_forward_parse("udp 2 2", &f, why, sizeof why) && settings_forward_add(over, &f, why, sizeof why));
 		CHECK(settings_usb_add(over, "2-2", "", why, sizeof why));
 		snprintf(over->modem_listen, sizeof over->modem_listen, "2222");
