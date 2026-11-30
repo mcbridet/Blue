@@ -619,6 +619,17 @@ static void test_machines_box(struct scene *c)
 	press(c, &s, UI_KEY_ESCAPE);                                            /* (the field first ...) */
 	press(c, &s, UI_KEY_ESCAPE);                                            /* (... then the box) */
 	CHECK(!ui_wants_keys(c->ui));
+	/* Cancel ends any of the four, with nothing done (it once left the box's OK button with no label, which asserts) */
+	static const struct { int row, cancel; } cancels[] = { { 224, 343 }, { 242, 343 }, { 260, 337 }, { 278, 339 } };
+	for (unsigned k = 0; k < 4; k++) {
+		CHECK(click(c, &s, 510, 143) == UI_NONE);
+		scene_draw(c, &s, 3);
+		CHECK(click(c, &s, 463, cancels[k].row) == UI_NONE);
+		scene_draw(c, &s, 4);
+		CHECK(click(c, &s, 364, cancels[k].cancel) == UI_NONE);
+		scene_draw(c, &s, 3);
+		CHECK(!ui_wants_keys(c->ui));
+	}
 	CHECK(click(c, &s, 510, 143) == UI_NONE);
 	scene_draw(c, &s, 3);
 	CHECK(click(c, &s, 463, 260) == UI_NONE);

@@ -2391,8 +2391,8 @@ static void machine_control(struct ui *u, const struct ui_launcher *l)
 				snprintf(u->dialog_text, sizeof u->dialog_text, "%s",
 					 u->dialog == u->DIALOG_NEW ? "" :
 					 u->dialog == u->DIALOG_DUPLICATE ? "" : l->machine[0]);
-				if (u->dialog == u->DIALOG_DUPLICATE)
-					if (snprintf(u->dialog_text, sizeof u->dialog_text, "%s copy", l->machine[0]) >= (int)sizeof u->dialog_text)
+				if (u->dialog == u->DIALOG_DUPLICATE &&
+				    snprintf(u->dialog_text, sizeof u->dialog_text, "%s copy", l->machine[0]) >= (int)sizeof u->dialog_text)
 					u->dialog_text[sizeof u->dialog_text - 1] = '\0';      /* (a long name's copy is cut short) */
 				chosen = true;
 			}
@@ -2435,16 +2435,18 @@ static void machine_dialog(struct ui *u, const struct ui_launcher *l, const stru
 	ImGui::Dummy(ImVec2(0, 6));
 	const float width = 96, gap = 12;
 	ImGui::SetCursorPosX(ImGui::GetCursorPosX() + 340 - 2 * width - gap);
-	if (button("Cancel", width))
-		u->dialog = u->DIALOG_NONE;
+	const int which = u->dialog;                    /* (Cancel ends the box after it's drawn: the OK button's label is this one's) */
+	const bool cancel = button("Cancel", width);
 	ImGui::SameLine(0, gap);
 	ImGui::BeginDisabled(ask && !u->dialog_text[0]);
-	go |= button(text[u->dialog].ok, width, keys);
+	go |= button(text[which].ok, width, keys);
 	ImGui::EndDisabled();
-	if (go && (!ask || u->dialog_text[0])) {
+	if (cancel) {
+		u->dialog = u->DIALOG_NONE;
+	} else if (go && (!ask || u->dialog_text[0])) {
 		static const enum ui_launch_what what[] = { UI_LAUNCH_QUIT, UI_LAUNCH_MACHINE_NEW, UI_LAUNCH_MACHINE_DUPLICATE,
 							    UI_LAUNCH_MACHINE_RENAME, UI_LAUNCH_MACHINE_DELETE };
-		launch(u, what[u->dialog], 0, 0, ask ? u->dialog_text : nullptr);
+		launch(u, what[which], 0, 0, ask ? u->dialog_text : nullptr);
 		u->dialog = u->DIALOG_NONE;
 	}
 	end_box();
