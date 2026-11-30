@@ -1,6 +1,7 @@
 #include "launcher.h"
 
 #include <errno.h>
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -19,6 +20,21 @@
 		   "window instead."
 
 /* ---- showing the machine -------------------------------------------------------------- */
+
+/*
+ * snprintf into `out`, cut short if it's too long (a path is, now and then: what's shown or made is then the start
+ * of it, as before). GCC's -Wformat-truncation, which clang has no copy of, looks at the calls whose result isn't
+ * used and whose strings it knows the lengths of (a path the same function has just made): these go through
+ * vsnprintf, whose arguments it doesn't follow, and say so when they cut.
+ */
+static __attribute__((format(printf, 3, 4))) bool say(char *out, size_t size, const char *fmt, ...)
+{
+	va_list ap;
+	va_start(ap, fmt);
+	int n = vsnprintf(out, size, fmt, ap);
+	va_end(ap);
+	return n >= 0 && (size_t)n < size;
+}
 
 /* A path's last name, without trailing slashes ("" for "/") */
 static void name_of(const char *path, char *out, size_t size)
@@ -238,7 +254,7 @@ void launcher_describe(struct launcher *l, struct ui_launcher *out)
 		char parent[SETTINGS_PATH], name[SETTINGS_PATH];
 		parent_of(l->path, parent, sizeof parent);
 		name_of(l->path, name, sizeof name);
-		snprintf(out->kept, sizeof out->kept, "Kept in %s/%s", parent, name);
+		say(out->kept, sizeof out->kept, "Kept in %s/%s", parent, name);
 	} else {
 		snprintf(out->kept, sizeof out->kept, "Not kept: Blue has no place for its settings (no home folder)");
 	}
@@ -265,8 +281,8 @@ static void places(struct launcher *l)
 	if (!settings_default_path(file, sizeof file))
 		return;
 	directory_of(file, dir, sizeof dir);
-	snprintf(l->nvram, sizeof l->nvram, "%s/blue.nvram", dir);
-	snprintf(l->disks, sizeof l->disks, "%s/Disks", dir);
+	say(l->nvram, sizeof l->nvram, "%s/blue.nvram", dir);
+	say(l->disks, sizeof l->disks, "%s/Disks", dir);
 }
 
 bool launcher_init(struct launcher *l, const char *option,
@@ -292,8 +308,8 @@ bool launcher_init(struct launcher *l, const char *option,
 	if (l->path[0]) {
 		char dir[SETTINGS_PATH];
 		directory_of(l->path, dir, sizeof dir);
-		snprintf(l->nvram, sizeof l->nvram, "%s/blue.nvram", dir);
-		snprintf(l->disks, sizeof l->disks, "%s/Disks", dir);
+		say(l->nvram, sizeof l->nvram, "%s/blue.nvram", dir);
+		say(l->disks, sizeof l->disks, "%s/Disks", dir);
 	}
 	/* a machine that was never chosen keeps Mac OS's own settings (its startup disk, say) */
 	if (!settings_machine_given(&l->file->machine) && l->nvram[0])
@@ -422,9 +438,9 @@ static const char *new_disk(struct launcher *l, int mb, const char *chosen)
 			if (n > 99)
 				return "There are too many disk images in Blue's folder for new ones.";
 			if (n == 1)
-				snprintf(path, sizeof path, "%s/Macintosh HD.img", l->disks);
+				say(path, sizeof path, "%s/Macintosh HD.img", l->disks);
 			else
-				snprintf(path, sizeof path, "%s/Macintosh HD %u.img", l->disks, n);
+				say(path, sizeof path, "%s/Macintosh HD %u.img", l->disks, n);
 			if (access(path, F_OK))
 				break;
 		}

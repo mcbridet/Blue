@@ -354,9 +354,13 @@ static void unique_name(char *name, size_t size, const char *dir)
 		*dot = '\0';
 	}
 	for (unsigned n = 2; n < 1000; n++) {
+		char next[2 * BROWSER_NAME + 16];
 		if (join(path, sizeof path, dir, name) && access(path, F_OK) != 0)
 			return;
-		snprintf(name, size, "%s %u%s", stem, n, ext);
+		int len = snprintf(next, sizeof next, "%s %u%s", stem, n, ext);
+		if (len < 0 || (size_t)len >= size)
+			return;                         /* (no name that fits: it's left as it was) */
+		memcpy(name, next, (size_t)len + 1);
 	}
 }
 

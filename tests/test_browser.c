@@ -511,7 +511,7 @@ void test_browser(void)
 	test_save();
 	test_recent();
 	test_places();
-	char cmd[700];
+	char cmd[1200];                         /* (room for the folder's name twice) */
 	snprintf(cmd, sizeof cmd, "chmod -R u+rwx '%s'; rm -rf '%s'", root, root);
 	if (system(cmd))
 		CHECK(!"rm");

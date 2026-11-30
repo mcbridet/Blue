@@ -2392,7 +2392,8 @@ static void machine_control(struct ui *u, const struct ui_launcher *l)
 					 u->dialog == u->DIALOG_NEW ? "" :
 					 u->dialog == u->DIALOG_DUPLICATE ? "" : l->machine[0]);
 				if (u->dialog == u->DIALOG_DUPLICATE)
-					snprintf(u->dialog_text, sizeof u->dialog_text, "%s copy", l->machine[0]);
+					if (snprintf(u->dialog_text, sizeof u->dialog_text, "%s copy", l->machine[0]) >= (int)sizeof u->dialog_text)
+					u->dialog_text[sizeof u->dialog_text - 1] = '\0';      /* (a long name's copy is cut short) */
 				chosen = true;
 			}
 			ImGui::EndDisabled();
