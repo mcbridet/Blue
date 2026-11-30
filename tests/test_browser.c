@@ -4,6 +4,7 @@
  * and the places, with a folder of files made for it.
  */
 #include <errno.h>
+#include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -499,7 +500,7 @@ void test_browser(void)
 		CHECK(!"mkdtemp");
 		return;
 	}
-	char real[512];
+	char real[PATH_MAX];                                            /* (realpath() wants PATH_MAX) */
 	if (realpath(root, real))                                       /* (macOS's /var is /private/var) */
 		snprintf(root, sizeof root, "%s", real);
 	setenv("HOME", root, 1);

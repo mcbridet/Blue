@@ -8,6 +8,7 @@
  */
 #include <dlfcn.h>
 #include <stdint.h>
+#include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -912,7 +913,7 @@ static void test_browser_box(struct scene *c)
 		CHECK(!"mkdtemp");
 		return;
 	}
-	char real[512];
+	char real[PATH_MAX];                                            /* (realpath() wants PATH_MAX) */
 	if (realpath(tree, real))
 		snprintf(tree, sizeof tree, "%s", real);
 	setenv("HOME", tree, 1);

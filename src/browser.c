@@ -3,6 +3,7 @@
 #include <ctype.h>
 #include <dirent.h>
 #include <errno.h>
+#include <limits.h>
 #include <pwd.h>
 #include <stdarg.h>
 #include <stdio.h>
@@ -268,7 +269,7 @@ static void add_mounts(struct browser *b, const char *dir)
 		return;
 	struct dirent *de;
 	while ((de = readdir(d))) {
-		char path[BROWSER_PATH], real[BROWSER_PATH];
+		char path[BROWSER_PATH], real[PATH_MAX];        /* (realpath() wants PATH_MAX: glibc aborts on less) */
 		if (de->d_name[0] == '.' || !join(path, sizeof path, dir, de->d_name))
 			continue;
 		if (realpath(path, real) && !strcmp(real, "/"))         /* (macOS's "Macintosh HD": the Computer place) */
