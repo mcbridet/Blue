@@ -19,6 +19,7 @@
 #include "../src/browser.h"
 #include "../src/hostlib.h"
 #include "../src/png.h"
+#include "../src/say.h"
 #include "../src/ui.h"
 #include "test.h"
 
@@ -915,7 +916,7 @@ static void test_browser_box(struct scene *c)
 	}
 	char real[PATH_MAX];                                            /* (realpath() wants PATH_MAX) */
 	if (realpath(tree, real))
-		snprintf(tree, sizeof tree, "%s", real);
+		say(tree, sizeof tree, "%s", real);
 	setenv("HOME", tree, 1);
 	tree_dir("Disks");
 	tree_dir("Disks/Old disks");

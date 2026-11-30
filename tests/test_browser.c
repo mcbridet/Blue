@@ -12,6 +12,7 @@
 #include <unistd.h>
 
 #include "../src/browser.h"
+#include "../src/say.h"
 #include "test.h"
 
 static char root[512];
@@ -502,7 +503,7 @@ void test_browser(void)
 	}
 	char real[PATH_MAX];                                            /* (realpath() wants PATH_MAX) */
 	if (realpath(root, real))                                       /* (macOS's /var is /private/var) */
-		snprintf(root, sizeof root, "%s", real);
+		say(root, sizeof root, "%s", real);
 	setenv("HOME", root, 1);
 	test_names();
 	test_listing();
