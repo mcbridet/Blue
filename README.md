@@ -53,8 +53,9 @@ from that disk, in a window on your desktop.
   128, and Mac OS 9's OpenGL through Blue's own libraries, drawn on the GPU
   (over Metal on Apple silicon) or in software.
 - **The rest of a Mac:** sound, CD audio and your microphone, networking through your
-  connection, the internal modem (its calls go over the internet), a
-  folder of yours as a disk, the clipboard shared both ways,
+  connection, the internal modem (its calls go over the internet), a serial
+  port on a serial device of yours, printing to a PDF and your computer's print
+  dialog, a folder of yours as a disk, the clipboard shared both ways,
   and disk, CD (`.iso`, `.toast`, `.cue`/`.bin`, `.nrg`, `.mds`, `.ccd`,
   `.chd`, `.dmg`) and floppy images you drop on the window.
 - **Game controllers:** Xbox, PlayStation, Switch and other pads play as
@@ -63,7 +64,7 @@ from that disk, in a window on your desktop.
 - **Guest tools,** offered once the Finder is up: the screen follows the
   window's size, the clipboard is shared, and the 3D engine, OpenGL, game
   controllers for InputSprocket and a library for Bandai Pippin titles are
-  installed.
+  installed, with a desktop printer, Blue Printer, on the Desktop.
 - **Reproducible runs** for testing and debugging: in instruction time, a run
   is the same every time, down to the instruction.
 
@@ -369,7 +370,8 @@ Once the Finder is up, Blue offers to install its guest tools on the
 startup disk. Click **Install and Restart**: Mac OS writes the tools into
 its Extensions folder and restarts, and from then on the screen follows
 the window's size, the clipboard is shared, the scroll wheel scrolls, and
-3D games are accelerated. See [The guest tools](#the-guest-tools).
+3D games are accelerated. A desktop printer, **Blue Printer**, appears on the
+Desktop too (see [Printing](#printing)). See [The guest tools](#the-guest-tools).
 
 ### Keeping your settings
 
@@ -989,8 +991,9 @@ In Mac OS, the guest tools (see [The guest tools](#the-guest-tools)) put a
 desktop printer, **Blue Printer**, on the Desktop with them: select its icon and
 choose **Set Default Printer** from the Finder's Printing menu (⌘L). Then **Print**
 from any program, or drop a document on the icon. It's LaserWriter 8's, for
-Mac OS 8.5 to 9.2.2. If you delete it, installing the tools again brings it back;
-one you made yourself of the same name is left as it is.
+Mac OS 8.5 to 9.2.2. Blue puts it there whenever it installs or updates the tools
+(one of the same name that's there already is left as it is); if you delete it
+meanwhile, make one yourself, as below.
 
 To make one yourself instead (nothing needs installing in the Mac; tried with
 Mac OS 8.5, 8.6 and 9.2.2, where Desktop Printer Utility is in Apple Extras,
@@ -1249,6 +1252,7 @@ Blue's commands:
 | `blue disk create FILE SIZE [NAME]` | Makes a disk image holding an empty HFS volume. `SIZE` is in bytes, or with `K`, `M` or `G`: 1M or more, or a floppy's size (400K, 720K, 800K or 1440K). The name is Macintosh HD, or Untitled for a floppy, unless you give one. |
 | `blue disk toc FILE` | Lists a CD image's tracks, as its CD-ROM drive gives them to Mac OS. |
 | `blue tools create FILE` | Makes a disk of the guest tools, to install them by hand (attach it with `--cdrom`). |
+| `blue ps2pdf IN.ps OUT.pdf` | Makes a PDF of a PostScript file with Ghostscript, as Blue's printer does for a job (see [Printing](#printing)). |
 | `blue rom info FILE` | Describes a Mac OS ROM file, or the one in a disk or CD image's System Folder. |
 | `blue rom config FILE` | Shows the ROM's NanoKernel configuration and memory map. |
 | `blue rom parcels FILE` | Lists the parcels of a Mac OS 9.1 or later ROM file. |
@@ -1400,6 +1404,10 @@ Blue doesn't do everything a Mac of the time could:
   keyboard and mouse, and through InputSprocket (see
   [Game controllers](#game-controllers)).
 - **AppleTalk** networking, and connections into the Mac.
+- **Printers of the Mac's own kinds:** Mac OS prints to Blue's virtual printer
+  (see [Printing](#printing)), whose jobs come out as PDFs. The Chooser finds no
+  AppleTalk printers, and a serial printer needs a printer port that Mac OS
+  doesn't offer on the serial port (see [The serial port](#the-serial-port)).
 - **Old World Macs:** Blue is an original iMac, and can't start the ROMs
   of earlier Power Macs or 68k Macs.
 
@@ -1480,6 +1488,19 @@ open one. Mac OS 9.0.x has no sound input.
 - Most of today's websites need HTTPS, which browsers of the time can't
   manage: plain HTTP sites work. AppleTalk doesn't work, and nothing can
   connect in to the Mac.
+
+### Printing from Mac OS does nothing
+
+- The printer is on Blue's network (at `10.0.2.5`), so it needs the network:
+  real time (not `--headless` unless `--realtime` is given too), and neither
+  `--no-net` nor `--no-printer`. The first job can wait a moment while Mac OS
+  starts TCP/IP.
+- Select **Blue Printer** on the Desktop and choose **Set Default Printer**
+  from the Finder's Printing menu (⌘L). If it isn't on the Desktop (you deleted
+  it, or the tools went in by hand), make one (see [Printing](#printing)).
+- If Blue says it has no Ghostscript, a build from source needs one: `make
+  ghostscript`, or `brew install ghostscript`. The `.ps` file of every job is
+  kept in the `Prints` folder either way.
 
 ### My USB device can't be connected, or Mac OS does nothing with it
 
@@ -1658,8 +1679,8 @@ The [docs](docs/README.md) folder goes further:
   [were brought up](docs/bring-up.md) on it.
 - [The iMac's devices](docs/devices.md), [the drives](docs/drives.md),
   [the shared folder](docs/shared-folder.md), [the window](docs/window.md),
-  [game controllers](docs/input.md) and [the guest tools](docs/guest-tools.md),
-  in depth.
+  [game controllers](docs/input.md), [the guest tools](docs/guest-tools.md) and
+  [printing](docs/printing.md), in depth.
 - [3D](docs/3d.md): the RAVE engine, OpenGL and the GPU backend.
 - [The JIT](docs/jit.md).
 - [Notes on programs and games](docs/software.md).

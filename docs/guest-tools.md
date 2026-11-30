@@ -491,5 +491,7 @@ and 9.2.2, through a printer made by the installer, came out as PDFs on the host
 
 It isn't made the default printer: that is for the user (select it, Printing > Set Default Printer,
 ⌘L), as Mac OS keeps that choice in its own preferences. It's put on the Desktop whenever the tools
-are installed or updated and nothing of the name is on the Desktop, so deleting it and then
-installing the tools again brings it back.
+are installed or updated and nothing of the name is on the Desktop. Blue doesn't look for it on its
+own, so a printer deleted while the tools are current isn't offered again (Install Guest Tools...
+is disabled then): it comes back with the next install or update, or is made with Desktop Printer
+Utility ([printing.md](printing.md#mac-oss-side)).
