@@ -366,7 +366,7 @@ static void test_save(void)
 	b = browser_open(&rq);
 	snprintf(b->name, sizeof b->name, "a/b");
 	CHECK(!browser_can_choose(b));
-	snprintf(b->name, sizeof b->name, "");
+	b->name[0] = '\0';
 	CHECK(!browser_can_choose(b));
 	make_dir("save/Folder");
 	snprintf(b->name, sizeof b->name, "Folder");
