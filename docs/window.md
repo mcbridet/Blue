@@ -117,8 +117,12 @@ added Option-Command-W and -H. Once SDL is up, Blue puts its own in place
 (`src/menubar_mac.m`): the application menu alone, About Blue, Hide Blue
 and Quit Blue, without key equivalents, and no Window menu. Nothing else in
 SDL acts on Command keys (its views' `keyDown:` do nothing, and no hint
-changes that). The window without a command, which runs no Mac OS, gives
-Hide Blue and Quit Blue their Command-H and Command-Q (`display_shortcuts()`).
+changes that). The windows without a Mac OS, the launcher's and the one that says a
+startup disk is missing, give Hide Blue and Quit Blue their Command-H and
+Command-Q (`display_shortcuts()`), and the Mac's window takes them away again
+as it opens, whichever of those it was opened from (the launcher's window is
+the same window: that it didn't once left Command-Q quitting Blue, asking
+first, instead of reaching Mac OS).
 macOS keeps its own (Command-Tab, Command-Space, the screenshot keys).
 
 The Mac's cursor goes where the host pointer is (the low-memory mouse

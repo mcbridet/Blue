@@ -6701,6 +6701,8 @@ int nk_boot(const struct rom *rom, const struct nk_boot_options *options)
 				"without one\n", display_failure());
 			return 1;
 		}
+		/* (the launcher's window had Command-Q and -H for Blue, as it has no Mac OS: here they're Mac OS's) */
+		display_shortcuts(m.display, false);
 		if (!opt->no_status_bar)
 			display_status_bar(m.display, true);
 		if (opt->realtime && !opt->no_sound)
