@@ -16,6 +16,20 @@
 #include "../src/serial.h"
 #include "test.h"
 
+/* A pseudo-terminal's frame as the Mac set it: its speed and stop bits, and on macOS its data bits and parity too (Linux's
+ * makes every one 8 bits, no parity: pty_set_termios) */
+static bool frame_is(const struct termios *t, speed_t speed, tcflag_t bits, bool parity, bool odd, bool two_stop)
+{
+	if (cfgetospeed(t) != speed || !(t->c_cflag & CSTOPB) != !two_stop)
+		return false;
+#ifdef __linux__
+	(void)bits, (void)parity, (void)odd;
+	return true;
+#else
+	return (t->c_cflag & CSIZE) == bits && !(t->c_cflag & PARENB) == !parity && (!parity || !(t->c_cflag & PARODD) == !odd);
+#endif
+}
+
 /* A pseudo-terminal's master end, and the slave's name: what a device is, to Blue */
 static int fake_device(char *slave, size_t size)
 {
@@ -192,16 +206,14 @@ static void test_format(void)
 
 	serial_set_format(&s, &(struct serial_format){ 19200, 7, SERIAL_PARITY_EVEN, 4 });
 	CHECK(tcgetattr(master, &t) == 0);
-	CHECK(cfgetospeed(&t) == B19200 && (t.c_cflag & CSIZE) == CS7 && (t.c_cflag & PARENB) && !(t.c_cflag & PARODD) &&
-	      (t.c_cflag & CSTOPB));
+	CHECK(frame_is(&t, B19200, CS7, true, false, true));
 	serial_set_format(&s, &(struct serial_format){ 57603, 8, SERIAL_PARITY_ODD, 2 });      /* (Mac OS's clock: 57,600 and a little) */
 	CHECK(tcgetattr(master, &t) == 0);
-	CHECK(cfgetospeed(&t) == B57600 && (t.c_cflag & CSIZE) == CS8 && (t.c_cflag & PARENB) && (t.c_cflag & PARODD) &&
-	      !(t.c_cflag & CSTOPB));
+	CHECK(frame_is(&t, B57600, CS8, true, true, false));
 	serial_set_format(&s, &(struct serial_format){ 115200, 8, SERIAL_PARITY_NONE, 2 });
 	CHECK(tcgetattr(master, &t) == 0 && cfgetospeed(&t) == B115200 && !(t.c_cflag & PARENB));
 	serial_set_format(&s, &(struct serial_format){ 300, 5, SERIAL_PARITY_NONE, 3 });
-	CHECK(tcgetattr(master, &t) == 0 && cfgetospeed(&t) == B300 && (t.c_cflag & CSIZE) == CS5 && (t.c_cflag & CSTOPB));
+	CHECK(tcgetattr(master, &t) == 0 && frame_is(&t, B300, CS5, false, false, true));
 
 	/* the lines: a pseudo-terminal has none, and the Mac sees both asserted; setting them does no harm */
 	serial_set_lines(&s, true, true);
@@ -324,8 +336,7 @@ static void test_scc_channel(void)
 	CHECK(f.rate == 19200 && f.data == 7 && f.parity == 2 && f.stop == 4);
 	serial_set_format(&dev, &(struct serial_format){ f.rate, f.data, (enum serial_parity)f.parity, f.stop });
 	struct termios t;
-	CHECK(tcgetattr(master, &t) == 0 && cfgetospeed(&t) == B19200 && (t.c_cflag & CSIZE) == CS7 && (t.c_cflag & PARENB) &&
-	      !(t.c_cflag & PARODD) && (t.c_cflag & CSTOPB));
+	CHECK(tcgetattr(master, &t) == 0 && frame_is(&t, B19200, CS7, true, false, true));
 
 	/* a character the Mac sends comes out of the device when its character time has passed */
 	scc_mmio_ops.write(&scc, B_DATA, 1, 'Q');

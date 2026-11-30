@@ -1020,8 +1020,9 @@ static void test_desktop_printer(void)
 	CHECK(r && len == 1024);
 	if (r && len == 1024) {
 		CHECK(!memcmp(r, "\x0c" "Blue Printer" "\x0b" "LaserWriter" "\x04" "=LPR", 1 + 12 + 1 + 11 + 1 + 4));
-		CHECK(!memcmp(r + 104, "TAGS\0\2\0\4Q   \0\4blueTCP \0\x08" "10.0.2.5TYPE\0\4=LPR", 8 + 10 + 6 + 8 + 10 + 4 - 4 + 4));
-		CHECK(r[104 + 8 + 10 + 6 + 8 + 8 + 4 + 4 + 8] == 0);              /* (zeros after the tags) */
+		static const char tags[] = "TAGS\0\2\0\4Q   \0\4blueTCP \0\x08" "10.0.2.5TYPE\0\4=LPR";
+		CHECK(!memcmp(r + 104, tags, sizeof tags - 1));
+		CHECK(r[104 + sizeof tags - 1] == 0 && r[len - 1] == 0);          /* (zeros after the tags) */
 	}
 	r = find_resource(conf->rsrc, FOURCC('S', 'T', 'R', '#'), 128, &len);
 	CHECK(r && len == 2 + 5 + 13 + 12 && !memcmp(r, "\0\3\x04=LPR\x0c" "Blue Printer\x0b" "LaserWriter", len));

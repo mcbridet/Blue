@@ -194,7 +194,7 @@ static size_t guest_segment(uint8_t *f, uint16_t port, uint8_t flags, uint32_t s
 	tcp[13] = flags;
 	put16(tcp + 14, 8192);
 	memcpy(tcp + 20, data, len);
-	uint8_t pseudo[12];
+	uint8_t pseudo[12] = { 0 };
 	put32(pseudo, GUEST_IP);
 	put32(pseudo + 4, SERVICE_IP);
 	pseudo[9] = 6;
