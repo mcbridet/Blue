@@ -362,7 +362,8 @@ processor busy; once it's finished, Blue goes back to resting while Mac OS
 is idle.)
 
 You can leave the CD attached if you like: the disk comes first on the
-command line, so it stays the startup disk.
+command line, so it stays the startup disk. To start up from the CD instead,
+hold **C** as the Mac starts (see [Disks, CDs and floppies](#disks-cds-and-floppies)).
 
 ### 4. Install the guest tools
 
@@ -854,6 +855,17 @@ control panel, as on a real Mac; keep NVRAM with `--nvram` so the choice
 lasts. Mac OS 8.5 and 8.6 start up from the first drive with a System
 Folder, and their Startup Disk lists only the current one. A CD you put
 in while the Mac is running is never the startup disk.
+
+**Holding C:** to start up from a CD whatever the startup disk is, as on a
+real Mac, hold **C** as the Mac starts: restart it (Special > Restart, or
+Restart from the power key's box) and keep C down, or hold C as Blue's window
+opens. Blue looks for C for the first few seconds after the window opens or
+the Mac restarts (pressing it later does nothing), and starts up from the first
+CD with a System Folder that has a Mac OS ROM file; a disc you put in from
+Blue's menu counts, at a restart. If no CD can start the Mac, Blue says so in
+the terminal and starts up as usual. C isn't remembered: the next restart
+without it goes back to the usual startup disk, and `--rom` takes no notice
+of it. (In an input script, `key 8 down` holds C for the next restart.)
 
 **Images Blue takes:**
 
@@ -1447,6 +1459,9 @@ installed on), or an image isn't where it was.
   Blue with your Mac OS disk as well (see [Pippin titles](#pippin-titles)).
 - Blue refuses the image: it says what it is (an archive, an encrypted
   `.dmg`, a `.bin` without its `.cue`, ...). See [Images Blue takes](#disks-cds-and-floppies).
+- Your disk starts instead: hold **C** as the Mac starts (restart it, and
+  keep C down), or put the CD first (`--cdrom` before `--disk`, with no
+  `--nvram` file naming the disk). See [Disks, CDs and floppies](#disks-cds-and-floppies).
 - Attach CDs with `--cdrom`, not `--disk`: the Mac OS 8.5 CD won't start
   from a drive it can write to.
 - If you used `--rom`, leave it out: Blue then uses the CD's own ROM file,

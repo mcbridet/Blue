@@ -73,8 +73,33 @@ static unsigned receive(uint8_t *buf, unsigned max)
 	}
 }
 
+/* The keys down now, as the ADB bus keeps them: the guest may not have been told (its queue can be full) */
+static void test_adb_held(void)
+{
+	struct adb_bus b;
+	adb_init(&b);
+	CHECK(!adb_key_held(&b, ADB_KEY_C));
+	adb_key(&b, ADB_KEY_C, true);
+	CHECK(adb_key_held(&b, ADB_KEY_C) && !adb_key_held(&b, 0x09) && !adb_key_held(&b, 0x07));
+	adb_key(&b, 0x37, true);                /* (Command) */
+	CHECK(adb_key_held(&b, ADB_KEY_C) && adb_key_held(&b, 0x37));
+	adb_key(&b, ADB_KEY_C, false);
+	CHECK(!adb_key_held(&b, ADB_KEY_C) && adb_key_held(&b, 0x37));
+	for (unsigned k = 0; k < ADB_KEY_QUEUE; k++)
+		adb_key(&b, 0x00, k % 2 == 0);
+	CHECK_EQ(b.key_count, ADB_KEY_QUEUE);
+	adb_key(&b, ADB_KEY_C, true);           /* (the guest isn't told: the queue's full) */
+	CHECK(adb_key_held(&b, ADB_KEY_C));
+	CHECK_EQ(b.key_count, ADB_KEY_QUEUE);
+	adb_key(&b, ADB_KEY_C, false);
+	CHECK(!adb_key_held(&b, ADB_KEY_C) && adb_key_held(&b, 0x37));
+	adb_init(&b);
+	CHECK(!adb_key_held(&b, 0x37));
+}
+
 void test_cuda(void)
 {
+	test_adb_held();
 	via_init(&via);
 	cuda_init(&cuda, &via);
 	wr(DDRB, CUDA_TIP | CUDA_TACK);

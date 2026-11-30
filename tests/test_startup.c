@@ -186,6 +186,15 @@ static void test_startup_rom(void)
 		rom_free(&r);
 	}
 
+	/* C held: only the CDs are looked at (the others NULL, as nk.c's restart gives them): the first with one */
+	const char *cds[4] = { NULL, NULL, b, c };
+	CHECK_EQ(startup_rom(cds, 4, NULL, 0, &r, &s, note, sizeof note), 0);
+	CHECK(s.drive == 3 && !s.chosen && !note[0]);   /* (no boot-device: it isn't looked at) */
+	CHECK(strstr(s.from, "\"Third:Mac OS ROM\"") != NULL);
+	rom_free(&r);
+	const char *no_cd[4] = { NULL, NULL, b, NULL };
+	CHECK_EQ(startup_rom(no_cd, 4, NULL, 0, &r, &s, note, sizeof note), 1);
+
 	/* nothing to start up from */
 	const char *none[2] = { NULL, b };
 	CHECK_EQ(startup_rom(none, 2, nv, sizeof nv, &r, &s, note, sizeof note), 1);

@@ -149,10 +149,20 @@ int adb_pending(const struct adb_bus *b, uint16_t mask)
 
 void adb_key(struct adb_bus *b, uint8_t code, bool down)
 {
+	const uint8_t bit = (uint8_t)(1u << (code & 7));
+	if (down)
+		b->held[(code & 0x7F) >> 3] |= bit;
+	else
+		b->held[(code & 0x7F) >> 3] &= (uint8_t)~bit;
 	if (b->key_count >= ADB_KEY_QUEUE)
 		return;
 	b->keys[(b->key_head + b->key_count) % ADB_KEY_QUEUE] = (uint8_t)((code & 0x7F) | (down ? 0 : 0x80));
 	b->key_count++;
+}
+
+bool adb_key_held(const struct adb_bus *b, uint8_t code)
+{
+	return b->held[(code & 0x7F) >> 3] >> (code & 7) & 1;
 }
 
 void adb_power_key(struct adb_bus *b, bool down)

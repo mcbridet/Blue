@@ -88,6 +88,24 @@ names such a disk, Blue puts that drive first, so it is (choosing the 8.5
 CD in 9.1's Startup Disk starts 8.5 from it). From those systems, start
 with `--rom` or without the disk to go back.
 
+Holding **C** as the Mac starts starts it up from a CD instead, as a Mac's
+firmware does (`restart_from()` in `nk.c`). At a restart, if C is down (on the
+window's keyboard, which counts a key that was down before the window had the
+keyboard, since its repeats say so, or on the ADB keyboard, which is an input
+script's `key 8 down`), the ROM file comes from the first CD-ROM drive whose
+disc has a System Folder with one (`startup_rom()` over the CDs alone, the
+discs in the drives now), whatever boot-device or the drive order say; a ROM
+file before 9.1's has its Start Manager take that drive too, as for a chosen
+disk. A C pressed in the first 4 seconds after the window opens or the Mac
+restarts (`C_WAIT_NS`) restarts the Mac that way, unless the CD is the startup
+disk already or none can start it, which the terminal says; scripted runs
+ignore the window's keyboard. A restart without C after one with it goes back
+to what a start would choose (boot-device, else the first drive with one), as
+a real Mac's firmware does on the next start, and says so. `--rom` takes no
+notice of C, and nothing is written to NVRAM. Checked on Mac OS 8.5: C down,
+the power key's Restart, up from the 8.5 CD; C up, Restart again, back to the
+disk.
+
 ### Mac OS 8.5's own ROM file
 
 Mac OS 8.5 also starts up with the ROM file from its own System Folder

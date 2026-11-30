@@ -68,7 +68,7 @@ with `#` are comments):
 | `press X Y`, `down`, `up` | moves and presses the button; presses it; lets it go |
 | `motion DX DY` | the mouse moved, as games read it (through the ADB mouse) |
 | `wheel DX DY` | the scroll wheel turned, lines (or parts of one) right and up, as a trackpad's or a mouse's: Blue Enhancements scrolls the window under the pointer, or the arrow keys are pressed (see [guest-tools.md](guest-tools.md#the-scroll-wheel)) |
-| `key HEX [down\|up]` | an ADB key code, pressed and released, or only pressed or let go |
+| `key HEX [down\|up]` | an ADB key code, pressed and released, or only pressed or let go (`key 8 down` holds C: a restart then starts up from a CD, see [bring-up.md](bring-up.md)) |
 | `power` | the keyboard's power key (Mac OS asks whether to shut down) |
 | `resize W H` | as if the window were resized (for Blue Enhancements) |
 | `screenshot FILE` | saves the screen as a PNG |

@@ -115,8 +115,10 @@
 #define SDL_SCANCODE_KP_ENTER 88u
 #define SDL_SCANCODE_LCTRL 224u
 #define SDL_SCANCODE_LALT 226u
+#define SDL_SCANCODE_LGUI 227u
 #define SDL_SCANCODE_RCTRL 228u
 #define SDL_SCANCODE_RALT 230u
+#define SDL_SCANCODE_RGUI 231u
 
 typedef union {
 	uint32_t type;
@@ -371,6 +373,7 @@ struct display {
 	bool follows;                   /* the screen follows the window's size (display_follow()) */
 	bool caps_lock;
 	bool ctrl[2], alt[2];           /* (left and right) held, for the release key */
+	atomic_uchar held[16];          /* the keys down now, by ADB code (bit n of 128): display_key_held() tells the machine's thread */
 	bool menu;                      /* the menu's open: input goes to it */
 	double menu_time;               /* (when it was last drawn, in seconds) */
 	enum ui_mouse menu_mouse;       /* what it shows */
@@ -1706,6 +1709,8 @@ static void handle(struct display *d, SDL_Event *e)
 		if (e->window.event == SDL_WINDOWEVENT_FOCUS_LOST) {
 			/* (keys let go elsewhere aren't seen) */
 			d->ctrl[0] = d->ctrl[1] = d->alt[0] = d->alt[1] = false;
+			for (unsigned k = 0; k < sizeof d->held; k++)
+				atomic_store(&d->held[k], 0);
 			return;
 		}
 		/* (perhaps to another display, or of another density) */
@@ -1728,6 +1733,19 @@ static void handle(struct display *d, SDL_Event *e)
 	case SDL_KEYDOWN:
 	case SDL_KEYUP: {
 		bool down = e->type == SDL_KEYDOWN;
+		/* what's down, whoever gets the key (a repeat says it was held before the window had the keyboard) */
+		const uint8_t held_code = display_hid_to_adb((unsigned)e->key.scancode);
+		if (held_code < 0x80) {
+			const uint8_t bit = (uint8_t)(1u << (held_code & 7));
+			if (down)
+				atomic_fetch_or(&d->held[held_code >> 3], bit);
+			else
+				atomic_fetch_and(&d->held[held_code >> 3], (uint8_t)~bit);
+		}
+		/* (macOS doesn't say a key went up if Command was down: let go of Command, and none is taken to be held) */
+		if (!down && (e->key.scancode == SDL_SCANCODE_LGUI || e->key.scancode == SDL_SCANCODE_RGUI))
+			for (unsigned k = 0; k < sizeof d->held; k++)
+				atomic_store(&d->held[k], 0);
 		if (e->key.repeat)
 			return;
 		unsigned sc = (unsigned)e->key.scancode;
@@ -2475,6 +2493,11 @@ struct display *display_open(const char *title, unsigned width, unsigned height,
 	struct display *d = host.d;
 	pthread_mutex_unlock(&host.lock);
 	return d;
+}
+
+bool display_key_held(struct display *d, uint8_t adb_code)
+{
+	return d && adb_code < 0x80 && (atomic_load(&d->held[adb_code >> 3]) >> (adb_code & 7) & 1);
 }
 
 void display_close(struct display *d)

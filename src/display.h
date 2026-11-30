@@ -297,6 +297,13 @@ bool display_poll(struct display *d, struct display_event *ev);
 uint8_t display_hid_to_adb(unsigned usage);
 
 /*
+ * Whether the window has the key (an ADB code) down now, whoever it was for (a menu, the
+ * launcher, the guest): a key the window saw go down, or repeat, and not go up, or the
+ * window losing the keyboard. How a Mac knows C is held as it starts.
+ */
+bool display_key_held(struct display *d, uint8_t adb_code);
+
+/*
  * BLUE_WINDOW_PROFILE: the host time drawing and presenting have taken so
  * far on the window's thread, in nanoseconds of the host clock and of that
  * thread's processor time, by part; the frames it took (with changes) and

@@ -160,7 +160,7 @@ void machinecfg_reset(struct nk_boot_options *opt)
 	opt->floppy_drive = false;
 	opt->share = NULL;
 	opt->rom_file = NULL;
-	opt->rom_from_disk = opt->rom_chosen = false;   /* (a start looks for them again: see main.c's start_machine()) */
+	opt->rom_from_disk = opt->rom_chosen = opt->rom_cd = false;     /* (a start looks for them again: see main.c's start_machine()) */
 	opt->rom_disk = opt->rom_part = 0;
 	opt->auto_cdrom = false;
 	opt->nvram = NULL;
