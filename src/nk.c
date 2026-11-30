@@ -49,6 +49,7 @@
 #include "pippin.h"
 #include "rave.h"
 #include "rtas.h"
+#include "say.h"
 #include "scc.h"
 #include "settings.h"
 #include "share.h"
@@ -3197,7 +3198,7 @@ static void settings_live(struct machine *m, enum ui_launch_what what, const str
 				continue;
 			m->menu_status[0] = '\0';
 			if (!usb_take(m, now->usb[k].spec, -1, true, false) && m->menu_status[0])
-				snprintf(m->conf->news, sizeof m->conf->news, "%s", m->menu_status);
+				say(m->conf->news, sizeof m->conf->news, "%s", m->menu_status);
 		}
 		usb_list(m);
 	} else if ((what == UI_LAUNCH_FORWARD_ADD || what == UI_LAUNCH_FORWARD_REMOVE) && m->net.backend) {

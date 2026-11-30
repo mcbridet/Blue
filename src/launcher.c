@@ -1,7 +1,6 @@
 #include "launcher.h"
 
 #include <errno.h>
-#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -13,6 +12,7 @@
 #include "floppy.h"
 #include "machinecfg.h"
 #include "net.h"
+#include "say.h"
 #include "usbhost.h"
 #include "welcome.h"
 
@@ -20,21 +20,6 @@
 		   "window instead."
 
 /* ---- showing the machine -------------------------------------------------------------- */
-
-/*
- * snprintf into `out`, cut short if it's too long (a path is, now and then: what's shown or made is then the start
- * of it, as before). GCC's -Wformat-truncation, which clang has no copy of, looks at the calls whose result isn't
- * used and whose strings it knows the lengths of (a path the same function has just made): these go through
- * vsnprintf, whose arguments it doesn't follow, and say so when they cut.
- */
-static __attribute__((format(printf, 3, 4))) bool say(char *out, size_t size, const char *fmt, ...)
-{
-	va_list ap;
-	va_start(ap, fmt);
-	int n = vsnprintf(out, size, fmt, ap);
-	va_end(ap);
-	return n >= 0 && (size_t)n < size;
-}
 
 /* A path's last name, without trailing slashes ("" for "/") */
 static void name_of(const char *path, char *out, size_t size)
@@ -220,7 +205,7 @@ void launcher_describe(struct launcher *l, struct ui_launcher *out)
 	snprintf(out->status, sizeof out->status, "%s", l->status);
 	out->armed = l->armed;
 	snprintf(out->news, sizeof out->news, "%s", l->news);
-	snprintf(out->disks, sizeof out->disks, "%s", l->disks);
+	say(out->disks, sizeof out->disks, "%s", l->disks);
 	out->machines = settings_machine_count(l->file);
 	snprintf(out->machine[0], sizeof out->machine[0], "%s", settings_machine_label(&l->file->machine));
 	for (unsigned k = 1; k < out->machines; k++) {          /* (the others by name: an insertion sort) */
@@ -249,7 +234,7 @@ void launcher_describe(struct launcher *l, struct ui_launcher *out)
 		snprintf(out->kept, sizeof out->kept,
 			 "This run only: it was started with options, so the saved machine stays as it was.");
 	} else if (l->path[0] && l->problem[0]) {
-		snprintf(out->kept, sizeof out->kept, "Not kept: %s", l->problem);
+		say(out->kept, sizeof out->kept, "Not kept: %s", l->problem);
 	} else if (l->path[0]) {
 		char parent[SETTINGS_PATH], name[SETTINGS_PATH];
 		parent_of(l->path, parent, sizeof parent);
@@ -301,7 +286,7 @@ bool launcher_init(struct launcher *l, const char *option,
 	char err[1200];
 	if (l->path[0] && settings_load(l->file, l->path, err, sizeof err)) {
 		/* (a file that can't be read is left alone, not written over) */
-		snprintf(l->problem, sizeof l->problem, "%s", err);
+		say(l->problem, sizeof l->problem, "%s", err);
 		settings_init(l->file);
 		l->path[0] = '\0';
 	}
@@ -350,7 +335,7 @@ static void keep(struct launcher *l)
 	if (!l->path[0] || l->session)
 		return;
 	if (settings_save(l->file, l->path, err, sizeof err))
-		snprintf(l->problem, sizeof l->problem, "%s", err);
+		say(l->problem, sizeof l->problem, "%s", err);
 	else
 		l->problem[0] = '\0';
 }
@@ -546,9 +531,9 @@ static void own_nvram(const struct launcher *l, const char *name, char *out, siz
 			*p = '_';
 	for (unsigned n = 1; n < 100; n++) {
 		if (n == 1)
-			snprintf(out, size, "%s/%s.nvram", folder, safe);
+			say(out, size, "%s/%s.nvram", folder, safe);
 		else
-			snprintf(out, size, "%s/%s %u.nvram", folder, safe, n);
+			say(out, size, "%s/%s %u.nvram", folder, safe, n);
 		if (access(out, F_OK))
 			return;
 	}
@@ -777,7 +762,7 @@ static const char *modem_listen(struct launcher *l, const char *text)
 		spec[--n] = '\0';
 	if (spec[0] && !settings_listen_ok(spec, why, sizeof why))
 		return why;
-	snprintf(l->file->machine.modem_listen, sizeof l->file->machine.modem_listen, "%s", spec);
+	say(l->file->machine.modem_listen, sizeof l->file->machine.modem_listen, "%s", spec);
 	return NULL;
 }
 
