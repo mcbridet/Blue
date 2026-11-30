@@ -998,13 +998,16 @@ To set it up in Mac OS (nothing is installed in the Mac; tried with Mac OS
 
 What it gets is PostScript, which is what LaserWriter 8 writes, and
 **Ghostscript** makes the PDF of it: Blue.app and the AppImages carry one, which
-Blue runs as a program of its own. (Blue built from source uses the `gs` that's
-installed, `brew install ghostscript` or your Linux's package, or the program
-`BLUE_GHOSTSCRIPT` names, which takes the place of Blue's own too.) On macOS the
+Blue runs as a program of its own. (A Blue built from source has none: `make
+ghostscript` builds the same one beside it, in `build/ghostscript/gs`, or it uses
+the `gs` that's installed, `brew install ghostscript` or your Linux's package, or
+the program `BLUE_GHOSTSCRIPT` names, which takes the place of Blue's own too.
+A Ghostscript installed after Blue started is found by the next job.) On macOS the
 PDF goes to your print dialog, a sheet on Blue's window, and the dialog's
 printers, copies, Preview and Save as PDF are yours; elsewhere it's opened in
 your PDF viewer, where you print it as you would any PDF. With no Ghostscript,
-the `.ps` file stays in `Prints` and the terminal says so. `blue ps2pdf
+or one that fails, the `.ps` file stays in `Prints` and Blue says so in an alert on
+its window (macOS) and in the terminal. `blue ps2pdf
 IN.ps OUT.pdf` makes a PDF as the printer does, to see what it makes of a file.
 
 A job counts as printed once all of it has come. A connection that goes quiet
@@ -1634,8 +1637,8 @@ packages on Linux.
 `GS=PREFIX`, carrying the Ghostscript that `tools/build-ghostscript.sh PREFIX`
 builds), and `make appimage` an AppImage on Linux. [docs/building.md](docs/building.md)
 has the details: the tests, CI, packaging and releases. Ghostscript is only for
-printing: Blue without one makes no PDFs (`brew install ghostscript` or your
-Linux's package gives it one).
+printing: Blue without one makes no PDFs (`make ghostscript`, `brew install
+ghostscript` or your Linux's package gives it one).
 
 ## Documentation
 

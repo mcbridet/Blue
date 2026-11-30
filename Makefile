@@ -84,6 +84,13 @@ app: $(BUILD)/blue $(INFO_PLIST) $(USB_HELPER)
 dmg: app
 	tools/package-macos.sh dmg $(BUILD)/Blue.app $(BUILD)/Blue-$$(lipo -archs $(BUILD)/blue).dmg
 
+# Ghostscript for a Blue built from source, as build/ghostscript/gs, which build/blue finds beside itself (what Blue.app
+# and the AppImages carry, from tools/build-ghostscript.sh): without one the Mac's printing is kept as PostScript only
+ghostscript:
+	tools/build-ghostscript.sh $(BUILD)/gs
+	mkdir -p $(BUILD)/ghostscript
+	cp $(BUILD)/gs/ghostscript/gs $(BUILD)/ghostscript/gs
+
 # Blue-<arch>.AppImage (Linux): see tools/package-linux.sh
 appimage:
 	tools/package-linux.sh
@@ -131,7 +138,7 @@ test: $(BUILD)/blue-tests
 clean:
 	rm -rf $(BUILD)
 
-.PHONY: all test clean app dmg appimage version
+.PHONY: all test clean app dmg appimage ghostscript version
 
 # FP emulation reads the host's IEEE flags and uses dynamic rounding modes
 $(BUILD)/ppc_fp.o: CFLAGS += -frounding-math

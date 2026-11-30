@@ -18,4 +18,10 @@ bool printdialog_available(void);
  */
 bool printdialog_show(const char *pdf, const char *title, void (*done)(void *), void *arg);
 
+/*
+ * An alert with `text` (an OK button), as a sheet on the window, for what the user would otherwise not see (a job that
+ * couldn't be made into a PDF); `done(arg)` once it's closed. False if it can't be shown.
+ */
+bool printdialog_notice(const char *text, void (*done)(void *), void *arg);
+
 #endif

@@ -84,9 +84,12 @@ the host's print dialog (macOS) or its viewer (`open`, `xdg-open`).
    [THIRD-PARTY-NOTICES.md](../THIRD-PARTY-NOTICES.md#ghostscript)); it's one executable, built by
    `tools/build-ghostscript.sh` with its initialization files and fonts compiled in, so it needs no
    files beside it. Blue takes the one `BLUE_GHOSTSCRIPT` names, else its own beside the executable
-   (`../Resources/ghostscript/gs`, or `../libexec/blue/ghostscript/gs`), else the host's (the `PATH`,
-   Homebrew's and MacPorts' places, which is what a build from source has). Without one the PostScript
-   stays where it is, and Blue says so.
+   (`../Resources/ghostscript/gs`, `../libexec/blue/ghostscript/gs`, or `ghostscript/gs` for a build from
+   source: `make ghostscript`), else the host's (the `PATH`, Homebrew's and MacPorts' places), looked for
+   again with each job, so one installed meanwhile is used at once. Without one, or if it fails, the
+   PostScript stays where it is, and Blue says so in an alert on the window (once for no Ghostscript, each
+   time for a failure) as well as at the terminal: a Blue built from source, without one, had printed
+   three jobs and shown nothing.
 5. **Your computer's dialog:** on macOS, `PDFDocument`'s `NSPrintOperation` for the PDF, shown as a sheet on
    Blue's window by the window's thread (`display_print()` hands it over, as the menu's prompts are;
    several jobs wait their turn), with the printers the Mac knows, Preview and PDF ▸ Save as PDF; on

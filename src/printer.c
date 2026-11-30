@@ -33,7 +33,7 @@ static void update_status(struct printer *p)
 		say(p->status, sizeof p->status, "The printer isn't on.");
 		return;
 	}
-	const char *how = !p->converter[0] ? "PostScript files (no Ghostscript to make PDFs: Blue.app and the AppImages carry one; else brew install ghostscript)" :
+	const char *how = !p->converter[0] ? "PostScript files (no Ghostscript to make PDFs: Blue.app and the AppImages carry one; a build from source needs make ghostscript, or brew install ghostscript)" :
 			  p->dialog ? "PDFs, in your print dialog" : "PDFs, opened for you to print";
 	char last[160] = "";
 	if (p->count) {
@@ -127,16 +127,37 @@ static int start_converter(const char *converter, const char *ps, const char *pd
 	return e;
 }
 
+/* Says in the host's alert, if it has one, what didn't come out as a PDF (and where the PostScript is) */
+static void tell(struct printer *p, const struct printer_job *j)
+{
+	if (!p->notify)
+		return;
+	char text[700];
+	if (j->state == PJOB_RECEIVED) {
+		if (p->no_converter_said)
+			return;
+		p->no_converter_said = true;
+		say(text, sizeof text, "Mac OS printed \"%.60s\", but Blue has no Ghostscript to make a PDF of it with, so it's kept only as PostScript, in %s\n\n"
+		    "Blue.app and the AppImages carry Ghostscript. A Blue built from source needs one: run make ghostscript, or brew install ghostscript, "
+		    "or name one in BLUE_GHOSTSCRIPT; the next job it prints will be made into a PDF.", j->title, j->ps);
+	} else {
+		say(text, sizeof text, "Mac OS printed \"%.60s\", but Ghostscript couldn't make a PDF of it: %s\n\nThe PostScript is kept, in %s", j->title, j->why, j->ps);
+	}
+	p->notify(p->notify_ctx, text);
+}
+
 static void convert(struct printer *p, struct printer_job *j)
 {
 	char *dot = strrchr(j->ps, '.');
 	size_t stem = dot ? (size_t)(dot - j->ps) : strlen(j->ps);
 	say(j->pdf, sizeof j->pdf, "%.*s.pdf", (int)stem, j->ps);
 	say(j->log, sizeof j->log, "%.*s.log", (int)stem, j->ps);
+	if (!p->converter[0] && !printer_find_converter(p->converter, sizeof p->converter))      /* (one may be there now) */
+		p->converter[0] = '\0';
 	if (!p->converter[0]) {
 		j->state = PJOB_RECEIVED;
 		j->pdf[0] = '\0';
-		say(j->why, sizeof j->why, "There's no Ghostscript to make a PDF of it: install it (brew install ghostscript).");
+		say(j->why, sizeof j->why, "There's no Ghostscript to make a PDF of it (Blue.app carries one; a build from source needs make ghostscript, or brew install ghostscript).");
 		return;
 	}
 	int e = start_converter(p->converter, j->ps, j->pdf, j->log, &j->pid);
@@ -237,6 +258,8 @@ static void sink_job(void *ctx, const struct lpr_job *lj)
 		convert(p, j);
 		if (j->state == PJOB_RECEIVED && !p->quiet)
 			printf("printer: %s\n", j->why);
+		if (j->state == PJOB_RECEIVED || j->state == PJOB_FAILED)
+			tell(p, j);
 	}
 	p->nfiles = 0;
 	update_status(p);
@@ -259,7 +282,7 @@ void printer_init(struct printer *p)
 
 bool printer_bundled_converter(const char *exe, char *path, size_t size)
 {
-	static const char *const places[] = { "../Resources/ghostscript/gs", "../libexec/blue/ghostscript/gs" };
+	static const char *const places[] = { "../Resources/ghostscript/gs", "../libexec/blue/ghostscript/gs", "ghostscript/gs" };
 	const char *slash = strrchr(exe, '/');
 	if (!slash)
 		return false;
@@ -274,18 +297,8 @@ bool printer_bundled_converter(const char *exe, char *path, size_t size)
 	return false;
 }
 
-bool printer_find_converter(char *path, size_t size)
+bool printer_find_host_converter(char *path, size_t size)
 {
-	const char *forced = getenv("BLUE_GHOSTSCRIPT");
-	if (forced && forced[0]) {
-		if (access(forced, X_OK) != 0)
-			return false;
-		say(path, size, "%s", forced);
-		return true;
-	}
-	char exe[PATH_MAX];
-	if (hostlib_executable(exe, sizeof exe) && printer_bundled_converter(exe, path, size))
-		return true;
 	const char *list = getenv("PATH");
 	char dir[PRINTER_PATH];
 	while (list && *list) {
@@ -310,6 +323,21 @@ bool printer_find_converter(char *path, size_t size)
 			return true;
 		}
 	return false;
+}
+
+bool printer_find_converter(char *path, size_t size)
+{
+	const char *forced = getenv("BLUE_GHOSTSCRIPT");
+	if (forced && forced[0]) {
+		if (access(forced, X_OK) != 0)
+			return false;
+		say(path, size, "%s", forced);
+		return true;
+	}
+	char exe[PATH_MAX];
+	if (hostlib_executable(exe, sizeof exe) && printer_bundled_converter(exe, path, size))
+		return true;
+	return printer_find_host_converter(path, size);
 }
 
 bool printer_convert_file(const char *converter, const char *ps, const char *pdf, char *err, size_t size)
@@ -479,6 +507,7 @@ void printer_poll(struct printer *p)
 			say(j->why, sizeof j->why, "Ghostscript couldn't make a PDF of it%s%s.", first[0] ? ": " : "", first);
 			if (!p->quiet)
 				printf("printer: \"%s\": %s (the PostScript is %s)\n", j->title, j->why, j->ps);
+			tell(p, j);
 		}
 		update_status(p);
 	}

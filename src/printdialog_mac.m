@@ -91,3 +91,36 @@ bool printdialog_show(const char *pdf, const char *title, void (*done)(void *), 
 	}
 	return true;
 }
+
+bool printdialog_notice(const char *text, void (*done)(void *), void *arg)
+{
+	if (![NSThread isMainThread] || !NSApp)
+		return false;
+	NSAlert *alert = [[NSAlert alloc] init];
+	alert.messageText = @"Printing";
+	alert.informativeText = [NSString stringWithUTF8String:text] ?: @"A job couldn't be printed.";
+	[alert addButtonWithTitle:@"OK"];
+	if (@available(macOS 14.0, *)) {
+		[NSApp activate];
+	} else {
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+		[NSApp activateIgnoringOtherApps:YES];
+#pragma clang diagnostic pop
+	}
+	NSWindow *window = front_window();
+	if (window) {
+		[alert beginSheetModalForWindow:window completionHandler:^(NSModalResponse response) {
+			(void)response;
+			if (done)
+				done(arg);
+		}];
+	} else {
+		dispatch_async(dispatch_get_main_queue(), ^{
+			[alert runModal];
+			if (done)
+				done(arg);
+		});
+	}
+	return true;
+}

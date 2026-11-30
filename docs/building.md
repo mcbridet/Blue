@@ -232,7 +232,8 @@ it, with a `v`.
 make app                         # build/Blue.app (macOS), with Homebrew's SDL2 and libslirp
 make dmg                         # build/Blue-arm64.dmg (or x86_64): Blue.app, a link to Applications, LICENSE
 tools/macos-deps.sh ~/blue-deps  # SDL2, GLib, libslirp and libusb from their sources, for macOS 11 (a few minutes)
-tools/build-ghostscript.sh ~/blue-gs   # Ghostscript from its source, one executable (under a minute)
+make ghostscript                 # Ghostscript for build/blue: build/ghostscript/gs, found beside it (under a minute)
+tools/build-ghostscript.sh ~/blue-gs   # ... or anywhere: the executable in ~/blue-gs/ghostscript/gs
 make app DEPS=~/blue-deps GS=~/blue-gs  # ... Blue.app with those and Ghostscript, as released
 podman run --rm -v "$PWD:/src" -e BUILD=/tmp/appimage -e OUT=/src/build ubuntu:22.04 \
         /src/tools/package-linux.sh --setup          # build/Blue-<arch>.AppImage, built in Ubuntu 22.04

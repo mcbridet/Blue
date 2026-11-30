@@ -345,7 +345,7 @@ static void test_find_converter(void)
 	char path[700];
 	snprintf(path, sizeof path, "/nonexistent:%s:/usr/bin", dir);
 	setenv("PATH", path, 1);
-	CHECK(printer_find_converter(found, sizeof found) && !strcmp(found, gs));
+	CHECK(printer_find_host_converter(found, sizeof found) && !strcmp(found, gs));
 	if (old) {
 		setenv("PATH", old, 1);
 		free(old);
@@ -388,6 +388,15 @@ static void test_bundled(void)
 	snprintf(exe, sizeof exe, "%s/ai/usr/bin/blue", root);
 	write_file(exe, "", true);
 	snprintf(gs, sizeof gs, "%s/ai/usr/libexec/blue/ghostscript/gs", root);
+	write_file(gs, "#!/bin/sh\nexit 0\n", true);
+	CHECK(printer_bundled_converter(exe, found, sizeof found));
+	CHECK(realpath(gs, real) && !strcmp(found, real));
+	/* a build from source's (make ghostscript): beside the executable */
+	snprintf(gs, sizeof gs, "%s/dev/ghostscript", root);
+	make_dirs(gs);
+	snprintf(exe, sizeof exe, "%s/dev/blue", root);
+	write_file(exe, "", true);
+	snprintf(gs, sizeof gs, "%s/dev/ghostscript/gs", root);
 	write_file(gs, "#!/bin/sh\nexit 0\n", true);
 	CHECK(printer_bundled_converter(exe, found, sizeof found));
 	CHECK(realpath(gs, real) && !strcmp(found, real));
@@ -441,6 +450,64 @@ static void test_override(void)
 	CHECK(strstr(err, "wouldn't start") != NULL);
 }
 
+static struct {
+	unsigned calls;
+	char text[800];
+} notice;
+
+static void notice_hook(void *ctx, const char *text)
+{
+	(void)ctx;
+	notice.calls++;
+	snprintf(notice.text, sizeof notice.text, "%s", text);
+}
+
+/* What can't be made into a PDF is said in the host's alert: no Ghostscript once, one that fails each time; and a Ghostscript that's
+ * there by the next job is used without a restart */
+static void test_notice(void)
+{
+	static struct printer p;
+	char script[600], bad[600], missing[600];
+	snprintf(script, sizeof script, "%s/fakegs", root);
+	snprintf(bad, sizeof bad, "%s/badgs", root);
+	snprintf(missing, sizeof missing, "%s/no-gs-here", root);
+	new_printer(&p, "notice");
+	p.notify = notice_hook;
+	memset(&notice, 0, sizeof notice);
+	send_job(&p, "No Gs", 1);                       /* (BLUE_GHOSTSCRIPT names nothing: there's no Ghostscript) */
+	CHECK_EQ(notice.calls, 1);
+	CHECK(strstr(notice.text, "No Gs") && strstr(notice.text, "no Ghostscript") && strstr(notice.text, last(&p)->ps) &&
+	      strstr(notice.text, "make ghostscript"));
+	send_job(&p, "Again", 1);
+	CHECK_EQ(notice.calls, 1);                      /* (once is enough) */
+	CHECK_EQ(last(&p)->state, PJOB_RECEIVED);
+
+	setenv("BLUE_GHOSTSCRIPT", script, 1);         /* installed since: found when the next job comes */
+	send_job(&p, "Now", 1);
+	settle(&p);
+	CHECK_EQ(last(&p)->state, PJOB_READY);
+	CHECK(!strcmp(p.converter, script));
+	CHECK_EQ(notice.calls, 1);
+
+	snprintf(p.converter, sizeof p.converter, "%s", bad);     /* one that fails: said each time, with what it said */
+	send_job(&p, "Bad", 1);
+	settle(&p);
+	CHECK_EQ(notice.calls, 2);
+	CHECK(strstr(notice.text, "Bad") && strstr(notice.text, "undefined in blobs") && strstr(notice.text, last(&p)->ps));
+	send_job(&p, "Bad Again", 1);
+	settle(&p);
+	CHECK_EQ(notice.calls, 3);
+	snprintf(p.converter, sizeof p.converter, "%s", missing); /* ... or can't start */
+	send_job(&p, "Nowhere", 1);
+	CHECK_EQ(notice.calls, 4);
+	CHECK(strstr(notice.text, "wouldn't start") != NULL);
+
+	p.notify = NULL;                                /* (no alert to show: nothing is said, and nothing breaks) */
+	send_job(&p, "Quiet", 1);
+	CHECK_EQ(notice.calls, 4);
+	setenv("BLUE_GHOSTSCRIPT", "/nonexistent/blue-test-gs", 1);
+}
+
 /* Removes what the tests made */
 static void clean(void)
 {
@@ -458,6 +525,7 @@ void test_printer(void)
 		CHECK(!"mkdtemp");
 		return;
 	}
+	setenv("BLUE_GHOSTSCRIPT", "/nonexistent/blue-test-gs", 1);     /* (the tests don't take the host's Ghostscript) */
 	test_converted();
 	test_dialog();
 	test_without_converter();
@@ -466,5 +534,8 @@ void test_printer(void)
 	test_find_converter();
 	test_bundled();
 	test_override();
+	setenv("BLUE_GHOSTSCRIPT", "/nonexistent/blue-test-gs", 1);
+	test_notice();
+	unsetenv("BLUE_GHOSTSCRIPT");
 	clean();
 }

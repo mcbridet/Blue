@@ -224,6 +224,9 @@ void display_modem_state(struct display *d, const char *text, bool call);
  */
 bool display_print(struct display *d, const char *pdf, const char *title);
 
+/* ... and a notice for the same place: an alert with `text`, once the dialogs before it are done; false if there's no way to show one */
+bool display_notice(struct display *d, const char *text);
+
 /* The menu's USB section: the Mac's ports and the host's devices (NULL: not shown) */
 void display_usb_state(struct display *d, const struct ui_usb *usb);
 

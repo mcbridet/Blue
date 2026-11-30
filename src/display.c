@@ -274,8 +274,8 @@ struct queued {
  */
 #define PRINTS 8                        /* printed jobs waiting for the host's dialog, at most */
 struct print_job {
-	char pdf[1024];
-	char title[128];
+	char pdf[1024];                 /* ("": an alert, whose text is `title`) */
+	char title[700];
 };
 
 struct handed {
@@ -2121,9 +2121,11 @@ static void print_next(struct display *d)
 	while (!d->print_up && d->print_queued) {
 		const struct print_job job = d->print_queue[0];
 		memmove(d->print_queue, d->print_queue + 1, --d->print_queued * sizeof d->print_queue[0]);
-		d->print_up = printdialog_show(job.pdf, job.title, print_done, d);
+		d->print_up = job.pdf[0] ? printdialog_show(job.pdf, job.title, print_done, d) :
+					   printdialog_notice(job.title, print_done, d);
 		if (!d->print_up)
-			fprintf(stderr, "printer: the print dialog can't be shown for %s\n", job.pdf);
+			fprintf(stderr, "printer: the %s can't be shown for %s\n", job.pdf[0] ? "print dialog" : "alert",
+				job.pdf[0] ? job.pdf : job.title);
 	}
 }
 
@@ -2688,6 +2690,25 @@ bool display_print(struct display *d, const char *pdf, const char *title)
 		struct print_job *job = &in->prints[in->print_count++];
 		snprintf(job->pdf, sizeof job->pdf, "%s", pdf);
 		snprintf(job->title, sizeof job->title, "%s", title ? title : "");
+		queued = true;
+	}
+	pthread_mutex_unlock(&host.lock);
+	if (queued)
+		wake(d);
+	return queued;
+}
+
+bool display_notice(struct display *d, const char *text)
+{
+	if (!d || !printdialog_available())
+		return false;
+	bool queued = false;
+	pthread_mutex_lock(&host.lock);
+	struct handed *in = &d->in;
+	if (in->print_count < PRINTS) {
+		struct print_job *job = &in->prints[in->print_count++];
+		job->pdf[0] = '\0';
+		snprintf(job->title, sizeof job->title, "%s", text);
 		queued = true;
 	}
 	pthread_mutex_unlock(&host.lock);

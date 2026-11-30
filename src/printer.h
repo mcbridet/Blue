@@ -55,6 +55,10 @@ struct printer {
 	bool (*show)(void *ctx, const char *pdf, const char *title);
 	void *show_ctx;
 	bool dialog;                    /* ... and it's a print dialog (for what the status says) */
+	/* told what the user would otherwise not see (no Ghostscript to make a PDF with, or one that failed): the host's alert */
+	void (*notify)(void *ctx, const char *text);
+	void *notify_ctx;
+	bool no_converter_said;         /* ... that there's no Ghostscript has been said (once is enough) */
 	bool quiet;                     /* it says nothing at the terminal (tests) */
 	uint64_t last_ms;               /* when the guest last sent anything (BLUE_LOG_NET's timing) */
 	uint64_t started_ms;            /* ... and when this burst of it began */
@@ -105,7 +109,13 @@ void printer_stop(struct printer *p);
  */
 bool printer_find_converter(char *path, size_t size);
 
-/* The Ghostscript Blue.app (Contents/Resources/ghostscript/gs) or an AppImage (usr/libexec/blue/ghostscript/gs) carries, given Blue's own path */
+/* ... the last of those alone: the host's, on the PATH or where Homebrew and MacPorts put it */
+bool printer_find_host_converter(char *path, size_t size);
+
+/*
+ * The Ghostscript Blue.app (Contents/Resources/ghostscript/gs) or an AppImage (usr/libexec/blue/ghostscript/gs) carries,
+ * or a build from source's (make ghostscript: ghostscript/gs beside the executable), given Blue's own path
+ */
 bool printer_bundled_converter(const char *exe, char *path, size_t size);
 
 /* Makes the PDF `pdf` of the PostScript file `ps`, now (what `blue ps2pdf` does); false, with why in `err`, if it can't */

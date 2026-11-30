@@ -6281,6 +6281,12 @@ static bool printer_show(void *display, const char *pdf, const char *title)
 	return display_print(display, pdf, title);
 }
 
+/* What the virtual printer couldn't make into a PDF, in an alert on the window */
+static void printer_notify(void *display, const char *text)
+{
+	display_notice(display, text);
+}
+
 static void stop_machine(struct machine *m)
 {
 	for (unsigned k = 0; k < m->disks; k++)
@@ -6631,6 +6637,8 @@ int nk_boot(const struct rom *rom, const struct nk_boot_options *options)
 			m.printer.show = printer_show;
 			m.printer.show_ctx = m.display;
 			m.printer.dialog = printdialog_available();
+			m.printer.notify = printer_notify;
+			m.printer.notify_ctx = m.display;
 		}
 	} else {
 		m.printer.open_pdf = false;     /* (a run with no window opens nothing on the host) */
