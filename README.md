@@ -972,6 +972,45 @@ Blue's network uses libslirp, which Blue.app and the AppImages carry. A
 build of your own needs it installed (see
 [Building from source](#building-from-source)).
 
+### Printing
+
+Mac OS can print to a printer Blue puts on its network: an LPR printer at
+`10.0.2.5`, queue `blue`, which is there whenever the network is (`--no-printer`
+leaves it out). What a program prints comes out on your computer as a PDF, and
+on macOS your computer's own print dialog opens on it, where you choose a
+printer, or **PDF ▸ Save as PDF**. Each job is kept, as PostScript and as a PDF,
+in the `Prints` folder beside Blue's settings file (`~/Library/Application
+Support/Blue/Prints` on macOS, `~/.config/blue/Prints` on Linux), named by
+date, time and the document's name: `2026-11-30 18.56.55 Letter.pdf`.
+
+To set it up in Mac OS (nothing is installed in the Mac; tried with Mac OS
+8.5, where it's in Apple Extras, Apple LaserWriter Software):
+
+1. Open **Desktop Printer Utility**, choose **LaserWriter 8** and
+   **Printer (LPR)**, and click OK.
+2. Under **Internet Printer**, click **Change...**, give the address `10.0.2.5`
+   and the queue `blue`, and click OK.
+3. Leave the PostScript Printer Description at Generic, or **Change...** it to
+   a LaserWriter's. Save the desktop printer (⌘S), and quit.
+4. Select its icon on the desktop and choose **Set Default Printer** from the
+   Finder's Printing menu. Then **Print** from any program, or drop a document
+   on the icon.
+
+What it gets is PostScript, which is what LaserWriter 8 writes, and
+**Ghostscript** makes the PDF of it: Blue.app and the AppImages carry one, which
+Blue runs as a program of its own. (Blue built from source uses the `gs` that's
+installed, `brew install ghostscript` or your Linux's package, or the program
+`BLUE_GHOSTSCRIPT` names, which takes the place of Blue's own too.) On macOS the
+PDF goes to your print dialog, a sheet on Blue's window, and the dialog's
+printers, copies, Preview and Save as PDF are yours; elsewhere it's opened in
+your PDF viewer, where you print it as you would any PDF. With no Ghostscript,
+the `.ps` file stays in `Prints` and the terminal says so. `blue ps2pdf
+IN.ps OUT.pdf` makes a PDF as the printer does, to see what it makes of a file.
+
+A job counts as printed once all of it has come. A connection that goes quiet
+for 30 seconds in the middle of one is dropped, and its pieces are removed. More
+in [docs/printing.md](docs/printing.md).
+
 ### The modem
 
 The iMac's built-in 56K modem is there too, as Mac OS's Internal Modem,
@@ -1244,6 +1283,7 @@ or CI), `blue boot` says so and stops: run it with `--headless`.
 | `--no-mic` | Mac OS records silence: Blue never opens your microphone (see [Sound](#sound)). |
 | `--mic-file FILE.wav` | Mac OS's microphone hears this WAV file, over and over, instead of yours, in any run (for tests). |
 | `--no-net` | Leaves the Mac's Ethernet unplugged. |
+| `--no-printer` | Leaves out the printer at 10.0.2.5 that Mac OS prints to over LPR (queue `blue`; see [Printing](#printing)). |
 | `--forward PROTO:[ADDRESS:]PORT:GUESTPORT` | Sends connections to this port of your computer to the Mac's, so that Mac OS can serve: `tcp:8080:80`, `udp:0.0.0.0:5000:5000`; give it again for each, up to 16 (see [Networking](#networking)). |
 | `--no-gpu` | Draws 3D in software rather than on the GPU. |
 
@@ -1590,9 +1630,12 @@ build it, but you'll want them to use it: `brew install sdl2 libslirp
 libusb` on macOS, or your distribution's SDL2, libslirp and libusb-1.0
 packages on Linux.
 
-`make app` and `make dmg` make Blue.app and its disk image on macOS, and
-`make appimage` an AppImage on Linux. [docs/building.md](docs/building.md)
-has the details: the tests, CI, packaging and releases.
+`make app` and `make dmg` make Blue.app and its disk image on macOS (with
+`GS=PREFIX`, carrying the Ghostscript that `tools/build-ghostscript.sh PREFIX`
+builds), and `make appimage` an AppImage on Linux. [docs/building.md](docs/building.md)
+has the details: the tests, CI, packaging and releases. Ghostscript is only for
+printing: Blue without one makes no PDFs (`brew install ghostscript` or your
+Linux's package gives it one).
 
 ## Documentation
 

@@ -143,6 +143,224 @@ static void test_forwards(void)
 	net_free(&f);
 }
 
+/* ---- a service of Blue's on the guest's network: a TCP client built by hand, as the guest's stack would be ---- */
+
+#define GUEST_IP 0x0A00020Fu
+#define SERVICE_IP 0x0A000205u
+#define SERVICE_PORT 515
+
+static uint32_t sum_words(uint32_t sum, const uint8_t *p, size_t len)
+{
+	for (size_t k = 0; k + 1 < len; k += 2)
+		sum += (uint32_t)p[k] << 8 | p[k + 1];
+	if (len & 1)
+		sum += (uint32_t)p[len - 1] << 8;
+	return sum;
+}
+
+static uint16_t fold(uint32_t sum)
+{
+	while (sum >> 16)
+		sum = (sum & 0xFFFF) + (sum >> 16);
+	return (uint16_t)~sum;
+}
+
+static void put16(uint8_t *p, uint16_t v) { p[0] = (uint8_t)(v >> 8); p[1] = (uint8_t)v; }
+static void put32(uint8_t *p, uint32_t v) { put16(p, (uint16_t)(v >> 16)); put16(p + 2, (uint16_t)v); }
+
+/* An Ethernet frame holding a TCP segment from the guest to the service; its length */
+static size_t guest_segment(uint8_t *f, uint16_t port, uint8_t flags, uint32_t seq, uint32_t ack, const void *data, size_t len)
+{
+	static const uint8_t mac[6] = { 0x52, 0x54, 0x00, 0x12, 0x34, 0x57 }, gateway[6] = { 0x52, 0x55, 0x0A, 0x00, 0x02, 0x02 };
+	const size_t tcp_len = 20 + len;
+	memset(f, 0, 14 + 20 + tcp_len);
+	memcpy(f, gateway, 6);
+	memcpy(f + 6, mac, 6);
+	put16(f + 12, 0x0800);
+	uint8_t *ip = f + 14, *tcp = ip + 20;
+	ip[0] = 0x45;
+	put16(ip + 2, (uint16_t)(20 + tcp_len));
+	put16(ip + 6, 0x4000);
+	ip[8] = 64;
+	ip[9] = 6;
+	put32(ip + 12, GUEST_IP);
+	put32(ip + 16, SERVICE_IP);
+	put16(ip + 10, fold(sum_words(0, ip, 20)));
+	put16(tcp, port);
+	put16(tcp + 2, SERVICE_PORT);
+	put32(tcp + 4, seq);
+	put32(tcp + 8, ack);
+	tcp[12] = 5 << 4;
+	tcp[13] = flags;
+	put16(tcp + 14, 8192);
+	memcpy(tcp + 20, data, len);
+	uint8_t pseudo[12];
+	put32(pseudo, GUEST_IP);
+	put32(pseudo + 4, SERVICE_IP);
+	pseudo[9] = 6;
+	put16(pseudo + 10, (uint16_t)tcp_len);
+	put16(tcp + 16, fold(sum_words(sum_words(0, pseudo, 12), tcp, tcp_len)));
+	return 14 + 20 + tcp_len;
+}
+
+static void guest_sends(struct net *g, const uint8_t *frame, size_t len)
+{
+	memcpy(mem_ptr(&mem, BUF), frame, len);
+	struct ndrv_call c = { .mem = &mem, .entry = L_WRITE, .arg = { BUF, (uint32_t)len }, .toc = DATA, .frame = FRAME,
+			       .tb = 1000000000u };
+	net_call(g, &c);
+}
+
+/* What libslirp sent the guest, taken out of the queue: the next TCP segment from the service to the guest's `port` */
+struct segment {
+	bool found;
+	uint8_t flags;
+	uint32_t seq, ack;
+	size_t len;
+	uint8_t data[1500];
+};
+
+static struct segment take_segment(struct net *g, uint16_t port)
+{
+	struct segment s = { .found = false };
+	while (g->count && !s.found) {
+		const struct net_frame *f = &g->queue[g->head];
+		const uint8_t *ip = f->data + 14;
+		if (f->len > 54 && f->data[12] == 0x08 && f->data[13] == 0x00 && ip[9] == 6 && be32(ip + 12) == SERVICE_IP &&
+		    ip[20] == (SERVICE_PORT >> 8) && ip[21] == (SERVICE_PORT & 0xFF) && ip[22] == (port >> 8) && ip[23] == (port & 0xFF)) {
+			const uint8_t *tcp = ip + 20;
+			const size_t hdr = (size_t)(tcp[12] >> 4) * 4, total = ((size_t)ip[2] << 8 | ip[3]) - 20;
+			s.found = true;
+			s.flags = tcp[13];
+			s.seq = be32(tcp + 4);
+			s.ack = be32(tcp + 8);
+			s.len = total > hdr ? total - hdr : 0;
+			memcpy(s.data, tcp + hdr, s.len < sizeof s.data ? s.len : sizeof s.data);
+		}
+		g->head = (g->head + 1) % NET_QUEUE;
+		g->count--;
+	}
+	return s;
+}
+
+static void settle(struct net *g)
+{
+	for (unsigned k = 0; k < 10; k++)
+		net_poll(g, 1);
+}
+
+static struct {
+	uint8_t data[2048];
+	size_t len;
+	ssize_t take;                   /* how much of what comes to take (-1: all of it) */
+} heard;
+
+static ssize_t service_hears(void *ctx, const void *data, size_t len)
+{
+	(void)ctx;
+	size_t room = sizeof heard.data - heard.len;
+	if (len > room)
+		len = room;
+	memcpy(heard.data + heard.len, data, len);
+	heard.len += len;
+	return (ssize_t)len;
+}
+
+static void test_service(void)
+{
+	static struct net g;
+	static const uint8_t mac[6] = { 0x52, 0x54, 0x00, 0x12, 0x34, 0x57 };
+	char why[200];
+	if (!net_available(why, sizeof why)) {
+		printf("net: services not tried: %s\n", why);
+		return;
+	}
+	net_init(&g, &mem, mac, TIMEBASE);
+	struct net_service svc = { .address = SERVICE_IP, .port = SERVICE_PORT, .receive = service_hears };
+	/* (no network: no service) */
+	CHECK(!net_service_add(&g, &svc, why, sizeof why) && strstr(why, "no network"));
+	if (!net_start(&g)) {
+		net_free(&g);
+		return;
+	}
+	if (!net_service_add(&g, &svc, why, sizeof why)) {      /* (a libslirp that's too old for it says so) */
+		CHECK(strstr(why, "can't give") || strstr(why, "wouldn't have"));
+		net_free(&g);
+		return;
+	}
+	CHECK(!net_service_add(&g, &svc, why, sizeof why) && strstr(why, "already"));
+
+	/* the guest tells libslirp who it is, as it would on its first ARP: who has the gateway? */
+	uint8_t arp[42] = { 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x52, 0x54, 0x00, 0x12, 0x34, 0x57, 0x08, 0x06, 0, 1, 8, 0, 6, 4, 0, 1,
+			    0x52, 0x54, 0x00, 0x12, 0x34, 0x57, 10, 0, 2, 15, 0, 0, 0, 0, 0, 0, 10, 0, 2, 2 };
+	guest_sends(&g, arp, sizeof arp);
+	settle(&g);
+	g.count = 0;
+	g.head = 0;                                     /* (its answer isn't what's looked at) */
+
+	/* connecting: SYN, and libslirp's SYN-ACK from the service's address */
+	uint8_t frame[1600];
+	const uint16_t port = 40000;
+	uint32_t seq = 1000;
+	size_t n = guest_segment(frame, port, 0x02, seq, 0, "", 0);
+	guest_sends(&g, frame, n);
+	settle(&g);
+	struct segment sa = take_segment(&g, port);
+	CHECK(sa.found && (sa.flags & 0x12) == 0x12 && sa.ack == seq + 1);
+	if (!sa.found) {
+		net_service_remove(&g, SERVICE_IP, SERVICE_PORT);
+		net_free(&g);
+		return;
+	}
+	seq++;
+	uint32_t srv = sa.seq + 1;
+	n = guest_segment(frame, port, 0x10, seq, srv, "", 0);
+	guest_sends(&g, frame, n);
+
+	/* the guest's bytes come to the service, as sent, in order */
+	heard.len = 0;
+	static const char first[] = "\002blue\n";
+	n = guest_segment(frame, port, 0x18, seq, srv, first, sizeof first - 1);
+	guest_sends(&g, frame, n);
+	seq += (uint32_t)sizeof first - 1;
+	settle(&g);
+	CHECK(heard.len == sizeof first - 1 && !memcmp(heard.data, first, heard.len));
+
+	/* the service's answer reaches the guest, as one byte of data (a printer daemon's 0) */
+	CHECK_EQ(net_service_send(&g, SERVICE_IP, SERVICE_PORT, "\0", 1), 1);
+	settle(&g);
+	struct segment data = { .found = false };
+	for (unsigned k = 0; k < 4 && !(data.found && data.len); k++) {
+		data = take_segment(&g, port);
+		if (data.found && !data.len)
+			data.found = false;
+	}
+	CHECK(data.found && data.len == 1 && data.data[0] == 0);
+	/* (the guest takes it, as its stack does) */
+	n = guest_segment(frame, port, 0x10, seq, data.seq + 1, "", 0);
+	guest_sends(&g, frame, n);
+
+	/* more from the guest in pieces, and a second connection from another port to the same service: all one stream to it */
+	static const char more[] = "\002 12 cfA001blue\n";
+	n = guest_segment(frame, port, 0x18, seq, data.seq + 1, more, sizeof more - 1);
+	guest_sends(&g, frame, n);
+	seq += (uint32_t)sizeof more - 1;
+	settle(&g);
+	CHECK(heard.len == sizeof first - 1 + sizeof more - 1);
+	CHECK(!memcmp(heard.data + sizeof first - 1, more, sizeof more - 1));
+	/* its end: FIN, answered */
+	n = guest_segment(frame, port, 0x11, seq, data.seq + 1, "", 0);
+	guest_sends(&g, frame, n);
+	settle(&g);
+	struct segment fin = take_segment(&g, port);
+	CHECK(fin.found);
+
+	net_service_remove(&g, SERVICE_IP, SERVICE_PORT);
+	CHECK(net_service_send(&g, SERVICE_IP, SERVICE_PORT, "x", 1) == 0);           /* (gone) */
+	CHECK(net_service_add(&g, &svc, why, sizeof why));                              /* (and can be again) */
+	net_free(&g);
+}
+
 void test_net(void)
 {
 	if (mem_init(&mem)) {
@@ -303,5 +521,6 @@ void test_net(void)
 
 	net_free(&n);
 	test_forwards();
+	test_service();
 	mem_free(&mem);
 }

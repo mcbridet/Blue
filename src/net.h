@@ -92,6 +92,31 @@ bool net_available(char *why, size_t size);
  */
 unsigned net_forwards_set(struct net *n, const struct net_forward *f, unsigned count, char *err, size_t size);
 
+/*
+ * A service of Blue's on the guest's network: a TCP port at an address of the NAT's own (10.0.2.5, say), which
+ * the guest connects to as to any host, and which Blue answers itself, with no port opened on the host (the virtual
+ * printer's). libslirp (slirp_add_guestfwd()) has it give `receive` what the guest sends, as it comes, and
+ * says nothing of connections opening or closing: it's one stream, as far as it goes. The answers wait, and go
+ * to the guest from net_poll(), where libslirp has room for them.
+ */
+struct net_service {
+	uint32_t address;               /* host order: 0x0A000205 is 10.0.2.5 */
+	uint16_t port;
+	/* The guest sent these bytes; returns how many were taken (all, unless it's to be sent again) */
+	ssize_t (*receive)(void *ctx, const void *data, size_t len);
+	void *ctx;
+};
+
+#define NET_MAX_SERVICES 4
+
+/* Adds one (false, with why in `err`, if there's no libslirp, or this one can't, or has no room) */
+bool net_service_add(struct net *n, const struct net_service *s, char *err, size_t size);
+
+void net_service_remove(struct net *n, uint32_t address, uint16_t port);
+
+/* Answers the guest: queued, up to what a service can hold (net_service_room()), and sent as the guest can take it */
+size_t net_service_send(struct net *n, uint32_t address, uint16_t port, const void *data, size_t len);
+
 /* Whether the host's port is free to be listened on (tried: bound and let go of); else why not */
 bool net_forward_check(const struct net_forward *f, char *why, size_t size);
 

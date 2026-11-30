@@ -336,7 +336,8 @@ and doesn't read it.
 | `BLUE_USB_HELPER_TEST=1` | (macOS) starts the USB helper as you, without asking for a password (it can then take only what you could: for the tests, with the stand-in's `BLUE_LIBUSB_MOCK_HELD`; see [above](#the-usb-test-disk)) |
 | `BLUE_LOG_MODEM=1` | the modem's commands, results and calls |
 | `BLUE_LOG_MP=1` | Multiprocessing Services' calls, task switches, timers and software interrupts |
-| `BLUE_LOG_NET=1` | the Ethernet driver's calls |
+| `BLUE_GHOSTSCRIPT=FILE` | the Ghostscript the virtual printer runs, rather than Blue's own or the host's (a stand-in for it, in the tests; `build/blue --version` says which it found, and `blue ps2pdf IN.ps OUT.pdf` makes a PDF with it) |
+| `BLUE_LOG_NET=1` | the Ethernet driver's calls, and when the virtual printer's job data starts to come (after half a second's silence) and what it answers |
 | `BLUE_LOG_PADS=1` | the game controllers' buttons and axes, and the mapping each went to; InputSprocket's calls to Blue Game Controllers, and each of a game's needs ([input.md](input.md#testing)) |
 | `BLUE_LOG_PCI=1` | PCI configuration space accesses |
 | `BLUE_LOG_RAVE=1` | every call to the 3D engine |
@@ -410,8 +411,8 @@ The rest of `tools/`:
   [building.md](building.md#testing-the-guests-opengl)).
 - `tools/icons.py` and `tools/fonts.py` make the icons and the window's
   font (see [building.md](building.md#icons-and-desktop-files)).
-- `tools/package-macos.sh`, `tools/macos-deps.sh`, `tools/package-linux.sh`
-  and `tools/third-party-sources.sh` make the packages and the sources
+- `tools/package-macos.sh`, `tools/macos-deps.sh`, `tools/build-ghostscript.sh`,
+  `tools/package-linux.sh` and `tools/third-party-sources.sh` make the packages and the sources
   archive (see [building.md](building.md#packaging)).
 - `tools/check-links.py` checks the links in the README and `docs/`.
 - `tools/qemu-ref/`: see [qemu-reference.md](qemu-reference.md).

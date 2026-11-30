@@ -13,6 +13,8 @@ test and debug it.
   and USB (the controller, the test disk, the host's devices passed through).
 - [drives.md](drives.md): disks, CD-ROM and floppy drives, cue sheets and CD
   audio.
+- [printing.md](printing.md): Mac OS printing to a virtual LPR printer on the
+  Mac's network, and the other ways it could print.
 - [shared-folder.md](shared-folder.md): a host folder shown to Mac OS as a
   disk, and how its changes go back.
 - [window.md](window.md): the window, its scale, the menu, the prompts and the

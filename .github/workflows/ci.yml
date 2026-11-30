@@ -103,12 +103,28 @@ jobs:
           command -v pkg-config || brew install pkgconf
           tools/macos-deps.sh ~/blue-deps
 
+      # The Ghostscript Blue.app carries (to make PDFs of what Mac OS prints): one executable, built from its
+      # source for MACOSX_DEPLOYMENT_TARGET and kept between runs until tools/build-ghostscript.sh changes,
+      # with its source (share/sources)
+      - name: Cache Ghostscript
+        if: runner.os == 'macOS'
+        id: gs
+        uses: actions/cache@v6
+        with:
+          path: ~/blue-gs
+          key: blue-gs-${{ matrix.target }}-${{ env.MACOSX_DEPLOYMENT_TARGET }}-${{ hashFiles('tools/build-ghostscript.sh') }}
+
+      - name: Build Ghostscript
+        if: runner.os == 'macOS' && steps.gs.outputs.cache-hit != 'true'
+        run: tools/build-ghostscript.sh ~/blue-gs
+
       # Blue.app for this architecture, in Blue-arm64.dmg or Blue-x86_64.dmg: its own libraries, not the
-      # system's (--version says where they came from), none needing a newer macOS (Homebrew's, say)
+      # system's (--version says where they came from), none needing a newer macOS (Homebrew's, say), and
+      # Ghostscript, which makes a PDF here of a page of PostScript
       - name: Blue.app and its disk image
         if: runner.os == 'macOS'
         run: |
-          make dmg DEPS="$HOME/blue-deps"
+          make dmg DEPS="$HOME/blue-deps" GS="$HOME/blue-gs"
           plutil -p build/Blue.app/Contents/Info.plist
           test "$(plutil -extract LSMinimumSystemVersion raw build/Blue.app/Contents/Info.plist)" = "$MACOSX_DEPLOYMENT_TARGET"
           dmg=$(ls build/Blue-*.dmg)
@@ -120,6 +136,9 @@ jobs:
           helper="$RUNNER_TEMP/dmg/Blue.app/Contents/MacOS/blue-usb-helper"
           codesign --verify --strict "$helper"
           { "$helper" 2>&1 || true; } | grep -q 'USB helper'
+          printf '%%!PS\n/Helvetica findfont 24 scalefont setfont 72 700 moveto (Hello) show showpage\n' > "$RUNNER_TEMP/hello.ps"
+          "$RUNNER_TEMP/dmg/Blue.app/Contents/MacOS/blue" ps2pdf "$RUNNER_TEMP/hello.ps" "$RUNNER_TEMP/hello.pdf"
+          head -c 5 "$RUNNER_TEMP/hello.pdf" | grep -q '%PDF-'
           # Spotlight and the like can keep the volume busy for a moment
           detached=
           for i in 1 2 3 4 5; do hdiutil detach "$RUNNER_TEMP/dmg" && { detached=1; break; }; sleep 3; done
@@ -127,6 +146,7 @@ jobs:
           grep -q 'SDL2 .*/Blue.app/Contents/Frameworks/libSDL2-2.0.0.dylib$' version.txt
           grep -q 'libslirp .*/Blue.app/Contents/Frameworks/libslirp.0.dylib$' version.txt
           grep -q 'libusb .*/Blue.app/Contents/Frameworks/libusb-1.0.0.dylib$' version.txt
+          grep -q 'Ghostscript .*/Blue.app/Contents/Resources/ghostscript/gs$' version.txt
 
       - name: Upload the disk image
         if: runner.os == 'macOS'
@@ -142,12 +162,13 @@ jobs:
         if: runner.os == 'macOS'
         run: |
           dmg=$(ls build/Blue-*.dmg)
-          tools/package-macos.sh sources build/Blue.app "$HOME/blue-deps" "$(basename "$dmg")" dist/sources
+          tools/package-macos.sh sources build/Blue.app "$HOME/blue-deps" "$(basename "$dmg")" dist/sources "$HOME/blue-gs"
           cat dist/sources/SOURCES
 
       # The AppImage, built in Ubuntu 22.04 (glibc 2.35) so that it runs on most distributions since;
-      # then run here (Ubuntu 24.04), its own libraries loaded. With the exact sources of the libraries
-      # in it: SDL2's tarball, and Ubuntu's source packages of the versions bundled (apt-get source)
+      # then run here (Ubuntu 24.04), its own libraries loaded, and its Ghostscript making a PDF. With the exact
+      # sources of the libraries in it: SDL2's tarball, Ghostscript's, and Ubuntu's source packages of the
+      # versions bundled (apt-get source)
       - name: AppImage
         if: runner.os == 'Linux'
         run: |
@@ -158,6 +179,10 @@ jobs:
           grep -q 'SDL2 .*/usr/lib/libSDL2-2.0.so.0$' version.txt
           grep -q 'libslirp .*/usr/lib/libslirp.so.0$' version.txt
           grep -q 'libusb .*/usr/lib/libusb-1.0.so.0$' version.txt
+          grep -q 'Ghostscript .*/usr/libexec/blue/ghostscript/gs$' version.txt
+          printf '%%!PS\n/Helvetica findfont 24 scalefont setfont 72 700 moveto (Hello) show showpage\n' > hello.ps
+          "$image" --appimage-extract-and-run ps2pdf hello.ps hello.pdf
+          head -c 5 hello.pdf | grep -q '%PDF-'
           cat dist/sources/SOURCES
 
       - name: Upload the AppImage

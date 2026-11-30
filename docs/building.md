@@ -93,10 +93,13 @@ is tested on Mesa's
 software OpenGL (llvmpipe; `BLUE_TEST_GPU=1` makes the test fail rather than
 skip without a context). Each run also packages Blue (see [Packaging](#packaging)): on
 each Mac a Blue.app in its disk image (`Blue-arm64.dmg`, `Blue-x86_64.dmg`;
-its libraries built by `tools/macos-deps.sh`, cached until the script
-changes), and on each Linux runner an AppImage, built in an Ubuntu 22.04
-container; each is run (`--version`, which must find its own libraries),
-and the app must need no newer macOS than 11. Each build job also keeps
+its libraries built by `tools/macos-deps.sh`, and its Ghostscript by
+`tools/build-ghostscript.sh`, each cached until its script changes), and on
+each Linux runner an AppImage, built in an Ubuntu 22.04 container (its
+Ghostscript built by the same script, in `--setup`); each is run
+(`--version`, which must find its own libraries and its Ghostscript, and
+`blue ps2pdf`, which must make a PDF of a page of PostScript with it), and
+the app must need no newer macOS than 11. Each build job also keeps
 the exact sources of the libraries its package carries (an artifact,
 `sources-<target>`), and a `sources` job puts them together into
 `Blue-third-party-sources.tar.gz` on every run (see
@@ -167,8 +170,20 @@ proxy-libintl, and PCRE2 built into it; on Linux PCRE), in Blue.app's
 there first (`../Frameworks` or `../lib` from the executable's real
 directory), then where the system finds it, so `build/blue` takes the
 system's or Homebrew's; `blue --version` says which SDL2, libslirp and libusb it
-found, and where, and `BLUE_LOG_LIBS=1` logs it as they're loaded. Nothing
-else is bundled: SDL2 loads X11 or Wayland, ALSA, PulseAudio or PipeWire
+found, and where, and `BLUE_LOG_LIBS=1` logs it as they're loaded. One
+program is bundled besides: **Ghostscript**, which Blue runs (as a program
+of its own, not as a library) to make the PDFs of what Mac OS prints
+(`src/printer.c`): Blue.app's `Contents/Resources/ghostscript/gs` and the
+AppImage's `usr/libexec/blue/ghostscript/gs`, one executable with its
+initialization files, fonts and profiles compiled in, built by
+`tools/build-ghostscript.sh` (PDF and PNG output only, no X11, CUPS,
+fontconfig or Tesseract; it loads only the system's libraries). Blue looks
+for it at `BLUE_GHOSTSCRIPT` first, then beside its own executable, then
+as the host has it (the `PATH`, Homebrew's and MacPorts' places), and
+`blue --version` says which. Another Ghostscript can take its place under
+the same name, as with the libraries below. It's under the AGPL, as Blue
+is, and its licences, which say which of its files are whose, are in
+`Licenses/Ghostscript` with the libraries'. Nothing else is bundled: SDL2 loads X11 or Wayland, ALSA, PulseAudio or PipeWire
 and OpenGL from the system, as Blue does OpenGL and EGL, libusb loads
 libudev on Linux, and glibc is the system's. The libraries' licences are in Blue.app's
 `Contents/Resources/Licenses` and the AppImage's `usr/share/doc/blue/Licenses`
@@ -201,7 +216,8 @@ source of every library in its packages, as the release's builds used it:
 for Blue.app, the upstream tarballs its libraries are built from, Blue's
 patch to GLib and `tools/macos-deps.sh`, which builds them; for the
 AppImages, Ubuntu's source packages (`.dsc`, `.orig.tar.*`,
-`.debian.tar.*`) of the versions they carry, and SDL2's tarball. Its
+`.debian.tar.*`) of the versions they carry, and SDL2's tarball; for both,
+Ghostscript's tarball and `tools/build-ghostscript.sh`. Its
 `README.txt` gives each library's version, licence and packages (see
 [THIRD-PARTY-NOTICES.md](../THIRD-PARTY-NOTICES.md#their-exact-sources-blue-third-party-sourcestargz)).
 
@@ -216,7 +232,8 @@ it, with a `v`.
 make app                         # build/Blue.app (macOS), with Homebrew's SDL2 and libslirp
 make dmg                         # build/Blue-arm64.dmg (or x86_64): Blue.app, a link to Applications, LICENSE
 tools/macos-deps.sh ~/blue-deps  # SDL2, GLib, libslirp and libusb from their sources, for macOS 11 (a few minutes)
-make app DEPS=~/blue-deps        # ... Blue.app with those, as released
+tools/build-ghostscript.sh ~/blue-gs   # Ghostscript from its source, one executable (under a minute)
+make app DEPS=~/blue-deps GS=~/blue-gs  # ... Blue.app with those and Ghostscript, as released
 podman run --rm -v "$PWD:/src" -e BUILD=/tmp/appimage -e OUT=/src/build ubuntu:22.04 \
         /src/tools/package-linux.sh --setup          # build/Blue-<arch>.AppImage, built in Ubuntu 22.04
 ```
@@ -225,11 +242,13 @@ The exact sources of the libraries a package carries, for
 `Blue-third-party-sources.tar.gz`:
 
 ```
-tools/package-macos.sh sources build/Blue.app ~/blue-deps Blue-arm64.dmg OUT   # Blue.app's, as macos-deps.sh kept them
+tools/package-macos.sh sources build/Blue.app ~/blue-deps Blue-arm64.dmg OUT ~/blue-gs   # Blue.app's, as macos-deps.sh and build-ghostscript.sh kept them
 podman run ... -e SOURCES=/src/build/sources ubuntu:22.04 /src/tools/package-linux.sh --setup   # the AppImage's too
 tools/third-party-sources.sh Blue-third-party-sources.tar.gz DIR...               # those directories in one archive
 ```
 
+`tools/build-ghostscript.sh` keeps Ghostscript's tarball (checked by its
+SHA-256) and itself in `PREFIX/share/sources` the same way, and
 `tools/macos-deps.sh` keeps the sources it builds from in
 `PREFIX/share/sources` (each tarball checked by its SHA-256, and fetched
 only if it isn't there; PCRE2 and proxy-libintl as Meson fetched them for

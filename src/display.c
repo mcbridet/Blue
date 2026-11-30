@@ -23,6 +23,7 @@
 #include "icon.h"
 #include "menubar.h"
 #include "pad.h"
+#include "printdialog.h"
 #include "wheel.h"
 #include "ui.h"
 
@@ -271,6 +272,12 @@ struct queued {
  * What the machine has handed the window and not yet taken (under
  * host.lock), each with whether it has changed since
  */
+#define PRINTS 8                        /* printed jobs waiting for the host's dialog, at most */
+struct print_job {
+	char pdf[1024];
+	char title[128];
+};
+
 struct handed {
 	bool cursor_changed;
 	struct display_cursor cursor;
@@ -305,6 +312,8 @@ struct handed {
 		int value;
 	} pad_requests[64];
 	unsigned pad_request_count;
+	struct print_job prints[PRINTS];        /* printed jobs for the host's print dialog (display_print()), in order */
+	unsigned print_count;
 	bool prompt_changed;
 	bool prompt;
 	unsigned prompt_id;             /* (counts the prompts shown) */
@@ -368,6 +377,9 @@ struct display {
 	char menu_status[480];
 	bool has_drives;                /* ... drives with removable media: */
 	struct ui_drives drives;
+	struct print_job print_queue[PRINTS];   /* the window's thread's: printed jobs waiting their turn at the dialog */
+	unsigned print_queued;
+	bool print_up;                  /* ... one is up */
 	bool prompt;                    /* a question or news is shown (display_prompt()): input goes to it */
 	unsigned prompt_id;
 	char prompt_text[2048], prompt_yes[32], prompt_no[32], prompt_alt[32];
@@ -1883,6 +1895,8 @@ struct taken {
 	bool close;
 	struct display_pad_request pad_requests[64];
 	unsigned pad_request_count;
+	struct print_job prints[PRINTS];
+	unsigned print_count;
 };
 
 /*
@@ -1998,6 +2012,9 @@ static void take(struct display *d, struct taken *t)
 	memcpy(t->pad_requests, in->pad_requests, in->pad_request_count * sizeof in->pad_requests[0]);
 	t->pad_request_count = in->pad_request_count;
 	in->pad_request_count = 0;
+	memcpy(t->prints, in->prints, in->print_count * sizeof in->prints[0]);
+	t->print_count = in->print_count;
+	in->print_count = 0;
 	if (in->prompt_changed) {
 		t->prompt = true;
 		d->prompt = in->prompt;
@@ -2025,6 +2042,8 @@ static void take(struct display *d, struct taken *t)
 	d->times_read = false;
 	d->times_out = d->times;
 }
+
+static void print_next(struct display *d);
 
 /* ... and done */
 static void act(struct display *d, struct taken *t)
@@ -2070,6 +2089,10 @@ static void act(struct display *d, struct taken *t)
 	free(t->clipboard);
 	for (unsigned k = 0; k < t->pad_request_count; k++)
 		pad_request(d, &t->pad_requests[k]);
+	for (unsigned k = 0; k < t->print_count && d->print_queued < PRINTS; k++)
+		d->print_queue[d->print_queued++] = t->prints[k];
+	if (t->print_count)
+		print_next(d);
 	if (t->clipboard_asked) {
 		char *text = d->sdl.GetClipboardText(), *copy = text ? strdup(text) : NULL;
 		d->sdl.free(text);
@@ -2083,6 +2106,26 @@ static void act(struct display *d, struct taken *t)
 }
 
 static void destroy_window(struct display *d);
+
+/* The host's print dialog is over */
+static void print_done(void *arg)
+{
+	struct display *d = arg;
+	d->print_up = false;
+	print_next(d);
+}
+
+/* The next printed job that's waiting gets the dialog, if none has it */
+static void print_next(struct display *d)
+{
+	while (!d->print_up && d->print_queued) {
+		const struct print_job job = d->print_queue[0];
+		memmove(d->print_queue, d->print_queue + 1, --d->print_queued * sizeof d->print_queue[0]);
+		d->print_up = printdialog_show(job.pdf, job.title, print_done, d);
+		if (!d->print_up)
+			fprintf(stderr, "printer: the print dialog can't be shown for %s\n", job.pdf);
+	}
+}
 
 /*
  * The menu is drawn this often while it's open (the machine, paused, sends
@@ -2632,6 +2675,25 @@ void display_modem_state(struct display *d, const char *text, bool call)
 		d->in.info_changed = true;
 	}
 	pthread_mutex_unlock(&host.lock);
+}
+
+bool display_print(struct display *d, const char *pdf, const char *title)
+{
+	if (!d || !printdialog_available())
+		return false;
+	bool queued = false;
+	pthread_mutex_lock(&host.lock);
+	struct handed *in = &d->in;
+	if (in->print_count < PRINTS) {
+		struct print_job *job = &in->prints[in->print_count++];
+		snprintf(job->pdf, sizeof job->pdf, "%s", pdf);
+		snprintf(job->title, sizeof job->title, "%s", title ? title : "");
+		queued = true;
+	}
+	pthread_mutex_unlock(&host.lock);
+	if (queued)
+		wake(d);
+	return queued;
 }
 
 bool display_pad_virtual(struct display *d, enum display_pad_op op, unsigned n, unsigned which, int value)

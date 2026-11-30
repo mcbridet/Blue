@@ -17,6 +17,7 @@
 #include "mem.h"
 #include "nk.h"
 #include "ppc.h"
+#include "printer.h"
 #include "rom.h"
 #include "rtas.h"
 #include "serial.h"
@@ -34,7 +35,8 @@ static int usage(void)
 		"\n"
 		"usage: blue <command> [args]\n"
 		"\n"
-		"  --version                    Blue's version, and the SDL2, libslirp and libusb it finds\n"
+		"  --version                    Blue's version, and the SDL2, libslirp, libusb and\n"
+		"                               Ghostscript it finds\n"
 		"  rom info <file>              describe a Mac OS ROM file or 4 MB ROM image\n"
 		"  rom config <file>            show the NanoKernel ConfigInfo and memory map\n"
 		"  rom parcels <file>           list the parcels of a Mac OS 9.1-or-later ROM file\n"
@@ -43,6 +45,8 @@ static int usage(void)
 		"                               (the file may be a disk or CD image: then the Mac OS\n"
 		"                               ROM file in its System Folder, as boot would use it)\n"
 		"  usb                          list the host's USB devices (for boot's --usb)\n"
+		"  ps2pdf <in.ps> <out.pdf>     make a PDF of a PostScript file, as the printer does (the\n"
+		"                               Ghostscript Blue carries, or BLUE_GHOSTSCRIPT's)\n"
 		"  launch [--settings <file>]   a window to choose the Mac's disks, CDs and settings,\n"
 		"                               kept in the settings file, then start it (what a\n"
 		"                               double-click on Blue.app or the AppImage opens)\n"
@@ -105,6 +109,9 @@ static int usage(void)
 		"                               0.0.0.0 is all of them; repeatable, up to 16)\n"
 		"      --no-modem               no internal modem (a window or real time has one,\n"
 		"                               whose calls go over TCP: ATDT host:port)\n"
+		"      --no-printer             no printer at 10.0.2.5 for Mac OS to print to over LPR\n"
+		"                               (queue \"blue\"): its jobs are kept as PostScript, made\n"
+		"                               into PDFs with Ghostscript if there is one\n"
 		"      --modem-listen [<address>:]<port>\n"
 		"                               in real time, a connection to this port is a call\n"
 		"                               to the modem: it rings (ATA, or S0 answers)\n"
@@ -762,6 +769,8 @@ static int cmd_boot(int argc, char **argv)
 			opt.no_net = true;
 		} else if (strcmp(argv[k], "--no-modem") == 0) {
 			opt.no_modem = true;
+		} else if (strcmp(argv[k], "--no-printer") == 0) {
+			opt.no_printer = true;
 		} else if (strcmp(argv[k], "--modem-listen") == 0 && k + 1 < argc) {
 			char why[200];
 			if (!settings_listen_ok(argv[k + 1], why, sizeof why)) {
@@ -1030,6 +1039,29 @@ static int version(void)
 		hostlib_about((enum hostlib)k, about, sizeof about);
 		printf("%s\n", about);
 	}
+	char gs[1200];
+	printer_converter_about(gs, sizeof gs);
+	printf("%s\n", gs);
+	return 0;
+}
+
+/* A PostScript file made into a PDF, with the Ghostscript the printer uses (for trying it, and for CI) */
+static int cmd_ps2pdf(int argc, char **argv)
+{
+	if (argc != 2) {
+		fprintf(stderr, "usage: blue ps2pdf <in.ps> <out.pdf>\n");
+		return 2;
+	}
+	char gs[1024], err[400];
+	if (!printer_find_converter(gs, sizeof gs)) {
+		fprintf(stderr, "ps2pdf: no Ghostscript found (Blue.app and the AppImages carry one; BLUE_GHOSTSCRIPT names another)\n");
+		return 1;
+	}
+	if (!printer_convert_file(gs, argv[0], argv[1], err, sizeof err)) {
+		fprintf(stderr, "ps2pdf: %s\n", err);
+		return 1;
+	}
+	printf("%s: made with %s\n", argv[1], gs);
 	return 0;
 }
 
@@ -1071,6 +1103,8 @@ int main(int argc, char **argv)
 		return cmd_tools(argc - 2, argv + 2);
 	if (strcmp(argv[1], "usb") == 0)
 		return usb_devices();
+	if (strcmp(argv[1], "ps2pdf") == 0)
+		return cmd_ps2pdf(argc - 2, argv + 2);
 	if (strcmp(argv[1], "launch") == 0)
 		return cmd_launch(argc - 2, argv + 2);
 	if (strcmp(argv[1], "boot") == 0)

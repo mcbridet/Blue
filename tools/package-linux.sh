@@ -3,7 +3,8 @@
 # (libstdc++ and libgcc linked in, so that glibc is all it needs of the
 # system), and SDL2, libslirp and libusb, with what they need (GLib, PCRE),
 # go in its usr/lib, each with $ORIGIN as its run path, and their licences in
-# usr/share/doc/blue. SDL2 then loads X11, Wayland, ALSA, PulseAudio,
+# usr/share/doc/blue; and Ghostscript, as a program of its own (usr/libexec/blue/ghostscript/gs, which Blue runs to
+# make PDFs of what Mac OS prints), built by tools/build-ghostscript.sh. SDL2 then loads X11, Wayland, ALSA, PulseAudio,
 # PipeWire and OpenGL from the system, as Blue does OpenGL and EGL, and
 # libusb loads libudev; none of those, nor glibc, is bundled. Build it on an old distribution, so that it
 # runs on newer ones: in CI, Ubuntu 22.04 (glibc 2.35) in a container,
@@ -12,8 +13,9 @@
 #
 # where --setup (as root, on Ubuntu) first installs the tools, libslirp, libusb and
 # the headers of what SDL2 loads, and builds SDL2 from its source into
-# /opt/sdl2 (its backends all loaded at run time). Without it, SDL2 comes
-# from SDL2_DIR (/opt/sdl2 if it's there) or the system, libslirp and libusb from the
+# /opt/sdl2 (its backends all loaded at run time) and Ghostscript into /opt/ghostscript. Without it, SDL2 comes
+# from SDL2_DIR (/opt/sdl2 if it's there) or the system, Ghostscript from GS_DIR (/opt/ghostscript if it's there;
+# without one, the AppImage has none), libslirp and libusb from the
 # system, and it needs make, a C/C++ compiler, readelf, patchelf, mksquashfs
 # and curl. BUILD (build/appimage) is where Blue is built, OUT (build) where
 # the AppImage goes. The AppImage runs on the AppImage project's type2-runtime
@@ -22,7 +24,7 @@
 # With SOURCES set to a directory, the exact sources of the libraries it
 # bundles go there too, with SOURCES/SOURCES (a line for each file of each
 # library) for tools/third-party-sources.sh: SDL2's tarball as --setup keeps
-# it (SDL2_DIR/share/sources) and this script, and the Debian source packages
+# it (SDL2_DIR/share/sources), Ghostscript's (GS_DIR/share/sources) and this script, and the Debian source packages
 # of the system's (.dsc, .orig.tar.*, .debian.tar.*) by apt-get source, of the
 # versions installed, which needs deb-src in apt's sources (--setup adds it).
 set -eu
@@ -57,7 +59,7 @@ setup() {
 	fi
 	apt-get update -q
 	apt-get install -y -q --no-install-recommends build-essential gcc-12 g++-12 cmake ninja-build pkg-config curl \
-		ca-certificates patchelf squashfs-tools file libslirp0 libglib2.0-0 libusb-1.0-0 \
+		ca-certificates xz-utils patchelf squashfs-tools file libslirp0 libglib2.0-0 libusb-1.0-0 \
 		libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxfixes-dev libxi-dev libxss-dev \
 		libxinerama-dev libxxf86vm-dev libxkbcommon-dev libwayland-dev wayland-protocols libdecor-0-dev \
 		libegl-dev libgl-dev libgles-dev libdrm-dev libgbm-dev libasound2-dev libpulse-dev \
@@ -80,10 +82,13 @@ setup() {
 		> /opt/sdl2/share/licenses/SDL2/SOURCE
 	cp "$work/sdl2.tar.gz" "/opt/sdl2/share/sources/SDL2-$SDL2_VERSION.tar.gz"
 	rm -rf "$work"
+	"$root/tools/build-ghostscript.sh" /opt/ghostscript
 }
 
 [ "${1:-}" = --setup ] && setup
 [ -z "${SDL2_DIR:-}" ] && [ -d /opt/sdl2/lib ] && SDL2_DIR=/opt/sdl2
+[ -z "${GS_DIR:-}" ] && [ -x /opt/ghostscript/ghostscript/gs ] && GS_DIR=/opt/ghostscript
+tab=$(printf '\t')
 for tool in make readelf patchelf mksquashfs curl; do
 	command -v "$tool" > /dev/null || die "$tool is needed"
 done
@@ -145,6 +150,24 @@ sdl2_sources() {
 	source_of "$1" SDL2 "$2" Zlib package-linux.sh "Blue's tools/package-linux.sh, which built it (--setup) and bundled it"
 }
 
+# Ghostscript's: its tarball and the script that built it, as build-ghostscript.sh kept them (checked against its SHA256SUMS),
+# and this script, which bundled it
+ghostscript_sources() {
+	from=$GS_DIR/share/sources
+	[ -f "$from/SOURCES" ] || die "no sources in $from: tools/build-ghostscript.sh keeps them there"
+	while IFS=$tab read -r _ lib version licence file origin; do
+		(cd "$from" && grep "  $file\$" SHA256SUMS | sha256sum -c - > /dev/null 2>&1) ||
+			die "$from/$file: missing, or not the file it was (SHA256SUMS)"
+		cp "$from/$file" "$SOURCES/"
+		printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "Blue-$arch.AppImage" usr/libexec/blue/ghostscript/gs "$lib" "$version" \
+			"$licence" "$file" "$origin" >> "$SOURCES/SOURCES"
+	done < "$from/SOURCES"
+	cp "$root/tools/package-linux.sh" "$SOURCES/"
+	printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "Blue-$arch.AppImage" usr/libexec/blue/ghostscript/gs Ghostscript \
+		"$(cut -f3 "$from/SOURCES" | head -1)" AGPL-3.0-or-later package-linux.sh \
+		"Blue's tools/package-linux.sh, which bundled it" >> "$SOURCES/SOURCES"
+}
+
 # A Debian source package's library, and its licence (SPDX)
 about_source() {
 	case $1 in
@@ -190,6 +213,27 @@ version=$(sed -n 's/^#define BLUE_VERSION "\(.*\)"/\1/p' "$root/src/version.h")
 app=$BUILD/AppDir
 rm -rf "$app"
 mkdir -p "$app/usr/bin" "$app/usr/lib" "$app/usr/share/applications" "$app/usr/share/doc/blue/Licenses"
+# (Ghostscript: a program of its own, in a directory of its own)
+if [ -n "${GS_DIR:-}" ]; then
+	gsv=$("$GS_DIR/ghostscript/gs" --version)
+	mkdir -p "$app/usr/libexec/blue/ghostscript"
+	cp "$GS_DIR/ghostscript/gs" "$app/usr/libexec/blue/ghostscript/gs"
+	for lib in $(needed "$app/usr/libexec/blue/ghostscript/gs"); do
+		system_lib "$lib" || die "Ghostscript needs $lib, which isn't glibc's"
+	done
+	cat > "$app/usr/libexec/blue/ghostscript/README.txt" << EOF
+Ghostscript $gsv, built for Blue (tools/build-ghostscript.sh), and run by Blue as a program of its own to make
+PDFs of what Mac OS prints. It's free software under the GNU Affero General Public License, version 3 or
+later, and has nothing of Blue's in it and needs nothing of Blue's: its licences are in
+usr/share/doc/blue/Licenses/Ghostscript, and its exact source, with the script that built it, is in Blue's
+Blue-third-party-sources.tar.gz (https://github.com/mcbridet/Blue/releases); the source is also at
+https://ghostscript.com. Blue runs ./gs, or the program BLUE_GHOSTSCRIPT names, so another Ghostscript of the same
+name can take its place (extract the AppImage with --appimage-extract, replace it in squashfs-root, and run
+squashfs-root/AppRun).
+EOF
+else
+	echo "package-linux: no Ghostscript to bundle (GS_DIR, or --setup): the AppImage will have none" >&2
+fi
 cp "$BUILD/blue" "$app/usr/bin/blue"
 strip --strip-debug "$app/usr/bin/blue"
 for lib in $(needed "$app/usr/bin/blue"); do
@@ -287,6 +331,16 @@ while read -r name from; do
 	echo "$name: $pkg $ver, from ${distro:-the system}'s $srcpkg ($src)" >> "$doc/Licenses/README.txt"
 	[ -z "${SOURCES:-}" ] || debian_sources "$name" "$pkg" "$srcpkg" "$srcver"
 done < "$list"
+if [ -n "${GS_DIR:-}" ]; then
+	cp -R "$GS_DIR/share/licenses/Ghostscript" "$doc/Licenses/"
+	{
+		echo
+		echo "usr/libexec/blue/ghostscript/gs: Ghostscript $gsv, a program Blue runs, not a library: it's under the"
+		echo "GNU AGPL, version 3 or later, with its licences in Ghostscript here, and Blue's releases carry the"
+		echo "source it was built from (https://ghostscript.com)."
+	} >> "$doc/Licenses/README.txt"
+	[ -z "${SOURCES:-}" ] || ghostscript_sources
+fi
 echo >> "$doc/Licenses/README.txt"
 echo "Blue's own licence is ../LICENSE (AGPL-3.0-only); what's built into it, ../THIRD-PARTY-NOTICES.md." \
 	>> "$doc/Licenses/README.txt"
@@ -310,4 +364,4 @@ image=$OUT/Blue-$arch.AppImage
 cat "$runtime" "$BUILD/squashfs" > "$image"
 chmod 755 "$image"
 echo "$image: Blue $version, $(du -h "$image" | cut -f1), glibc $glibc or later;" \
-     "$(cd "$app/usr/lib" && echo *)"
+     "$(cd "$app/usr/lib" && echo *)${gsv:+ and Ghostscript $gsv}"

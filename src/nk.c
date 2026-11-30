@@ -38,6 +38,8 @@
 #include "pci.h"
 #include "perf.h"
 #include "ppc_fp.h"
+#include "printdialog.h"
+#include "printer.h"
 #include "priv.h"
 #include "putaway.h"
 #include "rsrc.h"
@@ -675,6 +677,7 @@ struct machine {
 		int port;
 	} usb_waiting[OHCI_PORTS];
 	unsigned usb_waiting_count;
+	struct printer printer;         /* the virtual printer at 10.0.2.5, which a restart keeps (its jobs are on the host) */
 	/* the Mac's serial port, on the SCC's channel B where the infrared port was (see serial_setup()) */
 	bool serial_on;                 /* it's there: a host device was chosen for it (the run isn't in instruction time) */
 	struct serial serial;           /* ... the host's side of it, which a restart keeps open */
@@ -1666,6 +1669,15 @@ static int setup_machine(struct machine *m, const struct nk_boot_options *opt)
 	const bool want_net = (opt->realtime && !opt->no_net) || getenv("BLUE_NET");
 	if (want_net && net_start(&m->net)) {
 		printf("net: Ethernet behind NAT (DHCP 10.0.2.15, gateway 10.0.2.2, DNS 10.0.2.3)\n");
+		if (!opt->no_printer) {
+			char folder[PRINTER_PATH], why[300];
+			printer_default_folder(folder, sizeof folder);
+			if (printer_start(&m->printer, &m->net, folder, why, sizeof why))
+				printf("printer: a printer at " PRINTER_ADDRESS_TEXT " for Mac OS to print to over LPR (queue \"" PRINTER_QUEUE
+				       "\"); jobs are kept in %s\n", folder);
+			else
+				fprintf(stderr, "printer: %s\n", why);
+		}
 	} else if (!want_net) {
 		snprintf(m->net_why, sizeof m->net_why, opt->no_net ? "The network is off for this Mac (Settings, or --no-net)." :
 			 "The network is there in real time only (the window's).");
@@ -6263,6 +6275,12 @@ static int start_machine(struct machine *m, const struct nk_boot_options *opt)
 }
 
 /* Frees what start_machine() set up (not the window, sound output or WAV file). */
+/* A PDF the virtual printer has made, for the host's print dialog on the window (the window's thread shows it) */
+static bool printer_show(void *display, const char *pdf, const char *title)
+{
+	return display_print(display, pdf, title);
+}
+
 static void stop_machine(struct machine *m)
 {
 	for (unsigned k = 0; k < m->disks; k++)
@@ -6271,6 +6289,7 @@ static void stop_machine(struct machine *m)
 		disk_close(&m->floppy);
 	rave_free(&m->rave);
 	opengl_free(&m->opengl);
+	printer_detach(&m->printer);
 	net_free(&m->net);
 	if (m->modem_on)
 		modemnet_free(&m->modemnet);
@@ -6337,6 +6356,7 @@ static int restart_machine(struct machine *m, struct nk_boot_options *opt)
 
 	for (unsigned k = 0; k < OHCI_PORTS; k++)
 		usb[k] = ohci_disconnect(&m->ohci, k);
+	printer_detach(&m->printer);    /* (its jobs and converters go on; the next machine puts it on the network again) */
 	old = *m;
 	serial_init(&m->serial);        /* (the host's serial device stays open: it's `old`'s, then the next machine's) */
 	stop_machine(m);
@@ -6419,6 +6439,7 @@ static int restart_machine(struct machine *m, struct nk_boot_options *opt)
 	m->usb_listed_count = old.usb_listed_count;
 	memcpy(m->usb_lost, old.usb_lost, sizeof m->usb_lost);
 	m->modem_on = old.modem_on;
+	m->printer = old.printer;
 	m->serial_on = old.serial_on;
 	m->serial = old.serial;
 	memcpy(m->serial_spec, old.serial_spec, sizeof m->serial_spec);
@@ -6475,6 +6496,7 @@ int nk_boot(const struct rom *rom, const struct nk_boot_options *options)
 	struct nk_boot_options run = *options, *opt = &run;    /* (a restart may change where the ROM file comes from) */
 
 	memset(&m, 0, sizeof m);
+	printer_init(&m.printer);
 	serial_init(&m.serial);
 	if (have_kept_serial) {
 		m.serial = kept_serial;
@@ -6603,6 +6625,15 @@ int nk_boot(const struct rom *rom, const struct nk_boot_options *options)
 			clip_host_text(&m.clip, text);
 			free(text);
 		}
+		/* (what the Mac prints goes to the host's print dialog, in a window the user's at; scripted runs don't stop for one) */
+		m.printer.open_pdf = !m.scripted;
+		if (!m.scripted) {
+			m.printer.show = printer_show;
+			m.printer.show_ctx = m.display;
+			m.printer.dialog = printdialog_available();
+		}
+	} else {
+		m.printer.open_pdf = false;     /* (a run with no window opens nothing on the host) */
 	}
 	if (m.display && opt->realtime && !m.scripted)
 		settings_start(&m, opt);
@@ -6678,6 +6709,7 @@ int nk_boot(const struct rom *rom, const struct nk_boot_options *options)
 				if (now - m.net_poll_ns >= NET_POLL_NS) {
 					m.net_poll_ns = now;
 					net_poll(&m.net, 0);
+					printer_poll(&m.printer);
 				}
 			}
 			usb_poll(&m);
@@ -7079,6 +7111,7 @@ int nk_boot(const struct rom *rom, const struct nk_boot_options *options)
 		serial_init(&m.serial);
 	}
 	stop_machine(&m);
+	printer_stop(&m.printer);
 	if (applying && m.usb_helper && usb_helper_is(&m, USBREMOTE_READY))
 		kept_usb_helper = m.usb_helper;         /* (the Mac starts again at once, with its devices: the password's asked for once) */
 	else

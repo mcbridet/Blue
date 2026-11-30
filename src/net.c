@@ -388,8 +388,18 @@ struct net_backend {
 	void (*slirp_cleanup)(void *);
 	int (*slirp_add_hostfwd)(void *, int, struct in_addr, int, struct in_addr, int);
 	int (*slirp_remove_hostfwd)(void *, int, struct in_addr, int);
+	int (*slirp_add_guestfwd)(void *, ssize_t (*)(const void *, size_t, void *), void *, struct in_addr *, int);
+	int (*slirp_remove_guestfwd)(void *, struct in_addr, int);
+	size_t (*slirp_socket_can_recv)(void *, struct in_addr, int);
+	void (*slirp_socket_recv)(void *, struct in_addr, int, const uint8_t *, int);
 	struct net_forward forward[NET_MAX_FORWARDS];   /* the ones in place */
 	unsigned forwards;
+	struct net_service_slot {
+		struct net_service service;
+		bool used;
+		uint8_t out[1024];              /* answers waiting for room */
+		unsigned out_len;
+	} services[NET_MAX_SERVICES];
 	struct slirp_cb cb;
 	struct net_timer timers[MAX_TIMERS];
 	struct pollfd fds[MAX_FDS];
@@ -509,6 +519,10 @@ bool net_start(struct net *n)
 		*(void **)&b->slirp_cleanup = dlsym(b->lib, "slirp_cleanup");
 		*(void **)&b->slirp_add_hostfwd = dlsym(b->lib, "slirp_add_hostfwd");       /* (both since libslirp 4.0) */
 		*(void **)&b->slirp_remove_hostfwd = dlsym(b->lib, "slirp_remove_hostfwd");
+		*(void **)&b->slirp_add_guestfwd = dlsym(b->lib, "slirp_add_guestfwd");        /* (services: since 4.0) */
+		*(void **)&b->slirp_remove_guestfwd = dlsym(b->lib, "slirp_remove_guestfwd");
+		*(void **)&b->slirp_socket_can_recv = dlsym(b->lib, "slirp_socket_can_recv");
+		*(void **)&b->slirp_socket_recv = dlsym(b->lib, "slirp_socket_recv");
 	}
 	if (!b->lib || !b->slirp_new || !b->slirp_input || !b->pollfds_fill || !b->pollfds_poll || !b->slirp_cleanup) {
 		fprintf(stderr, "net: libslirp isn't available (%s); the guest's network has nothing behind it\n",
@@ -627,6 +641,96 @@ unsigned net_forwards_set(struct net *n, const struct net_forward *f, unsigned c
 	return done;
 }
 
+/* ---- services of Blue's on the guest's network --------------------------------------- */
+
+static ssize_t service_receive(const void *buf, size_t len, void *opaque)
+{
+	struct net_service_slot *s = opaque;
+	ssize_t taken = s->service.receive ? s->service.receive(s->service.ctx, buf, len) : (ssize_t)len;
+	return taken;
+}
+
+static struct net_service_slot *service_find(struct net_backend *b, uint32_t address, uint16_t port)
+{
+	for (unsigned k = 0; k < NET_MAX_SERVICES; k++)
+		if (b->services[k].used && b->services[k].service.address == address && b->services[k].service.port == port)
+			return &b->services[k];
+	return NULL;
+}
+
+bool net_service_add(struct net *n, const struct net_service *s, char *err, size_t size)
+{
+	struct net_backend *b = n->backend;
+	const char *why = NULL;
+	struct net_service_slot *slot = NULL;
+	if (!b)
+		why = "The Mac has no network behind it (it needs libslirp, and real time).";
+	else if (!b->slirp_add_guestfwd || !b->slirp_socket_recv || !b->slirp_socket_can_recv)
+		why = "This libslirp can't give the guest a service of Blue's.";
+	else if (service_find(b, s->address, s->port))
+		why = "That address and port have a service already.";
+	for (unsigned k = 0; !why && !slot && k < NET_MAX_SERVICES; k++)
+		if (!b->services[k].used)
+			slot = &b->services[k];
+	if (!why && !slot)
+		why = "There's no room for another service.";
+	if (!why) {
+		struct in_addr a = ipv4(s->address);
+		memset(slot, 0, sizeof *slot);
+		slot->service = *s;
+		if (b->slirp_add_guestfwd(b->slirp, service_receive, slot, &a, s->port) != 0)
+			why = "libslirp wouldn't have that address and port for a service.";
+		else
+			slot->used = true;
+	}
+	if (why && err && size)
+		snprintf(err, size, "%s", why);
+	return !why;
+}
+
+void net_service_remove(struct net *n, uint32_t address, uint16_t port)
+{
+	struct net_backend *b = n->backend;
+	struct net_service_slot *slot = b ? service_find(b, address, port) : NULL;
+	if (!slot)
+		return;
+	if (b->slirp_remove_guestfwd)
+		b->slirp_remove_guestfwd(b->slirp, ipv4(address), port);
+	slot->used = false;
+}
+
+size_t net_service_send(struct net *n, uint32_t address, uint16_t port, const void *data, size_t len)
+{
+	struct net_backend *b = n->backend;
+	struct net_service_slot *slot = b ? service_find(b, address, port) : NULL;
+	if (!slot)
+		return 0;
+	size_t room = sizeof slot->out - slot->out_len;
+	if (len > room)
+		len = room;
+	memcpy(slot->out + slot->out_len, data, len);
+	slot->out_len += (unsigned)len;
+	return len;
+}
+
+/* Gives the guest what the services have waiting, as far as libslirp has room for it */
+static void services_flush(struct net_backend *b)
+{
+	for (unsigned k = 0; k < NET_MAX_SERVICES; k++) {
+		struct net_service_slot *s = &b->services[k];
+		if (!s->used || !s->out_len)
+			continue;
+		struct in_addr a = ipv4(s->service.address);
+		size_t room = b->slirp_socket_can_recv(b->slirp, a, s->service.port);
+		size_t n = room < s->out_len ? room : s->out_len;
+		if (!n)
+			continue;
+		b->slirp_socket_recv(b->slirp, a, s->service.port, s->out, (int)n);
+		memmove(s->out, s->out + n, s->out_len - n);
+		s->out_len -= (unsigned)n;
+	}
+}
+
 void net_poll(struct net *n, int timeout_ms)
 {
 	struct net_backend *b = n->backend;
@@ -651,6 +755,7 @@ void net_poll(struct net *n, int timeout_ms)
 			t->cb(t->cb_opaque);
 		}
 	}
+	services_flush(b);
 }
 
 void net_free(struct net *n)

@@ -21,6 +21,8 @@ int main(int argc, char **argv)
 		{ "scc", test_scc },
 		{ "modem", test_modem },
 		{ "serial", test_serial },
+		{ "lpr", test_lpr },
+		{ "printer", test_printer },
 		{ "burgundy", test_burgundy },
 		{ "audio", test_audio },
 		{ "mic", test_mic },

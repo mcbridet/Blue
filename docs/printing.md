@@ -1,21 +1,25 @@
 # Printing
 
-Mac OS in Blue can't print to anything: there's no printer for it to find. This is what it
-would take to give it one that ends in your computer's own print dialog: what is known about the
-ways a Mac OS 8.5 to 9.2.2 can print, which of them Blue could stand in for, and what is
+Mac OS in Blue prints to a virtual printer: an LPR printer on the Mac's network whose jobs end up
+on your computer as PDFs, in your own print dialog. This is how that works, what is known about the
+ways a Mac OS 8.5 to 9.2.2 can print, which of the others Blue could stand in for, and what is
 still to be checked.
 
-**Nothing here is built.** It was worked out from the code, from runs of Mac OS 8.5 and
-9.1 in Blue (the serial port's, see [findings.md](findings.md)), and from the
-install CDs' and disks' own strings. What was checked is said so; what wasn't is in
-[Open questions](#open-questions).
+**LPR is built** (`src/lpr.c`, `src/printer.c`, `src/printdialog_mac.m`, and `net_service_*` in
+`src/net.c`), and was tried with Mac OS 8.5's Desktop Printer Utility and LaserWriter 8 (8.6): a page
+from SimpleText came out as 399,271 bytes of PostScript, whole, and Ghostscript made a PDF of it that
+macOS draws right. Blue.app and the AppImages carry the Ghostscript. **What isn't built yet:** a
+Devices page entry and a setting for the printer (it's on with the network; `--no-printer` turns it
+off), the dialog on Linux (the PDF opens in the viewer there), and the other routes below. What was
+checked is said so; what wasn't is in [Open questions](#open-questions).
 
 ## What it's for
 
 A document printed from a Mac OS program arrives on the host as something that can be
 printed there: a PDF in a folder of Blue's, and your computer's print dialog (or its viewer)
 opened on it, so that it goes to the printer you use, or to a PDF of your own. No printer of
-the time is needed, and nothing is asked of the network or an administrator.
+the time is needed, and nothing is asked of the network or an administrator, or of the user: the
+Ghostscript that makes the PDFs comes with Blue.app and the AppImages.
 
 ## What is known
 
@@ -28,9 +32,11 @@ the time is needed, and nothing is asked of the network or an administrator.
   LaserWriter 300/LS, LaserWriter 8 and the StyleWriter 1200. There's no ImageWriter driver
   among them. The install has Desktop Printer Utility, with a *Printer (LPR)* type in it
   (its strings are on the disk).
-- **The host can't make anything of PostScript.** On the development Mac there's no Ghostscript, and
-  `cupsfilter` says "No filter to convert from application/postscript to application/pdf".
-  LaserWriter 8, which most programs print through, writes PostScript.
+- **The host can't make anything of PostScript.** macOS 27 has no PostScript converter left:
+  `pstopdf` and `cgpdftops` are gone, `cupsfilter` says "No filter to convert from
+  application/postscript to application/pdf", and CoreGraphics' `CGPSConverter` still exists but
+  returns true and writes nothing. LaserWriter 8, which most programs print through, writes
+  PostScript, so Blue has to bring a renderer: Ghostscript.
 - **libslirp has what a virtual printer needs.** `slirp_add_guestfwd()` gives the guest a
   port at an address of the NAT's own (the header of the 4.9.7 that Homebrew has;
   an older libslirp is to be looked at), and calls the program with the bytes the guest
@@ -55,6 +61,9 @@ driver every install has, and the host half the others need (a job in, a PDF, th
 
 ### What Blue does
 
+All five are built: a job is kept as PostScript, made into a PDF by Ghostscript, and the PDF goes to
+the host's print dialog (macOS) or its viewer (`open`, `xdg-open`).
+
 1. **A printer at an address of the NAT's** (`10.0.2.5`, say, beside the gateway, DNS and
    the Mac), port 515, made with `slirp_add_guestfwd()` when the network starts, and
    taken away with it. A connection to it is Blue's: the bytes come to a callback, and Blue's
@@ -68,13 +77,22 @@ driver every install has, and the host half the others need (a job in, a PDF, th
    file.
 3. **A job store:** the PostScript is written into a folder beside the settings file, named from
    the job and the time, whatever happens next.
-4. **A PDF**, by running `gs` (Ghostscript's `pdfwrite`) if it's found (on the `PATH`, and in
-   Homebrew's places). Ghostscript is AGPL, which a GPL-2.0-only Blue can't carry, so it's a
-   program the host has or hasn't. Without it the PostScript stays where it is, and Blue says so.
-5. **Your computer's dialog:** on macOS, a `PDFDocument` and its `NSPrintOperation`, shown on the
-   window's thread the way the file chooser is; on Linux, which has no one dialog, the PDF opened in the
-   default viewer (`xdg-open`), where printing is a keystroke. A setting chooses whether it's
-   opened as the job arrives, or waits for a click in Blue's menu, which lists the jobs.
+4. **A PDF**, by running `gs` (Ghostscript's `pdfwrite`, `-dSAFER`) as a program of its own, each job
+   a process, with the `.log` of its messages kept only if it fails. Blue.app and the AppImages carry
+   one (Ghostscript is AGPL, as Blue is since v2026.11.5, and Artifex lets an AGPL application ship
+   it, run as a separate program, without a commercial licence: see
+   [THIRD-PARTY-NOTICES.md](../THIRD-PARTY-NOTICES.md#ghostscript)); it's one executable, built by
+   `tools/build-ghostscript.sh` with its initialization files and fonts compiled in, so it needs no
+   files beside it. Blue takes the one `BLUE_GHOSTSCRIPT` names, else its own beside the executable
+   (`../Resources/ghostscript/gs`, or `../libexec/blue/ghostscript/gs`), else the host's (the `PATH`,
+   Homebrew's and MacPorts' places, which is what a build from source has). Without one the PostScript
+   stays where it is, and Blue says so.
+5. **Your computer's dialog:** on macOS, `PDFDocument`'s `NSPrintOperation` for the PDF, shown as a sheet on
+   Blue's window by the window's thread (`display_print()` hands it over, as the menu's prompts are;
+   several jobs wait their turn), with the printers the Mac knows, Preview and PDF ▸ Save as PDF; on
+   Linux, which has no one dialog, the PDF is opened in the default viewer (`xdg-open`), where
+   printing is a keystroke. Runs with no window, and scripted ones, open nothing. The job's PDF and
+   PostScript stay in the `Prints` folder either way, whether it was printed or the dialog cancelled.
 
 ### Mac OS's side
 
@@ -82,6 +100,24 @@ In Mac OS: Desktop Printer Utility, a *Printer (LPR)* desktop printer, the addre
 a queue name, with a PPD: the choice (the Generic one, or a LaserWriter's) decides what the PostScript
 asks for (fonts, paper sizes). Blue's Devices page shows the address and queue. Nothing needs
 installing in Mac OS, and nothing of Blue's is needed in it.
+
+### What was seen
+
+Mac OS 8.5, a copy of its install, Desktop Printer Utility: *Printer (LPR)* with LaserWriter 8; the
+Internet Printer dialog takes `10.0.2.5` and queue `blue`, and Verify says "The printer is located at:
+10.0.2.5" (it looks the address up, and sends nothing). A page printed from SimpleText arrived as
+one job, a `%!PS-Adobe-3.0` file of 399,271 bytes ending in `%%EOF`, its creator "SimpleText: LaserWriter
+8 8.6", fonts Helvetica and Charcoal. The desktop printer's queue showed the whole document waiting to
+be sent before it began.
+
+Ghostscript 10.08.0, built for Blue (19 MB, loading only libSystem and libiconv, and it ran alone in an
+empty folder with an empty environment), made that job a 1-page, 10 KB PDF in 58 ms. macOS's PDF
+engine draws it whole, with the page's "- 14 -" in Charcoal, the font LaserWriter 8 had downloaded as
+a TrueType, which stet's PDF of it lost (see [Open questions](#open-questions)).
+
+On macOS 27, with the real Ghostscript, a page printed from Mac OS 8.5 opened the host's own print
+dialog on Blue's window: a 14-page job (458 KB of PostScript, a 29 KB PDF) with its pages in the preview, and Blue
+went on running while it was open.
 
 ### What it settles
 
@@ -119,29 +155,40 @@ ends in the same PostScript and the same host half. It is the nicest to use and 
 
 ## Open questions
 
-- **LPR from Mac OS 8.5 and 9.x:** that Desktop Printer Utility makes the printer, which PPD works, and
-  that LaserWriter 8 sends a job a plain LPR server can take (the strings say it's there; no job has
-  been sent).
+- **LPR from Mac OS 9.x,** and with PPDs other than Generic (8.5 with Generic works).
+- **How long a job waits:** a document sat queued "678.9K left to send" before it was
+  taken, and it isn't known whether that was the queue, Open Transport's connection, or a command
+  Blue didn't answer (state requests, `\003` and `\004`, get no reply: Blue can't close a connection to
+  end one).
 - **libslirp's age:** `slirp_add_guestfwd()` is in the header of 4.9.7; Ubuntu 22.04's libslirp0 is 4.6.1,
   and Blue's own AppImage and app carry their own copies. Blue loads libslirp's functions by name
   (`hostlib.c`), so a missing one would have to be noticed at run time.
-- **A renderer without Ghostscript:** a PostScript interpreter small and licensed for Blue isn't known
-  to exist. A job saved as PostScript is the fallback, and LaserWriter 8's own *Save as File* is
-  there already.
+- **Another renderer than Ghostscript:** Ghostscript is Artifex's, under the AGPL (or a commercial
+  licence): Blue went to the AGPL (v2026.11.5) so that it can carry it, run as a program of its own, which
+  Artifex's published conditions for aggregation allow (its own directory, usable alone, started by
+  `exec` so that another can replace it, and its source offered). `libgs` is not used. macOS 27 has no
+  PostScript converter left (`pstopdf` and `cgpdftops` are gone, and `CGPSConverter` reports success and
+  writes nothing). A permissively licensed interpreter was tried, [stet](https://github.com/AndyCappDev/stet)
+  0.12.0 (Apache-2.0 or MIT, pure Rust, a 26 MB static binary with its fonts inside; pre-1.0): the job
+  above became a 1-page PDF in 8 ms, with the text and its wrapping right. Its PDF has a flaw for macOS, though:
+  a font LaserWriter 8 downloads (Charcoal, a TrueType) is embedded as a subset with no `cmap` table, and
+  macOS's PDF engine draws that text as boxes (the page's "- 14 -", in `sips`'s render; stet's own PNG of
+  it is right; other PDF viewers weren't tried). Fonts the printer has (Helvetica, Times, Courier) are
+  named, not embedded, and fine. Ghostscript's PDF of the same job draws right in macOS.
 - **Linux's dialog:** a viewer is what's planned; whether Blue should ask CUPS (`lp`) for the default
   printer instead, or offer both.
 - **How a printer port is offered to Mac OS at all** (see above): for the serial route only.
 
 ## Order of work
 
-1. **See a job:** the guest's LPR connection at a virtual address, logged: what Desktop Printer Utility
-   sends, and what LaserWriter 8 does with the answers; one job's bytes kept as a fixture.
-2. **The LPR server and the job store,** with its tests (the bytes of a job, a split one, several files,
-   a refused queue).
-3. **The PDF and the dialog:** `gs` where it's found, the PostScript where it isn't, macOS's print
-   operation, Linux's viewer.
-4. **The Devices page and the menu:** an on switch, the address to give Mac OS, the jobs; settings
-   and `--printer`; the documentation.
+1. **See a job:** done (see above).
+2. **The LPR server and the job store,** with its tests: done (`tests/test_lpr.c`,
+   `tests/test_printer.c`, and `test_service` in `tests/test_net.c`).
+3. **The PDF and the dialog:** done: Ghostscript, bundled and found (`BLUE_GHOSTSCRIPT`, beside Blue,
+   then the host's), the PostScript where there's none, the viewer, and macOS's print sheet. The tests
+   use a stand-in for `gs`; `blue ps2pdf` and CI's smoke tests use the real one.
+4. **The Devices page and the menu:** an on switch, the address to give Mac OS, the jobs; a setting.
+   Not done (`--no-printer` is the switch for now).
 5. **Later, and only if wanted:** the serial route's research (the Printer Port question), then the
    AppleTalk responder with the bridge.
 

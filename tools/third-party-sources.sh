@@ -60,9 +60,9 @@ Blue $version: the sources of the libraries in its packages
 
 Blue's packages (Blue-arm64.dmg, Blue-x86_64.dmg, Blue-x86_64.AppImage and
 Blue-aarch64.AppImage) carry the libraries below, each a separate shared
-library that can be replaced by another build of it. These are the exact
-sources they were built from, as kept by the builds that made the packages;
-SHA256SUMS has their SHA-256 sums.
+library that can be replaced by another build of it, and Ghostscript, a
+program of its own. These are the exact sources they were built from, as kept
+by the builds that made the packages; SHA256SUMS has their SHA-256 sums.
 
 On macOS, Blue builds them from the upstream tarballs here, checked by their
 SHA-256, with tools/macos-deps.sh (macos-deps.sh here), which also makes
@@ -81,6 +81,15 @@ tools/package-linux.sh: package-linux.sh here); their source packages are
 here, of the versions bundled (dpkg-source -x NAME.dsc unpacks one, with
 Ubuntu's changes; dpkg-buildpackage builds it). SDL2 is built from its
 tarball here by package-linux.sh.
+
+Ghostscript (ghostscript-*.tar.xz here) isn't a library but a program that Blue
+runs, to make PDFs of what Mac OS prints: one executable, with nothing of
+Blue's in it, built from that tarball by build-ghostscript.sh (here) on macOS
+and on Linux, and bundled in Blue.app's Contents/Resources/ghostscript and the
+AppImage's usr/libexec/blue/ghostscript. To build it again from these files:
+
+    mkdir -p PREFIX/share/sources && cp ghostscript-* build-ghostscript.sh PREFIX/share/sources/
+    sh build-ghostscript.sh PREFIX      # PREFIX/ghostscript/gs
 
 Blue itself is under the GNU AGPL, version 3 only; its source is
 https://github.com/mcbridet/Blue (the tag v$version).

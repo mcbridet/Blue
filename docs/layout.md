@@ -26,7 +26,10 @@ src/      be.h, lzss.c, rom.c + parcels.c, mem.c (flat 4 GB guest space, its pag
           NDIF), cdaudio.c (the drive's player),
           net.c (Ethernet's lanLib,
           libslirp), modem.c (the internal modem: AT commands, telnet),
-          modemnet.c (its calls over TCP), hfs.c (HFS volume writer), hfsread.c (HFS and HFS+
+          modemnet.c (its calls over TCP), lpr.c (the line printer daemon's
+          protocol), printer.c (the virtual printer: jobs, Ghostscript, the viewer),
+          printdialog.c + printdialog_mac.m (the host's print dialog for a job's PDF),
+          hfs.c (HFS volume writer), hfsread.c (HFS and HFS+
           reader: the startup disk's ROM file), startup.c (which disk is
           the startup disk, and a Pippin disc's without one), ofnvram.c (Open Firmware's variables in
           NVRAM: boot-device), share.c (shared folder),

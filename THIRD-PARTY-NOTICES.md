@@ -342,6 +342,7 @@ for them.)
 | proxy-libintl (GLib's libintl) | LGPL-2.0-or-later | Blue.app | https://github.com/frida/proxy-libintl |
 | PCRE2 (built into GLib) | BSD-3-Clause (with the PCRE2 exception) | Blue.app | https://github.com/PCRE2Project/pcre2 |
 | PCRE (GLib's) | BSD-3-Clause | the AppImages | https://www.pcre.org (Ubuntu 22.04's libpcre3) |
+| Ghostscript (a program, not a library: see below) | AGPL-3.0-or-later | both | https://ghostscript.com |
 
 The released Blue.app's are built from their sources by
 `tools/macos-deps.sh`; the AppImages' GLib, libslirp, libusb and PCRE are
@@ -352,6 +353,35 @@ A Blue.app made with Homebrew's libraries (`make app`) carries Homebrew's
 instead: SDL2 as sdl2-compat with SDL3 (zlib), and gettext's libintl
 (LGPL-2.1-or-later, https://www.gnu.org/software/gettext/) and PCRE2 as
 libraries of their own.
+
+### Ghostscript
+
+Ghostscript 10.08.0, Copyright (C) Artifex Software, Inc. (https://ghostscript.com;
+the tarball is at https://github.com/ArtifexSoftware/ghostpdl-downloads/releases/tag/gs10080),
+is free software under the GNU Affero General Public License, version 3 or
+later (the file `COPYING`, and `LICENSE`, which says which of its files are
+whose). Blue.app and the AppImages carry it as a program of its own (Blue.app's
+`Contents/Resources/ghostscript/gs`, an AppImage's
+`usr/libexec/blue/ghostscript/gs`), which Blue runs to make the PDFs of what Mac
+OS prints: Blue doesn't link it, it has nothing of Blue's in it and needs nothing
+of Blue's, and another Ghostscript of the same name, or the one
+`BLUE_GHOSTSCRIPT` names, can take its place. It's built from Artifex's source
+tarball, unchanged, by `tools/build-ghostscript.sh`, as one executable with its
+initialization files, CMaps, ICC profiles and fonts compiled in, for PDF and PNG
+output only. Blue is under the AGPL too, which is the condition Artifex gives for
+distributing Ghostscript with an application.
+
+Parts of it have licences of their own, in `Licenses/Ghostscript` (Blue.app's
+`Contents/Resources/Licenses`; an AppImage's `usr/share/doc/blue/Licenses`):
+its CMap files are Adobe's (a licence compatible with the AGPL), its fonts the
+AGPL's with an exception for documents that use them, the fallback font
+(Droid Sans Fallback) Apache-2.0, and the libraries built into it each their
+own: Brotli (MIT), extract (the AGPL), FreeType (the FreeType Licence, or GPL-2.0),
+JBIG2dec (the AGPL, version 3 or later), the Independent JPEG Group's library,
+LittleCMS (MIT), libpng (the PNG Reference Library License, version 2),
+OpenJPEG (BSD-2-Clause), libtiff (the LibTIFF licence) and zlib (the zlib
+licence). Its exact source, with the script that built it, is in
+`Blue-third-party-sources.tar.gz`, beside each release's packages.
 
 ### libusb
 

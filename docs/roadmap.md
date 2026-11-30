@@ -12,9 +12,11 @@ Nothing is queued here just now: what comes next is on the list below, as progra
 - AppleTalk over Ethernet (EtherTalk) to real Macs, printers and other Blues,
   through a bridge to the host's wired network: the design, the host-by-host
   details and what is still to be checked are in [appletalk.md](appletalk.md).
-- Printing from Mac OS to your computer's print dialog: LPR to a virtual printer inside Blue
-  (PostScript, to a PDF), and the serial port or AppleTalk as other ways in: the
-  plan is in [printing.md](printing.md).
+- Printing from Mac OS to your computer's print dialog. LPR to a virtual printer is
+  built (jobs are kept as PostScript, made into PDFs by the Ghostscript Blue.app and the
+  AppImages carry, and shown in macOS's print dialog, or opened in the viewer elsewhere);
+  what's left is a Devices page entry, Linux's own dialog, and the serial port or
+  AppleTalk as other ways in: see [printing.md](printing.md).
 
 ## When a program needs them
 

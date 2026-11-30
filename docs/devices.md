@@ -368,6 +368,17 @@ open the TCP/IP control panel, answer Yes to make it active, then close it
 and save. Browsers of the time can't load most of today's HTTPS sites;
 plain-HTTP sites work.
 
+**A printer on the network.** `net_service_add()` (`net.c`) gives the guest a TCP port at an
+address of the NAT's own: libslirp's `slirp_add_guestfwd()`, which hands the program the bytes
+the guest sends there, with no port opened on the host, so it needs no more rights than Blue has.
+The virtual printer (`printer.c`, with the line printer daemon protocol of `lpr.c`) is one, at
+10.0.2.5 port 515 (queue `blue`), put there when the network starts and taken off when the Mac
+stops or restarts (a restart keeps its jobs). `net_service_send()` queues the answers, which go
+back to the guest at the end of `net_poll()`. A guest forward is one byte stream with no signal
+that a connection opened or closed, and Blue can't close one, so a job counts as whole when its
+control file and every data file it names have come, in either order, and a stream quiet for 30
+seconds in the middle of one is taken as cut off. See [printing.md](printing.md).
+
 `BLUE_NET=1` connects the Ethernet in instruction-time runs too (the
 host network's timing then makes them unreproducible), and
 `BLUE_LOG_NET=1` logs the driver's calls. Frame counts are printed at

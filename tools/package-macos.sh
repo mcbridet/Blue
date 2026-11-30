@@ -1,7 +1,7 @@
 #!/bin/sh
 # Blue.app and its disk image (macOS), for one architecture.
 #
-#   tools/package-macos.sh app BLUE INFO_PLIST DEPS OUT.app
+#   tools/package-macos.sh app BLUE INFO_PLIST DEPS OUT.app [GS]
 #       Blue.app around the executable BLUE: SDL2, libslirp and libusb from DEPS/lib
 #       (Homebrew's prefix, or tools/macos-deps.sh's) and the libraries they
 #       need but the system's, in Contents/Frameworks (their install names
@@ -10,14 +10,17 @@
 #       Contents/Resources/Licenses (Blue's LICENSE and THIRD-PARTY-NOTICES.md
 #       beside it); Blue's USB helper, blue-usb-helper (BLUE's neighbour), in
 #       Contents/MacOS too; LSMinimumSystemVersion raised to the newest any of
-#       them needs; ad-hoc signed, the libraries and the helper first.
+#       them needs; ad-hoc signed, the libraries and the helper first. With GS (tools/build-ghostscript.sh's
+#       prefix), the Ghostscript it built, as a program of its own in Contents/Resources/ghostscript (Blue
+#       runs it to make PDFs of what Mac OS prints), with its licences beside the libraries'.
 #   tools/package-macos.sh dmg APP OUT.dmg
 #       A disk image with the app, a link to Applications, and Blue's LICENSE.
-#   tools/package-macos.sh sources APP DEPS PACKAGE OUT
+#   tools/package-macos.sh sources APP DEPS PACKAGE OUT [GS]
 #       The exact sources of the libraries in APP's Contents/Frameworks, as
 #       tools/macos-deps.sh keeps them in DEPS/share/sources (checked against
-#       its SHA256SUMS), into the directory OUT, with OUT/SOURCES: a line for
-#       each file of each library, PACKAGE (the disk image's name) first, for
+#       its SHA256SUMS), and with GS those of its Ghostscript (GS/share/sources),
+#       into the directory OUT, with OUT/SOURCES: a line for each file of each
+#       library, PACKAGE (the disk image's name) first, for
 #       tools/third-party-sources.sh.
 set -eu
 
@@ -52,6 +55,10 @@ sign() {
 	done
 	codesign --force -s - -i "$(plutil -extract CFBundleIdentifier raw "$app/Contents/Info.plist").usb-helper" \
 		"$app/Contents/MacOS/blue-usb-helper"
+	if [ -x "$app/Contents/Resources/ghostscript/gs" ]; then
+		codesign --force -s - -i "$(plutil -extract CFBundleIdentifier raw "$app/Contents/Info.plist").ghostscript" \
+			"$app/Contents/Resources/ghostscript/gs"
+	fi
 	codesign --force -s - "$app"
 	codesign --verify --deep --strict "$app"
 }
@@ -60,16 +67,19 @@ sign() {
 set_minimum() {
 	app=$1
 	need=$(plutil -extract LSMinimumSystemVersion raw "$app/Contents/Info.plist")
-	for f in "$app/Contents/MacOS/blue" "$app/Contents/MacOS/blue-usb-helper" "$app"/Contents/Frameworks/*.dylib; do
-		[ -L "$f" ] || need=$(newer "$need" "$(minos "$f")")
+	for f in "$app/Contents/MacOS/blue" "$app/Contents/MacOS/blue-usb-helper" "$app"/Contents/Frameworks/*.dylib \
+		 "$app/Contents/Resources/ghostscript/gs"; do
+		[ -L "$f" ] || [ ! -e "$f" ] || need=$(newer "$need" "$(minos "$f")")
 	done
 	plutil -replace LSMinimumSystemVersion -string "$need" "$app/Contents/Info.plist"
 	echo "$need"
 }
 
 app() {
-	[ $# -eq 4 ] || die "usage: $0 app BLUE INFO_PLIST DEPS OUT.app"
-	blue=$1 plist=$2 deps=${3%/} out=$4
+	[ $# -eq 4 ] || [ $# -eq 5 ] || die "usage: $0 app BLUE INFO_PLIST DEPS OUT.app [GS]"
+	blue=$1 plist=$2 deps=${3%/} out=$4 gsdir=${5:-}
+	gsdir=${gsdir%/}
+	[ -z "$gsdir" ] || [ -x "$gsdir/ghostscript/gs" ] || die "no Ghostscript to bundle: GS ('$gsdir') should be tools/build-ghostscript.sh's prefix"
 	[ -n "$deps" ] && [ -d "$deps/lib" ] || die "no libraries to bundle: DEPS ('$deps') should be Homebrew's prefix or tools/macos-deps.sh's"
 	helper=$(dirname "$blue")/blue-usb-helper
 	[ -x "$helper" ] || die "no $helper (make builds it)"
@@ -187,6 +197,31 @@ app() {
 	done < "$list"
 	rm -f "$list"
 	echo >> "$about"
+	gsv=
+	if [ -n "$gsdir" ]; then
+		gsv=$("$gsdir/ghostscript/gs" --version)
+		mkdir -p "$out/Contents/Resources/ghostscript"
+		cp "$gsdir/ghostscript/gs" "$out/Contents/Resources/ghostscript/gs"
+		cp -R "$gsdir/share/licenses/Ghostscript" "$lic/"
+		for ref in $(deps "$out/Contents/Resources/ghostscript/gs"); do
+			die "Ghostscript loads $ref (it should load only the system's libraries)"
+		done
+		cat > "$out/Contents/Resources/ghostscript/README.txt" << EOF
+Ghostscript $gsv, built for Blue (tools/build-ghostscript.sh), and run by Blue as a program of its own to make
+PDFs of what Mac OS prints. It's free software under the GNU Affero General Public License, version 3 or
+later, and has nothing of Blue's in it and needs nothing of Blue's: its licences are in
+../Licenses/Ghostscript, and its exact source, with the script that built it, is in Blue's
+Blue-third-party-sources.tar.gz (https://github.com/mcbridet/Blue/releases); the source is also at
+https://ghostscript.com. Blue runs ./gs, or the program BLUE_GHOSTSCRIPT names, so another Ghostscript of the same
+name can take its place (then sign the app again: codesign --force --deep -s - Blue.app).
+EOF
+		{
+			echo "Contents/Resources/ghostscript/gs: Ghostscript $gsv, a program Blue runs, not a library: it's"
+			echo "under the GNU AGPL, version 3 or later, with its licences in Ghostscript here, and Blue's releases"
+			echo "carry the source it was built from (https://ghostscript.com)."
+			echo
+		} >> "$about"
+	fi
 	echo "Blue's own licence is ../LICENSE (AGPL-3.0-only); what's built into it, ../THIRD-PARTY-NOTICES.md." >> "$about"
 	cp "$root/LICENSE" "$root/THIRD-PARTY-NOTICES.md" "$out/Contents/Resources/"
 
@@ -194,7 +229,7 @@ app() {
 	sign "$out"
 	echo "$out: Blue $(plutil -extract CFBundleShortVersionString raw "$out/Contents/Info.plist")," \
 	     "$(lipo -archs "$out/Contents/MacOS/blue"), macOS $need or later;" \
-	     "$(cd "$fw" && echo *.dylib)"
+	     "$(cd "$fw" && echo *.dylib)${gsv:+ and Ghostscript $gsv}"
 }
 
 dmg() {
@@ -217,8 +252,8 @@ dmg() {
 }
 
 sources() {
-	[ $# -eq 4 ] || die "usage: $0 sources APP DEPS PACKAGE OUT"
-	app=$1 from=${2%/}/share/sources package=$3 out=$4
+	[ $# -eq 4 ] || [ $# -eq 5 ] || die "usage: $0 sources APP DEPS PACKAGE OUT [GS]"
+	app=$1 from=${2%/}/share/sources package=$3 out=$4 gsfrom=${5:+${5%/}/share/sources}
 	[ -f "$from/SOURCES" ] ||
 		die "no sources in $from: tools/macos-deps.sh keeps them there (Homebrew's libraries have none)"
 	mkdir -p "$out"
@@ -243,6 +278,22 @@ sources() {
 				"Blue's tools/package-macos.sh, which bundled it (install names @rpath, signed ad hoc)"
 		done >> "$out/SOURCES"
 	done
+	if [ -n "$gsfrom" ]; then
+		[ -f "$gsfrom/SOURCES" ] || die "no sources in $gsfrom: tools/build-ghostscript.sh keeps them there"
+		grep "^gs$tab" "$gsfrom/SOURCES" > "$lines" || die "gs: no sources in $gsfrom/SOURCES"
+		while IFS=$tab read -r _ lib version licence file origin; do
+			(cd "$gsfrom" && awk -v f="$file" '$2 == f' SHA256SUMS | shasum -a 256 -c - > /dev/null 2>&1) ||
+				die "$gsfrom/$file: missing, or not the file it was (SHA256SUMS)"
+			cp "$gsfrom/$file" "$out/"
+			printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$package" "Blue.app/Contents/Resources/ghostscript/gs" \
+				"$lib" "$version" "$licence" "$file" "$origin" >> "$out/SOURCES"
+		done < "$lines"
+		cut -f2-4 "$lines" | sort -u | while IFS=$tab read -r lib version licence; do
+			printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$package" "Blue.app/Contents/Resources/ghostscript/gs" \
+				"$lib" "$version" "$licence" package-macos.sh \
+				"Blue's tools/package-macos.sh, which bundled it (signed ad hoc)"
+		done >> "$out/SOURCES"
+	fi
 	rm -f "$lines"
 	echo "$out: $(cut -f6 "$out/SOURCES" | sort -u | tr '\n' ' ')"
 }

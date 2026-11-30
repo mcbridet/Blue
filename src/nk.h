@@ -128,6 +128,7 @@ struct nk_boot_options {
 	bool no_status_bar;     /* the window starts without its status bar */
 	bool no_net;            /* no host network behind the guest's Ethernet (real time has one) */
 	bool no_modem;          /* no internal modem (a window or real time has one) */
+	bool no_printer;        /* no virtual printer on the guest's network (real time, with the network, has one) */
 	const char *usb_disk;   /* the USB test disk's image (usbmsd.h), plugged in at startup, or NULL */
 #define NK_MAX_USB 2
 	const char *usb[NK_MAX_USB];    /* the host's USB devices to pass through (real time): VID:PID or BUS-PORT */

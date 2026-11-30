@@ -3315,3 +3315,44 @@ made to start up.
   libusb-1.0-0 (1.0.25) links libudev, which the AppImage leaves to the
   system; product and maker names come from sysfs
   (`/sys/bus/usb/devices/BUS-PORT/product`, readable by anyone).
+- **LPR from Mac OS 8.5 to a virtual printer** (printing, [printing.md](printing.md)): Desktop Printer
+  Utility (Apple Extras, Apple LaserWriter Software) offers *Printer (LPR)* with LaserWriter 8; its
+  Internet Printer dialog takes an address and a queue, and Verify only looks the address up (the
+  answer "The printer is located at: 10.0.2.5" came with nothing sent to it). A job printed from
+  SimpleText through LaserWriter 8 8.6 arrived at 10.0.2.5 port 515 as one LPR job: a DSC 3.0
+  PostScript file (`%!PS-Adobe-3.0`, carriage returns for line ends, `%%EOF` last), 399,271 bytes for
+  one page of text, fonts Helvetica and Charcoal, the title of the document as `%%Title`
+  and the job's name (`J`), with the control file's `H` (host) line empty or missing.
+  - **libslirp's guest forward** (`slirp_add_guestfwd()`): one byte stream per guest connection, and
+    nothing says a connection opened, or that it closed; nor can the program close one (its
+    write callback sends to the guest, and there's no call to end the connection). libslirp
+    answers the guest's ARP for a forward's address (`arp_input`, which also covers the guest
+    forward list), so any free address of the guest's subnet will do. A job is therefore taken as
+    whole when its control file and every data file it names have come, in either order (BSD's `lpr`
+    sends the control file first; which Mac OS did wasn't logged), and a stream quiet for 30
+    seconds in the middle of a job as cut off.
+  - **stet 0.12.0 as the PostScript renderer** (printing, [printing.md](printing.md)): `stet --safer
+    --device pdf -o out.pdf job.ps` made a 1-page, 11 KB PDF of that job in 8 ms. Helvetica is a named
+    base-14 font; Charcoal, which LaserWriter 8 downloaded as a TrueType (`DocumentSuppliedFonts`), is
+    embedded as `/FontFile2` with the tables `cvt fpgm glyf head hhea hmtx loca maxp prep` and no `cmap`,
+    and macOS's PDF engine (`sips -s format png`) draws its text as boxes, while stet's own PNG
+    renderer draws it right. `CGPSConverter` (CoreGraphics) on macOS 27 returns true and writes nothing,
+    for a page of `Hello` too; `pstopdf` and `cgpdftops` aren't there.
+  - **Ghostscript 10.08.0 as the renderer** (printing, [printing.md](printing.md)): configured with
+    `--with-drivers=PS,PNG` and without X11, CUPS, fontconfig, D-Bus, GTK, Tesseract, libidn, libpaper,
+    IJS and URF (`tools/build-ghostscript.sh`), it builds in about 45 seconds on an M-series Mac into one
+    19 MB executable that loads only libSystem and libiconv (built for macOS 11), with "Initialization files
+    are compiled into the executable" (its search path starts `%rom%Resource/Init/ : %rom%lib/`): copied
+    alone into an empty folder and run with an empty environment it made the 399 KB job a 1-page, 10 KB PDF
+    in 58 ms, `-dSAFER` as the printer runs it. macOS's PDF engine (`sips -s format png`) draws that PDF
+    whole, the Charcoal "- 14 -" included. Its licence files: `LICENSE` (which parts are whose; "GNU Affero
+    General Public License ... either version 3 ... or (at your option) any later version"), `doc/COPYING`,
+    `DroidSansFallback.NOTICE` and one for each library built into it (Brotli, extract, FreeType, JBIG2dec,
+    the IJG's, lcms2mt, libpng, OpenJPEG, libtiff, zlib). Artifex's "Conditions on Distributing Ghostscript
+    in a Commercial Context" (docs/Commprod.htm in the 9.54 docs, the text read) says an application under the
+    AGPL as a whole may ship it, and one that isn't may do so only as an aggregate of four conditions (its own
+    directory, usable alone, run through `exec` so that a user can replace it, the AGPL's terms met), and
+    lists distributing it "for use with and by your application" among what needs a commercial licence.
+  - **The commands that want a reply with data** (print waiting jobs, short and long queue state,
+    `\001`, `\003`, `\004`) are given none: answering them would need the connection closed to say the
+    answer is over. A job didn't need them.

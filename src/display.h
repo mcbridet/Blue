@@ -216,6 +216,14 @@ void display_mic_state(struct display *d, const char *status, bool on);
 /* ... and the modem: what it's doing (copied; NULL: there's none), and whether it has a call to hang up */
 void display_modem_state(struct display *d, const char *text, bool call);
 
+/*
+ * A job the Mac printed, as a PDF that's made, for the host's own print dialog (printdialog.h: on macOS, a sheet on the
+ * window, shown when the window's thread gets to it; one at a time): true if it's queued, false if the host has no
+ * dialog (or eight are waiting already) and the caller has to open the PDF some other way. The file has to be there
+ * until the dialog's over.
+ */
+bool display_print(struct display *d, const char *pdf, const char *title);
+
 /* The menu's USB section: the Mac's ports and the host's devices (NULL: not shown) */
 void display_usb_state(struct display *d, const struct ui_usb *usb);
 

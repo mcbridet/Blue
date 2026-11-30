@@ -11,7 +11,7 @@ IMGUI_FLAGS := -std=c++17 -fno-exceptions -fno-rtti -DIMGUI_DISABLE_OBSOLETE_FUN
 LDFLAGS ?= -g
 BUILD := build
 
-LIB_SRC := src/adb.c src/audio.c src/audiodec.c src/burgundy.c src/bootinfo.c src/browser.c src/raster.c src/rave.c src/cdaudio.c src/cdformats.c src/cdimage.c src/cdrom.c src/chooser.c src/clip.c src/clock.c src/cuda.c src/dbdma.c src/density.c src/devtree.c src/display.c src/disk.c src/dmg.c src/drives.c src/env.c src/floppy.c src/font.c src/gl.c src/glarray.c src/glattrib.c src/gleval.c src/glfront.c src/gllight.c src/gllist.c src/glpixel.c src/glselect.c src/gltest.c src/gltex.c src/glu.c src/gpu.c src/hfs.c src/hfsread.c src/hostlib.c src/icon.c src/install.c src/isp.c src/jit.c src/jit_a64.c src/jit_x86.c src/launcher.c src/lzss.c src/machinecfg.c src/macio.c src/mem.c src/mic.c src/mmio.c src/modem.c src/modemnet.c src/mp.c src/ndrv.c src/net.c src/nk.c src/nvram.c src/ofnvram.c src/ohci.c src/opengl.c src/parcels.c src/pad.c src/pci.c src/perf.c src/pippin.c src/png.c src/ppc.c src/ppc_fp.c src/priv.c src/putaway.c src/rom.c src/rsrc.c src/rtas.c src/scc.c src/serial.c src/settings.c src/share.c src/startup.c src/surface.c src/tools.c src/usb.c src/usbhost.c src/usbmsd.c src/via.c src/video.c src/welcome.c src/wheel.c
+LIB_SRC := src/adb.c src/audio.c src/audiodec.c src/burgundy.c src/bootinfo.c src/browser.c src/raster.c src/rave.c src/cdaudio.c src/cdformats.c src/cdimage.c src/cdrom.c src/chooser.c src/clip.c src/clock.c src/cuda.c src/dbdma.c src/density.c src/devtree.c src/display.c src/disk.c src/dmg.c src/drives.c src/env.c src/floppy.c src/font.c src/gl.c src/glarray.c src/glattrib.c src/gleval.c src/glfront.c src/gllight.c src/gllist.c src/glpixel.c src/glselect.c src/gltest.c src/gltex.c src/glu.c src/gpu.c src/hfs.c src/hfsread.c src/hostlib.c src/icon.c src/install.c src/isp.c src/jit.c src/jit_a64.c src/jit_x86.c src/launcher.c src/lpr.c src/lzss.c src/machinecfg.c src/macio.c src/mem.c src/mic.c src/mmio.c src/modem.c src/modemnet.c src/mp.c src/ndrv.c src/net.c src/nk.c src/nvram.c src/ofnvram.c src/ohci.c src/opengl.c src/parcels.c src/pad.c src/pci.c src/perf.c src/pippin.c src/png.c src/ppc.c src/ppc_fp.c src/printdialog.c src/printer.c src/priv.c src/putaway.c src/rom.c src/rsrc.c src/rtas.c src/scc.c src/serial.c src/settings.c src/share.c src/startup.c src/surface.c src/tools.c src/usb.c src/usbhost.c src/usbmsd.c src/via.c src/video.c src/welcome.c src/wheel.c
 IMGUI_SRC := third_party/imgui/imgui.cpp third_party/imgui/imgui_draw.cpp third_party/imgui/imgui_tables.cpp third_party/imgui/imgui_widgets.cpp
 # CD and disk image formats: libchdr (MAME's CHD, with the LZMA decoder, miniz and zstd's decoder it carries),
 # bzip2, lzfse's decoder, the LZMA SDK's LZMA2 decoder (for xz), dr_mp3 and stb_vorbis (dr_flac is libchdr's)
@@ -40,7 +40,8 @@ all: $(BUILD)/blue
 
 # On macOS, an Info.plist in the executable names the program Blue (in the menu bar and the Dock) and says why
 # it asks for the microphone, the file chooser is AppKit's (src/chooser_mac.m), the menu bar Blue's own
-# (src/menubar_mac.m), the microphone's permission AVFoundation's (src/mic_mac.m), displays' physical sizes are
+# (src/menubar_mac.m), the microphone's permission AVFoundation's (src/mic_mac.m), a printed job's dialog PDFKit's
+# (src/printdialog_mac.m), displays' physical sizes are
 # CoreGraphics' (src/density.c), and Blue.app's libraries are found in its Frameworks (src/hostlib.c, and @rpath
 # for theirs). The oldest macOS it runs on is MACOSX_DEPLOYMENT_TARGET's. The USB devices macOS's own drivers
 # have are taken by Blue's USB helper, blue-usb-helper, beside Blue (src/usbhelper.h), started as root with
@@ -50,9 +51,9 @@ export MACOSX_DEPLOYMENT_TARGET ?= 11.0
 INFO_PLIST := $(BUILD)/Info.plist
 INFO_PLIST_FLAGS := -Wl,-sectcreate,__TEXT,__info_plist,$(INFO_PLIST) -Wl,-rpath,@executable_path/../Frameworks
 OBJCFLAGS ?= -O2 -g
-LIB_OBJ += $(BUILD)/chooser_mac.o $(BUILD)/menubar_mac.o $(BUILD)/mic_mac.o $(BUILD)/usbproto.o $(BUILD)/usbremote.o
+LIB_OBJ += $(BUILD)/chooser_mac.o $(BUILD)/menubar_mac.o $(BUILD)/mic_mac.o $(BUILD)/printdialog_mac.o $(BUILD)/usbproto.o $(BUILD)/usbremote.o
 HOST_LIBS := -framework AppKit -framework AVFoundation -framework CoreGraphics -framework IOKit -framework CoreFoundation \
-	     -framework Security
+	     -framework PDFKit -framework Security
 USB_HELPER := $(BUILD)/blue-usb-helper
 USB_HELPER_OBJ := $(BUILD)/usbhelper_main.o $(BUILD)/usbhelper.o $(BUILD)/usbproto.o $(BUILD)/usbhost.o $(BUILD)/usb.o \
 		  $(BUILD)/hostlib.o
@@ -73,10 +74,12 @@ $(BUILD)/Info.plist: art/Info.plist src/version.h | $(BUILD)
 	sed -e 's/@VERSION@/$(VERSION)/g' -e 's/@MACOS@/$(MACOSX_DEPLOYMENT_TARGET)/g' art/Info.plist > $@
 
 # Blue.app (build/Blue.app), with SDL2 and libslirp and what they need from DEPS (Homebrew's prefix, or
-# tools/macos-deps.sh's), ad-hoc signed; and Blue-<arch>.dmg (arm64, x86_64), with it and a link to Applications
+# tools/macos-deps.sh's), ad-hoc signed; and Blue-<arch>.dmg (arm64, x86_64), with it and a link to Applications.
+# With GS (tools/build-ghostscript.sh's prefix) it carries Ghostscript too, to make PDFs of what Mac OS prints
 DEPS ?= $(shell brew --prefix 2>/dev/null)
+GS ?=
 app: $(BUILD)/blue $(INFO_PLIST) $(USB_HELPER)
-	tools/package-macos.sh app $(BUILD)/blue $(INFO_PLIST) "$(DEPS)" $(BUILD)/Blue.app
+	tools/package-macos.sh app $(BUILD)/blue $(INFO_PLIST) "$(DEPS)" $(BUILD)/Blue.app $(GS)
 
 dmg: app
 	tools/package-macos.sh dmg $(BUILD)/Blue.app $(BUILD)/Blue-$$(lipo -archs $(BUILD)/blue).dmg
