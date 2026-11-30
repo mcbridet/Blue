@@ -7,6 +7,15 @@ brought up, are in [findings.md](findings.md) and [bring-up.md](bring-up.md).
 
 Nothing is queued here just now: what comes next is on the list below, as programs need it.
 
+## Planned, not started
+
+- AppleTalk over Ethernet (EtherTalk) to real Macs, printers and other Blues,
+  through a bridge to the host's wired network: the design, the host-by-host
+  details and what is still to be checked are in [appletalk.md](appletalk.md).
+- Printing from Mac OS to your computer's print dialog: LPR to a virtual printer inside Blue
+  (PostScript, to a PDF), and the serial port or AppleTalk as other ways in: the
+  plan is in [printing.md](printing.md).
+
 ## When a program needs them
 
 - What Blue's OpenGL leaves out ([3d.md](3d.md#what-it-leaves-out)):
