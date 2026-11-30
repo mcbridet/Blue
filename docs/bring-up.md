@@ -98,11 +98,15 @@ discs in the drives now), whatever boot-device or the drive order say; a ROM
 file before 9.1's has its Start Manager take that drive too, as for a chosen
 disk. A C pressed in the first 4 seconds after the window opens or the Mac
 restarts (`C_WAIT_NS`) restarts the Mac that way, unless the CD is the startup
-disk already or none can start it, which the terminal says; scripted runs
+disk already; if none can start it, or the ROM file is `--rom`'s (a ROM file
+that isn't a disk's has no disk to change), Blue says so, in the terminal and
+in an alert on the window (`c_failed()`), and starts up as usual; scripted runs
 ignore the window's keyboard. A restart without C after one with it goes back
 to what a start would choose (boot-device, else the first drive with one), as
-a real Mac's firmware does on the next start, and says so. `--rom` takes no
-notice of C, and nothing is written to NVRAM. Checked on Mac OS 8.5: C down,
+a real Mac's firmware does on the next start, and says so. Nothing is written
+to NVRAM, and with a `boot-device` naming the hard disk (what Startup Disk
+leaves) Mac OS 9.2.2 still starts from the CD: it follows where the ROM file
+came from (`/chosen`'s `bootpath`), not `boot-device`. Checked on Mac OS 8.5: C down,
 the power key's Restart, up from the 8.5 CD; C up, Restart again, back to the
 disk.
 

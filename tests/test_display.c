@@ -3,13 +3,17 @@
  * which screen pixel a window position is over; its scale (Auto, from
  * displays' densities) and the screen a window asks for; its icon and font.
  */
+#include <dlfcn.h>
 #include <math.h>
 #include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
 
 #include "../src/be.h"
 #include "../src/density.h"
 #include "../src/display.h"
 #include "../src/font.h"
+#include "../src/hostlib.h"
 #include "../src/icon.h"
 #include "../src/video.h"
 #include "test.h"
@@ -236,6 +240,92 @@ static void test_font(void)
 	free(ttf);
 }
 
+/* ---- the keys that are down, as the Mac's firmware asks (C held: start up from a CD): the real window, SDL's events ---- */
+
+struct keys_test {
+	int (*push)(void *event);       /* SDL_PushEvent */
+	bool no_window;
+};
+
+/* An SDL keyboard event (a 56-byte union): type 0x300 (down) or 0x301, state and repeat, then the scancode */
+static void push_key(struct keys_test *t, uint32_t type, bool repeat, int32_t scancode)
+{
+	uint8_t e[56] = { 0 };
+	memcpy(e, &type, 4);
+	e[12] = type == 0x300;
+	e[13] = repeat;
+	memcpy(e + 16, &scancode, 4);
+	t->push(e);
+}
+
+/* SDL_WINDOWEVENT_FOCUS_LOST */
+static void push_focus_lost(struct keys_test *t)
+{
+	uint8_t e[56] = { 0 };
+	const uint32_t type = 0x200;
+	memcpy(e, &type, 4);
+	e[12] = 13;
+	t->push(e);
+}
+
+/* The window's thread takes its events in its own time: whether the key is (or isn't) held within a second */
+static bool settles(struct display *d, uint8_t adb_key, bool held)
+{
+	for (unsigned k = 0; k < 100; k++) {
+		if (display_key_held(d, adb_key) == held)
+			return true;
+		usleep(10000);
+	}
+	return false;
+}
+
+static int keys_body(void *arg)
+{
+	struct keys_test *t = arg;
+	struct display *d = display_open("Blue", 320, 240, false, DISPLAY_SCALE_OWN);
+	if (!d) {
+		t->no_window = true;
+		return -1;
+	}
+	CHECK(!display_key_held(d, 0x08) && !display_key_held(NULL, 0x08));
+	push_key(t, 0x300, false, 6);                           /* C down: ADB's 0x08 */
+	CHECK(settles(d, 0x08, true));
+	CHECK(!display_key_held(d, 0x09));                      /* (V isn't) */
+	push_key(t, 0x301, false, 6);
+	CHECK(settles(d, 0x08, false));
+	/* a repeat with nothing before it: the key was down before the window had the keyboard */
+	push_key(t, 0x300, true, 6);
+	CHECK(settles(d, 0x08, true));
+	push_focus_lost(t);                                     /* (let go elsewhere: not seen) */
+	CHECK(settles(d, 0x08, false));
+	/* Command-C: macOS may not say C went up while Command was down, so letting go of Command clears them */
+	push_key(t, 0x300, false, 227);                         /* Command: 0x37 */
+	push_key(t, 0x300, false, 6);
+	CHECK(settles(d, 0x08, true) && display_key_held(d, 0x37));
+	push_key(t, 0x301, false, 227);
+	CHECK(settles(d, 0x08, false) && !display_key_held(d, 0x37));
+	display_close(d);
+	return 0;
+}
+
+static void test_keys_held(void)
+{
+	static struct keys_test t;
+	void *sdl = hostlib_open(HOSTLIB_SDL2);
+	if (!sdl)
+		return;
+	*(void **)&t.push = dlsym(sdl, "SDL_PushEvent");
+	if (!t.push)
+		return;
+	setenv("SDL_VIDEODRIVER", "dummy", 1);
+	setenv("SDL_AUDIODRIVER", "dummy", 1);
+	int rc = display_main(keys_body, &t);
+	unsetenv("SDL_VIDEODRIVER");
+	unsetenv("SDL_AUDIODRIVER");
+	if (!t.no_window)
+		CHECK_EQ(rc, 0);
+}
+
 void test_display(void)
 {
 	test_view();
@@ -245,4 +335,5 @@ void test_display(void)
 	test_density();
 	test_icon();
 	test_font();
+	test_keys_held();
 }

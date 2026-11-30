@@ -6337,6 +6337,20 @@ static bool c_held(struct machine *m)
 	return adb_key_held(&m->cuda.adb, ADB_KEY_C) || (!m->scripted && display_key_held(m->display, ADB_KEY_C));
 }
 
+#define C_NO_CD "no CD in the Mac's CD-ROM drives has a System Folder with a Mac OS ROM file"
+#define C_ROM_FILE "this Mac starts from a ROM file you chose (--rom, or Files in the launcher), not from a disk"
+
+/* C was held and couldn't start the Mac up from a CD: said in the terminal, and in the window (it may be all the user sees) */
+static void c_failed(struct machine *m, const char *why)
+{
+	printf("rom: C is held, but %s: starting up as usual\n", why);
+	if (m->display && !m->scripted) {
+		char text[400];
+		snprintf(text, sizeof text, "You held C to start up from a CD, but %s, so the Mac started up as usual.", why);
+		display_notice(m->display, text);
+	}
+}
+
 /*
  * C held would start Mac OS up from a CD: 1 if that's another drive (or
  * partition) than the one the ROM file came from, 0 if it's the same, -1 if no
@@ -6371,6 +6385,8 @@ static void restart_from(struct machine *m, struct nk_boot_options *opt, const s
 	static int current = -1;        /* (which of them is m->rom: its own ROM file came from main.c) */
 	unsigned drive = 0, entry = 0;
 	const bool named = startup_choice(old->rtas.nvram, RTAS_NVRAM_SIZE, &drive, &entry);
+	if (hold_c && !opt->rom_from_disk)
+		c_failed(m, C_ROM_FILE);
 	if (!opt->rom_from_disk || (!hold_c && !opt->rom_cd && !named))
 		return;
 	const char *paths[NK_MAX_DISKS], *cds[NK_MAX_DISKS];
@@ -6384,7 +6400,7 @@ static void restart_from(struct machine *m, struct nk_boot_options *opt, const s
 		found = startup_rom(cds, opt->disks, NULL, 0, rom, &start, note, sizeof note);
 		by_c = !found;
 		if (found)
-			printf("rom: C is held, but no CD has a System Folder with a Mac OS ROM file: starting up as usual\n");
+			c_failed(m, C_NO_CD);
 	}
 	if (!by_c) {
 		if (!opt->rom_cd && !named)
@@ -6541,10 +6557,12 @@ static int restart_machine(struct machine *m, struct nk_boot_options *opt)
 			 old.disk[k].media ? old.disk[k].media_path : "");
 	memcpy(m->exceptions, old.exceptions, sizeof m->exceptions);
 	m->kept_nvram = old.rtas.nvram;
-	restart_from(m, opt, &old, c_held(&old));
+	const bool hold_c = c_held(&old);
+	restart_from(m, opt, &old, hold_c);
 	if (start_machine(m, opt))
 		return -1;
 	m->boot_ns = host_ns();
+	m->boot_keys_seen = hold_c;     /* (C held as it restarted was dealt with there: only one pressed after is looked for) */
 	for (unsigned k = 0; k < OHCI_PORTS; k++)
 		if (usb[k])
 			ohci_connect(&m->ohci, k, usb[k]);
@@ -6776,12 +6794,14 @@ int nk_boot(const struct rom *rom, const struct nk_boot_options *options)
 				if (!m.restart && !m.boot_keys_seen && !m.scripted && opt->realtime &&
 				    now - m.boot_ns < C_WAIT_NS && display_key_held(m.display, ADB_KEY_C)) {
 					m.boot_keys_seen = true;
-					int c = c_would_change(&m, opt);
+					int c = opt->rom_from_disk ? c_would_change(&m, opt) : -2;
 					if (c > 0) {
 						m.restart = true;
 						m.restart_why = "C held as the Mac starts, to start up from a CD";
+					} else if (c == -2) {
+						c_failed(&m, C_ROM_FILE);
 					} else if (c < 0) {
-						printf("boot: C is held, but no CD has a System Folder with a Mac OS ROM file\n");
+						c_failed(&m, C_NO_CD);
 					}
 				}
 				if (m.restart) {

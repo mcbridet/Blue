@@ -862,10 +862,12 @@ Restart from the power key's box) and keep C down, or hold C as Blue's window
 opens. Blue looks for C for the first few seconds after the window opens or
 the Mac restarts (pressing it later does nothing), and starts up from the first
 CD with a System Folder that has a Mac OS ROM file; a disc you put in from
-Blue's menu counts, at a restart. If no CD can start the Mac, Blue says so in
-the terminal and starts up as usual. C isn't remembered: the next restart
-without it goes back to the usual startup disk, and `--rom` takes no notice
-of it. (In an input script, `key 8 down` holds C for the next restart.)
+Blue's menu counts, at a restart. If C can't be honoured, because no CD can
+start the Mac, or because the Mac starts from a ROM file you chose (`--rom`, or
+Files in the launcher) and not from a disk, Blue says so in an alert on its
+window (and in the terminal) and starts up as usual. C isn't remembered: the
+next restart without it goes back to the usual startup disk. (In an input
+script, `key 8 down` holds C for the next restart.)
 
 **Images Blue takes:**
 
