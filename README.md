@@ -659,6 +659,7 @@ that it installs there for you:
 | Blue OpenGL Library, Memory and Utility | OpenGL for Mac OS 9 games, drawn on your GPU. |
 | Blue Pippin Library | Lets Bandai Pippin titles run, and game controllers play them as the Pippin's AppleJack (see [Pippin titles](#pippin-titles)). |
 | Blue Game Controllers | Game controllers in games that use InputSprocket, as themselves, set up in each game's own controls dialog (see [Game controllers](#game-controllers)). |
+| Blue Printer | Not a tool but a desktop printer, put on the Desktop with them: printing from Mac OS to Blue's printer (see [Printing](#printing)). |
 
 When the Finder is up and a tool is missing, or comes from another
 version of Blue, Blue offers to install them, over the Mac's screen:
@@ -668,9 +669,10 @@ version of Blue, Blue offers to install them, over the Mac's screen:
 </p>
 
 - **Install and Restart** (or **Update and Restart**) writes the tools
-  into the System Folder's Extensions folder and restarts Mac OS, as
-  Special > Restart does: applications may ask to save their work first.
-  CDs and floppies stay in their drives.
+  into the System Folder's Extensions folder, puts the desktop printer
+  **Blue Printer** on the Desktop (unless something of that name is there),
+  and restarts Mac OS, as Special > Restart does: applications may ask to
+  save their work first. CDs and floppies stay in their drives.
 - **Not Now** leaves them for now: Blue asks again the next time Mac OS
   starts up.
 - **Don't Ask Again** stops the offer for that disk. Blue remembers it in
@@ -983,15 +985,23 @@ in the `Prints` folder beside Blue's settings file (`~/Library/Application
 Support/Blue/Prints` on macOS, `~/.config/blue/Prints` on Linux), named by
 date, time and the document's name: `2026-11-30 18.56.55 Letter.pdf`.
 
-To set it up in Mac OS (nothing is installed in the Mac; tried with Mac OS
-8.5, where it's in Apple Extras, Apple LaserWriter Software):
+In Mac OS, the guest tools (see [The guest tools](#the-guest-tools)) put a
+desktop printer, **Blue Printer**, on the Desktop with them: select its icon and
+choose **Set Default Printer** from the Finder's Printing menu (⌘L). Then **Print**
+from any program, or drop a document on the icon. It's LaserWriter 8's, for
+Mac OS 8.5 to 9.2.2. If you delete it, installing the tools again brings it back;
+one you made yourself of the same name is left as it is.
+
+To make one yourself instead (nothing needs installing in the Mac; tried with
+Mac OS 8.5, 8.6 and 9.2.2, where Desktop Printer Utility is in Apple Extras,
+Apple LaserWriter Software on 8 and in Applications (Mac OS 9), Utilities on 9):
 
 1. Open **Desktop Printer Utility**, choose **LaserWriter 8** and
    **Printer (LPR)**, and click OK.
-2. Under **Internet Printer**, click **Change...**, give the address `10.0.2.5`
-   and the queue `blue`, and click OK.
+2. Under **LPR Printer Selection** (**Internet Printer** on 8.5), click
+   **Change...**, give the address `10.0.2.5` and the queue `blue`, and click OK.
 3. Leave the PostScript Printer Description at Generic, or **Change...** it to
-   a LaserWriter's. Save the desktop printer (⌘S), and quit.
+   a LaserWriter's. Click **Create...** (or save it, ⌘S), name it, and quit.
 4. Select its icon on the desktop and choose **Set Default Printer** from the
    Finder's Printing menu. Then **Print** from any program, or drop a document
    on the icon.

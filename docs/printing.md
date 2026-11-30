@@ -99,10 +99,12 @@ the host's print dialog (macOS) or its viewer (`open`, `xdg-open`).
 
 ### Mac OS's side
 
-In Mac OS: Desktop Printer Utility, a *Printer (LPR)* desktop printer, the address Blue says and
-a queue name, with a PPD: the choice (the Generic one, or a LaserWriter's) decides what the PostScript
-asks for (fonts, paper sizes). Blue's Devices page shows the address and queue. Nothing needs
-installing in Mac OS, and nothing of Blue's is needed in it.
+In Mac OS: a *Printer (LPR)* desktop printer for LaserWriter 8, the address Blue says and a queue
+name, with a PPD: the choice (the Generic one, or a LaserWriter's) decides what the PostScript asks for
+(fonts, paper sizes). The guest tools' installer puts one on the Desktop, Blue Printer
+([guest-tools.md](guest-tools.md#blue-printer)); it's made with Desktop Printer Utility otherwise (in Apple
+Extras on 8.5 and 8.6, Applications (Mac OS 9), Utilities on 9.2.2), whose *Create...* writes the same
+folder of two files. Nothing of Blue's is needed in Mac OS for printing to work, only the printer.
 
 ### What was seen
 
@@ -117,6 +119,14 @@ Ghostscript 10.08.0, built for Blue (19 MB, loading only libSystem and libiconv,
 empty folder with an empty environment), made that job a 1-page, 10 KB PDF in 58 ms. macOS's PDF
 engine draws it whole, with the page's "- 14 -" in Charcoal, the font LaserWriter 8 had downloaded as
 a TrueType, which stet's PDF of it lost (see [Open questions](#open-questions)).
+
+Mac OS 8.6 and 9.2.2 (copies of installs on disk images) have the same Desktop Printer Utility, with
+*Printer (LPR)* too, and it wrote the same printer there: a folder holding `Configuration` and `Icon\r`,
+resource for resource what 8.5's did (the name aside). The installer's Blue Printer, made by Mac OS's File
+Manager from Blue's generated files, was chosen with Set Default Printer and printed from SimpleText on
+8.5 (667 KB of PostScript), on 8.6 (695 KB) and on 9.2.2, whose LaserWriter 8 is 8.7.1 (710 KB): each
+arrived as one job and became a PDF (the 9.2.2 one looked at: its page of text is right). A printer copied with the Finder (a genuine one
+too) says "unable to print" at the first job: what Desktop Printer Utility makes isn't a thing to copy.
 
 On macOS 27, with the real Ghostscript, a page printed from Mac OS 8.5 opened the host's own print
 dialog on Blue's window: a 14-page job (458 KB of PostScript, a 29 KB PDF) with its pages in the preview, and Blue

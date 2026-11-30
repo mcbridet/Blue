@@ -1149,6 +1149,101 @@ static int volume_icon_file(struct hfs_file *file)
 	return 0;
 }
 
+/* ---- Blue Printer ------------------------------------------------------------------- */
+
+#define PRINTER_CONFIG_SIZE 8192u
+
+/* A Pascal string at `at` of `p` */
+static uint32_t put_pstr(uint8_t *p, uint32_t at, const char *s)
+{
+	size_t n = strlen(s);
+	p[at] = (uint8_t)n;
+	memcpy(p + at + 1, s, n);
+	return at + 1 + (uint32_t)n;
+}
+
+/* A tag of the printer's TAGS block: its four characters, a length and the value */
+static uint32_t put_tag(uint8_t *p, uint32_t at, const char *key, const char *value)
+{
+	size_t n = strlen(value);
+	memcpy(p + at, key, 4);
+	p[at + 4] = (uint8_t)(n >> 8);
+	p[at + 5] = (uint8_t)n;
+	memcpy(p + at + 6, value, n);
+	return at + 6 + (uint32_t)n;
+}
+
+int tools_printer(struct tools_printer *p, const char *name, const char *address, const char *queue)
+{
+	static uint8_t config[PRINTER_CONFIG_SIZE], icon[4096];
+	static uint8_t cnfg[40], papa[1024], port[1], strs[96], size[10], stop[2];
+	if (!name[0] || strlen(name) > 31 || strlen(address) > 120 || strlen(queue) > 63)
+		return -1;
+	/* 'cnfg': the driver's type and creator, and its name */
+	memset(cnfg, 0, sizeof cnfg);
+	memcpy(cnfg, "nlprNLPR", 8);
+	put_pstr(cnfg, 8, "LaserWriter 8");
+	/* 'PAPA': the printer as LaserWriter 8 names one (name, type, zone: here LPR's), and the tags that say where it is */
+	memset(papa, 0, sizeof papa);
+	uint32_t at = put_pstr(papa, 0, name);
+	at = put_pstr(papa, at, "LaserWriter");
+	at = put_pstr(papa, at, "=LPR");
+	_Static_assert(104 + 6 + 120 + 6 + 63 + 6 + 4 + 2 < sizeof papa, "the tags fit");
+	memcpy(papa + 104, "TAGS\0\2\0\4", 8);
+	at = put_tag(papa, 112, "Q   ", queue);
+	at = put_tag(papa, at, "TCP ", address);
+	put_tag(papa, at, "TYPE", "=LPR");
+	port[0] = 0xFF;
+	/* 'STR#': the zone, the name and the type */
+	uint8_t *s = strs;
+	memset(strs, 0, sizeof strs);
+	s[0] = 0;
+	s[1] = 3;
+	uint32_t sl = put_pstr(strs, 2, "=LPR");
+	sl = put_pstr(strs, sl, name);
+	sl = put_pstr(strs, sl, "LaserWriter");
+	memcpy(size, "\x5C\xC0\x00\x05\x78\x00\x00\x03\xE8\x00", 10);
+	stop[0] = 0;
+	stop[1] = 1;
+	/* the printer's icons, twice (the printer, and the printer whose queue is stopped), with the Finder's custom one's art */
+	const struct finder_icon *f = &finder_icons[FINDER_ICON_PRINTER];
+	struct rsrc res[6 + 2 * 6];
+	unsigned n = 0;
+	res[n++] = (struct rsrc){ FOURCC('c', 'n', 'f', 'g'), 1, cnfg, sizeof cnfg };
+	res[n++] = (struct rsrc){ FOURCC('P', 'A', 'P', 'A'), (int16_t)0xE000, papa, sizeof papa };
+	res[n++] = (struct rsrc){ FOURCC('P', 'O', 'R', 'T'), 128, port, sizeof port };
+	res[n++] = (struct rsrc){ FOURCC('S', 'T', 'R', '#'), 128, strs, sl };
+	res[n++] = (struct rsrc){ FOURCC('S', 'I', 'Z', 'E'), -1, size, sizeof size };
+	res[n++] = (struct rsrc){ FOURCC('s', 't', 'o', 'p'), 0, stop, sizeof stop };
+	static const struct { uint32_t type; size_t offset; uint32_t len; } art[] = {
+		{ FOURCC('I', 'C', 'N', '#'), offsetof(struct finder_icon, icn), 256 },
+		{ FOURCC('i', 'c', 'l', '4'), offsetof(struct finder_icon, icl4), 512 },
+		{ FOURCC('i', 'c', 'l', '8'), offsetof(struct finder_icon, icl8), 1024 },
+		{ FOURCC('i', 'c', 's', '#'), offsetof(struct finder_icon, ics), 64 },
+		{ FOURCC('i', 'c', 's', '4'), offsetof(struct finder_icon, ics4), 128 },
+		{ FOURCC('i', 'c', 's', '8'), offsetof(struct finder_icon, ics8), 256 },
+	};
+	for (unsigned k = 0; k < sizeof art / sizeof art[0]; k++) {
+		res[n++] = (struct rsrc){ art[k].type, 8192, (const uint8_t *)f + art[k].offset, art[k].len };
+		res[n++] = (struct rsrc){ art[k].type, (int16_t)36864, (const uint8_t *)f + art[k].offset, art[k].len };
+	}
+	size_t config_len = rsrc_build(res, n, config, sizeof config);
+	/* the folder's custom icon */
+	struct rsrc ires[ICON_RESOURCES];
+	icon_resources(ires, FINDER_ICON_PRINTER);
+	size_t icon_len = rsrc_build(ires, ICON_RESOURCES, icon, sizeof icon);
+	if (!config_len || !icon_len)
+		return -1;
+	static const uint8_t folder_info[32] = { 0, 0, 0, 0, 0, 0, 0, 0, 0x07, 0xE0, 0, 0, 0, 0, 0x01, 0x07,
+						 0, 0, 0, 0, 0xC3, 0x40, 0, 0, 0, 0x04, 0, 0, 0, 0, 0, 0 };
+	memcpy(p->folder_info, folder_info, sizeof folder_info);
+	p->files[0] = (struct hfs_file){ "Configuration", FOURCC('d', 't', 'p', 'c'), FOURCC('d', 'c', 'd', 'c'), IS_INVISIBLE, 0, 0,
+					 NULL, config, 0, (uint32_t)config_len };
+	p->files[1] = (struct hfs_file){ "Icon\r", FOURCC('i', 'c', 'o', 'n'), FOURCC('M', 'A', 'C', 'S'), IS_INVISIBLE, 0, 0,
+					 NULL, icon, 0, (uint32_t)icon_len };
+	return 0;
+}
+
 int tools_create(const char *path)
 {
 	struct hfs_file files[TOOLS_FILES + 2];

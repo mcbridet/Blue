@@ -38,6 +38,11 @@
  * Don't Ask Again goes the same way: Mac OS writes Blue's preferences file
  * (below) in its Preferences folder, and the check finds it next time.
  *
+ * Along with the tools, the installer puts a desktop printer on the Desktop: INSTALL_PRINTER_NAME, an LPR
+ * printer at Blue's virtual printer (printer.h), LaserWriter 8's, a folder of two invisible files (tools_printer()),
+ * as Desktop Printer Utility makes one. If the Desktop has an item of that name already, it's left alone.
+ * It doesn't make it the default printer: the Printing menu does, with it selected.
+ *
  * Blue's OpenGL libraries have the fragment names of Apple's (Mac OS 9's
  * OpenGLLibrary, OpenGLMemory and OpenGLUtility), so only one of each can be
  * enabled: Apple's are in Extensions (Disabled) while Blue's are in the
@@ -64,6 +69,7 @@
 #define INSTALL_REGION 0x5E000000u      /* where its memory is mapped: nothing of Mac OS's is near */
 #define INSTALL_REGION_SIZE 0x50000u    /* (room for a fork of up to 300 KB) */
 #define INSTALL_APPLE_GL TOOLS_GL_FILES /* Apple's OpenGL libraries of the names Blue's have */
+#define INSTALL_PRINTER_NAME "Blue Printer"     /* the desktop printer put on the Desktop with the tools (below) */
 
 /* ---- the check, before Mac OS starts ------------------------------------------ */
 
@@ -194,6 +200,13 @@ struct install {
 	int16_t error;
 	const char *error_doing;
 	unsigned error_tool;
+	/* the desktop printer, INSTALL_PRINTER_NAME: made on the Desktop once the tools are in, unless there's one of the name */
+	struct tools_printer printer;
+	bool printer_started, printer_done, printer_exists;
+	unsigned printer_file, printer_cleanup;
+	uint32_t desk_dir, printer_dir;
+	int16_t printer_error;
+	const char *printer_doing;
 	/* the restart: asked for (once all went well), or not (why) */
 	bool restarting;
 	int16_t restart_error;

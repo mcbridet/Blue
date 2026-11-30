@@ -33,7 +33,7 @@ src/      be.h, lzss.c, rom.c + parcels.c, mem.c (flat 4 GB guest space, its pag
           reader: the startup disk's ROM file), startup.c (which disk is
           the startup disk, and a Pippin disc's without one), ofnvram.c (Open Firmware's variables in
           NVRAM: boot-device), share.c (shared folder),
-          rsrc.c (resource forks), tools.c (guest tools), pippin.c (their
+          rsrc.c (resource forks), tools.c (guest tools, and Blue Printer's files), pippin.c (their
           PippinPPC, for Pippin titles), isp.c (their InputSprocket driver,
           for game controllers in games), install.c
           (installing them from inside Mac OS), putaway.c (the shared

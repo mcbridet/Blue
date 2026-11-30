@@ -1001,6 +1001,51 @@ static void test_helper_wheel(void)
 	CHECK_EQ(wheel.scrolled, 6);
 }
 
+/* Blue Printer: what Desktop Printing reads in the files (the structure Desktop Printer Utility's LPR printers have) */
+static void test_desktop_printer(void)
+{
+	static struct tools_printer p;
+	CHECK_EQ(tools_printer(&p, "Blue Printer", "10.0.2.5", "blue"), 0);
+	const struct hfs_file *conf = &p.files[0], *icon = &p.files[1];
+	CHECK(!strcmp(conf->name, "Configuration") && conf->type == FOURCC('d', 't', 'p', 'c') &&
+	      conf->creator == FOURCC('d', 'c', 'd', 'c') && conf->finder_flags == 0x4000 && conf->data_len == 0);
+	CHECK(!strcmp(icon->name, "Icon\r") && icon->type == FOURCC('i', 'c', 'o', 'n') &&
+	      icon->creator == FOURCC('M', 'A', 'C', 'S') && icon->finder_flags == 0x4000 && icon->data_len == 0);
+	CHECK(p.folder_info[8] == 0x07 && p.folder_info[9] == 0xE0);            /* a custom icon, inited, ... */
+	CHECK(p.folder_info[10] == 0 && p.folder_info[11] == 0 && p.folder_info[12] == 0 && p.folder_info[13] == 0);  /* not placed */
+	uint32_t len;
+	const uint8_t *r = find_resource(conf->rsrc, FOURCC('c', 'n', 'f', 'g'), 1, &len);
+	CHECK(r && len == 40 && !memcmp(r, "nlprNLPR\x0d" "LaserWriter 8", 22) && r[22] == 0);
+	r = find_resource(conf->rsrc, FOURCC('P', 'A', 'P', 'A'), (int16_t)0xE000, &len);
+	CHECK(r && len == 1024);
+	if (r && len == 1024) {
+		CHECK(!memcmp(r, "\x0c" "Blue Printer" "\x0b" "LaserWriter" "\x04" "=LPR", 1 + 12 + 1 + 11 + 1 + 4));
+		CHECK(!memcmp(r + 104, "TAGS\0\2\0\4Q   \0\4blueTCP \0\x08" "10.0.2.5TYPE\0\4=LPR", 8 + 10 + 6 + 8 + 10 + 4 - 4 + 4));
+		CHECK(r[104 + 8 + 10 + 6 + 8 + 8 + 4 + 4 + 8] == 0);              /* (zeros after the tags) */
+	}
+	r = find_resource(conf->rsrc, FOURCC('S', 'T', 'R', '#'), 128, &len);
+	CHECK(r && len == 2 + 5 + 13 + 12 && !memcmp(r, "\0\3\x04=LPR\x0c" "Blue Printer\x0b" "LaserWriter", len));
+	r = find_resource(conf->rsrc, FOURCC('P', 'O', 'R', 'T'), 128, &len);
+	CHECK(r && len == 1 && r[0] == 0xFF);
+	r = find_resource(conf->rsrc, FOURCC('s', 't', 'o', 'p'), 0, &len);
+	CHECK(r && len == 2);
+	r = find_resource(conf->rsrc, FOURCC('S', 'I', 'Z', 'E'), -1, &len);
+	CHECK(r && len == 10);
+	static const struct { char type[5]; uint32_t len; } art[] = { { "ICN#", 256 }, { "icl4", 512 }, { "icl8", 1024 },
+								       { "ics#", 64 }, { "ics4", 128 }, { "ics8", 256 } };
+	for (unsigned k = 0; k < 6; k++) {
+		uint32_t type = FOURCC(art[k].type[0], art[k].type[1], art[k].type[2], art[k].type[3]), l2;
+		const uint8_t *a = find_resource(conf->rsrc, type, 8192, &len), *b = find_resource(conf->rsrc, type, (int16_t)36864, &l2);
+		CHECK(a && b && len == art[k].len && l2 == art[k].len);
+		const uint8_t *c = find_resource(icon->rsrc, type, -16455, &l2);   /* the folder's own icon, the same art */
+		CHECK(c && l2 == art[k].len && a && !memcmp(a, c, art[k].len));
+	}
+	/* a name, address or queue that doesn't fit isn't made */
+	CHECK_EQ(tools_printer(&p, "", "10.0.2.5", "blue"), -1);
+	CHECK_EQ(tools_printer(&p, "x", "10.0.2.5", "0123456789012345678901234567890123456789012345678901234567890123456789"), -1);
+	CHECK_EQ(tools_printer(&p, "Blue Printer", "10.0.2.5", "blue"), 0);
+}
+
 void test_tools(void)
 {
 	test_rsrc();
@@ -1010,6 +1055,7 @@ void test_tools(void)
 	test_many_exports();
 	test_volume();
 	test_icons();
+	test_desktop_printer();
 	if (mem_init(&mem)) {
 		CHECK(!"mem_init");
 		return;

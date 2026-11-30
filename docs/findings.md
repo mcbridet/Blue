@@ -3323,6 +3323,23 @@ made to start up.
   PostScript file (`%!PS-Adobe-3.0`, carriage returns for line ends, `%%EOF` last), 399,271 bytes for
   one page of text, fonts Helvetica and Charcoal, the title of the document as `%%Title`
   and the job's name (`J`), with the control file's `H` (host) line empty or missing.
+  - **A desktop printer is a folder of two invisible files** (Desktop Printing, Mac OS 8.5, 8.6 and
+    9.2.2, which write the same one): Desktop Printer Utility's *Create...* makes a folder on the Desktop
+    (Finder flags 0x07E0, a custom icon) holding `Configuration` (`dtpc`/`dcdc`, flags 0x4000, a resource
+    fork of 6,259 bytes: `cnfg` 1, `PAPA` -8192 with the printer's name, `LaserWriter`, `=LPR` and a `TAGS`
+    block of `Q   `, `TCP ` and `TYPE` tags, `PORT` 128, `STR#` 128, `SIZE` -1, `stop` 0, and icons -8192 and
+    -28672) and `Icon\r` (`icon`/`MACS`, flags 0x4000, the custom icon, resource -16455). Mac OS adds
+    `Desktop Printer Spooler` (`appe`/`dtps`, Apple's 64 KB) to the folder on the first job, a `Parsed PPD
+    Folder` in Preferences' Printing Prefs, and a record in `DesktopPrinters DB` (`dtpl`/`dcdc`, a resource
+    fork, with an `alis` of each printer on 8.5; at the disk's top level on 8.x, in TheVolumeSettingsFolder
+    on 9.2.2), and rewrites the `Configuration`'s icons with its own. None of that needs to be
+    there for a printer to print. A printer copied with the Finder, a genuine one too, fails at the first
+    job ("unable to print", "use the Chooser"), and one made through the File Manager (FSpDirCreate and
+    FSpCreate, writing the resource forks, FSpSetFInfo and PBSetCatInfo for the folder's) prints: Blue's
+    installer does that, with the printer's own bytes (`tools_printer()`), on 8.5, 8.6 and 9.2.2.
+    Selecting the printer and choosing Set Default Printer (⌘L) in the Finder's Printing menu is all the
+    set-up that is left. Why a copy by the Finder fails, when the same bytes made through the File Manager
+    work, wasn't found out.
   - **libslirp's guest forward** (`slirp_add_guestfwd()`): one byte stream per guest connection, and
     nothing says a connection opened, or that it closed; nor can the program close one (its
     write callback sends to the guest, and there's no call to end the connection). libslirp

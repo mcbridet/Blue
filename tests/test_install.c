@@ -16,6 +16,7 @@
 #include "../src/be.h"
 #include "../src/hfs.h"
 #include "../src/install.h"
+#include "../src/printer.h"
 #include "test.h"
 
 #define FOURCC(a, b, c, d) ((uint32_t)(a) << 24 | (uint32_t)(b) << 16 | (uint32_t)(c) << 8 | (uint32_t)(d))
@@ -27,6 +28,7 @@
 #define EXTENSIONS 21u
 #define DISABLED 22u
 #define PREFS 23u
+#define DESKTOP 24u
 #define MDB_ATRB (1024u + 10)
 #define MDB_BLESSED (1024u + 92)          /* (Finder info word 0) */
 
@@ -315,7 +317,7 @@ static void test_offer(void)
 
 /* Its imports, in order */
 enum { FIND_FOLDER, HGET_VINFO, GET_CAT_INFO, DELETE, CREATE, OPEN_DF, OPEN_RF, WRITE, CLOSE, SET_FINFO, RENAME, CAT_MOVE,
-       FLUSH_VOL, AE_CREATE_DESC, AE_CREATE_APPLE_EVENT, AE_SEND, AE_DISPOSE_DESC, IMPORTS };
+       FLUSH_VOL, AE_CREATE_DESC, AE_CREATE_APPLE_EVENT, AE_SEND, AE_DISPOSE_DESC, DIR_CREATE, SET_CAT_INFO, IMPORTS };
 #define FILES 16
 #define FORK_MAX 0x20000u
 
@@ -327,6 +329,9 @@ struct file {
 	uint32_t dir, id;
 	char name[64];
 	uint32_t type, creator;
+	uint16_t flags;                 /* Finder flags (a file's FInfo) */
+	bool folder;
+	uint8_t dinfo[16], dxinfo[16];  /* a folder's */
 	uint8_t fork[2][FORK_MAX];
 	uint32_t len[2];
 	bool locked;
@@ -341,6 +346,8 @@ static struct fs {
 	/* ... and the Apple Event Manager: what's flushed, the restarts asked for, descriptors not disposed of */
 	unsigned flushes, restarts, descs;
 	int16_t send_error;
+	const char *fail_write_in;      /* a file whose writes fail (the disk is full) */
+	bool fail_dir_create;
 } fs;
 
 static void pname(uint32_t p, char *out)
@@ -398,10 +405,12 @@ static int16_t file_manager(unsigned call, const uint32_t *a)
 	case FIND_FOLDER:
 		CHECK_EQ(a[0], 0xFFFF8000u);
 		CHECK(a[1] == FOURCC('e', 'x', 't', 'n') || ((a[1] == FOURCC('e', 'x', 't', 'D') ||
-							       a[1] == FOURCC('p', 'r', 'e', 'f')) && a[2] == 1));
+							       a[1] == FOURCC('p', 'r', 'e', 'f') ||
+							       a[1] == FOURCC('d', 'e', 's', 'k')) && a[2] == 1));
 		mem_w16(&mem, a[3], VREF);
 		mem_w32(&mem, a[4], a[1] == FOURCC('e', 'x', 't', 'n') ? EXTENSIONS :
-				    a[1] == FOURCC('p', 'r', 'e', 'f') ? PREFS : DISABLED);
+				    a[1] == FOURCC('p', 'r', 'e', 'f') ? PREFS : a[1] == FOURCC('d', 'e', 's', 'k') ? DESKTOP :
+				    DISABLED);
 		return 0;
 	case HGET_VINFO:
 		CHECK_EQ(mem_r16(&mem, pb + 22), VREF);
@@ -412,6 +421,17 @@ static int16_t file_manager(unsigned call, const uint32_t *a)
 	case GET_CAT_INFO: {
 		int16_t index = (int16_t)mem_r16(&mem, pb + 28);
 		uint32_t dir = mem_r32(&mem, pb + 48), name_ptr = mem_r32(&mem, pb + 18);
+		if (index == 0) {               /* (by name, in the folder: the Desktop's printer) */
+			pname(name_ptr, name);
+			if (!(f = find(dir, name)))
+				return -43;
+			mem_w8(&mem, pb + 30, f->folder ? 0x10 : 0);
+			if (f->folder)
+				mem_w32(&mem, pb + 48, f->id);
+			mem_load(&mem, pb + 32, f->dinfo, 16);
+			mem_load(&mem, pb + 84, f->dxinfo, 16);
+			return 0;
+		}
 		if (index < 0) {
 			const char *folder = dir == EXTENSIONS ? "Extensions" : dir == PREFS ? "Preferences" :
 					     "Extensions (Disabled)";
@@ -439,6 +459,9 @@ static int16_t file_manager(unsigned call, const uint32_t *a)
 			return -45;
 		if (f->busy)
 			return -47;
+		for (unsigned k = 0; f->folder && k < FILES; k++)
+			if (fs.f[k].used && fs.f[k].dir == f->id)
+				return -47;     /* (not empty) */
 		f->used = false;
 		return 0;
 	case CREATE:
@@ -461,7 +484,7 @@ static int16_t file_manager(unsigned call, const uint32_t *a)
 		f = &fs.f[(a[0] - 1) / 2];
 		unsigned fork = (a[0] - 1) % 2;
 		uint32_t n = mem_r32(&mem, a[1]);
-		if (fs.full)
+		if (fs.full || (fs.fail_write_in && strcmp(f->name, fs.fail_write_in) == 0))
 			return -34;
 		CHECK(f->len[fork] + n <= FORK_MAX);
 		if (f->len[fork] + n > FORK_MAX)
@@ -478,6 +501,23 @@ static int16_t file_manager(unsigned call, const uint32_t *a)
 			return -43;
 		f->type = mem_r32(&mem, a[1]);
 		f->creator = mem_r32(&mem, a[1] + 4);
+		f->flags = mem_r16(&mem, a[1] + 8);
+		return 0;
+	case DIR_CREATE:                        /* FSpDirCreate(spec, script, &dirID) */
+		pname(a[0] + 6, name);
+		if (find(mem_r32(&mem, a[0] + 2), name))
+			return -48;
+		if (fs.fail_dir_create || !(f = add_file(mem_r32(&mem, a[0] + 2), name, fs.next_id++, NULL)))
+			return -34;
+		f->folder = true;
+		mem_w32(&mem, a[2], f->id);
+		return 0;
+	case SET_CAT_INFO:                      /* a CInfoPBRec: its name, its parent's ID (ioDrDirID), the folder's DInfo and DXInfo */
+		pname(mem_r32(&mem, pb + 18), name);
+		if (!(f = find(mem_r32(&mem, pb + 48), name)) || !f->folder)
+			return -43;
+		memcpy(f->dinfo, mem_ptr(&mem, pb + 32), 16);
+		memcpy(f->dxinfo, mem_ptr(&mem, pb + 84), 16);
 		return 0;
 	case RENAME:
 		if (!(f = by_spec(a[0])))
@@ -624,7 +664,7 @@ static void test_installer(void)
 	CHECK_EQ(fs.opened, 0);
 	CHECK(fs.flushes == 1 && fs.restarts == 1 && in.restarting);
 	CHECK(strcmp(in.news, "installed Blue Enhancements in \"Test:System Folder:Extensions\" and updated "
-			      "Blue 3D Engine (\"Old 3D\") in \"Test:System Folder:Extensions (Disabled)\". Mac OS is "
+			      "Blue 3D Engine (\"Old 3D\") in \"Test:System Folder:Extensions (Disabled)\"; put the desktop printer \"Blue Printer\" on the Desktop (select it and choose Set Default Printer in the Printing menu to print with it). Mac OS is "
 			      "restarting.") == 0);
 }
 
@@ -671,6 +711,7 @@ static void test_installer_errors(void)
 	CHECK(c.done);
 	CHECK(same_as(find(EXTENSIONS, "Blue Enhancements"), TOOLS_ENHANCEMENTS));
 	CHECK(old->used && old->fork[0][0] != tools[TOOLS_3D_ENGINE].data[0]);  /* the old engine, as it was */
+	CHECK(!find(DESKTOP, INSTALL_PRINTER_NAME));                            /* (no printer with the tools in trouble) */
 	CHECK(!find(EXTENSIONS, "Blue installing"));
 	CHECK_EQ(fs.opened, 0);
 	CHECK(fs.flushes == 0 && fs.restarts == 0 && !in.restarting);
@@ -701,7 +742,7 @@ static void test_installer_errors(void)
 	run_installer(&in);
 	CHECK(same_as(find(EXTENSIONS, "Blue 3D Engine"), TOOLS_3D_ENGINE));
 	CHECK(fs.flushes == 1 && fs.restarts == 0 && !in.restarting);
-	CHECK(strcmp(in.news, "installed Blue Enhancements and Blue 3D Engine in \"Test:System Folder:Extensions\"; "
+	CHECK(strcmp(in.news, "installed Blue Enhancements and Blue 3D Engine in \"Test:System Folder:Extensions\"; put the desktop printer \"Blue Printer\" on the Desktop (select it and choose Set Default Printer in the Printing menu to print with it); "
 			      "couldn't restart Mac OS: there isn't enough memory. Restart Mac OS to use them.") == 0);
 }
 
@@ -758,7 +799,7 @@ static void test_installer_quit(void)
 	CHECK(install_idle(&in, &w));
 	run_installer(&in);
 	CHECK(same_as(find(EXTENSIONS, "Blue Helper"), TOOLS_ENHANCEMENTS));
-	CHECK(strcmp(in.news, "updated Blue Enhancements (\"Blue Helper\") in \"Test:System Folder:Extensions\". "
+	CHECK(strcmp(in.news, "updated Blue Enhancements (\"Blue Helper\") in \"Test:System Folder:Extensions\"; put the desktop printer \"Blue Printer\" on the Desktop (select it and choose Set Default Printer in the Printing menu to print with it). "
 			      "Mac OS is restarting.") == 0);
 	CHECK_EQ(fs.restarts, 1);
 
@@ -853,7 +894,7 @@ static void test_installer_busy(void)
 	CHECK(!find(EXTENSIONS, "Blue installing"));
 	CHECK(fs.flushes == 1 && fs.restarts == 1 && in.restarting);
 	CHECK(strcmp(in.news, "updated Blue Enhancements in \"Test:System Folder:Extensions\" and installed Blue 3D "
-			      "Engine in \"Test:System Folder:Extensions\". Mac OS is restarting.") == 0);
+			      "Engine in \"Test:System Folder:Extensions\"; put the desktop printer \"Blue Printer\" on the Desktop (select it and choose Set Default Printer in the Printing menu to print with it). Mac OS is restarting.") == 0);
 
 	/* in use for good (it never starts): the installer goes in again after a while, once, and says so */
 	memset(&fs, 0, sizeof fs);
@@ -926,7 +967,7 @@ static void test_installer_apple(void)
 		CHECK(same_as(find(EXTENSIONS, tools[t].name), t));
 	CHECK(strcmp(in.news, "installed Blue Enhancements, Blue 3D Engine, Blue OpenGL Library, Blue OpenGL Memory, "
 			      "Blue OpenGL Utility, Blue Pippin Library and Blue Game Controllers in \"Test:System "
-			      "Folder:Extensions\". Mac OS is restarting.") == 0);
+			      "Folder:Extensions\"; put the desktop printer \"Blue Printer\" on the Desktop (select it and choose Set Default Printer in the Printing menu to print with it). Mac OS is restarting.") == 0);
 	h.running = true;
 
 	struct item items[12] = { folder(SYSTEM, EXTENSIONS, "Extensions"),
@@ -949,7 +990,7 @@ static void test_installer_apple(void)
 		CHECK(find(DISABLED, names[k]) && !find(EXTENSIONS, names[k]));
 	CHECK(strcmp(in.news, "installed Blue OpenGL Library, Blue OpenGL Memory and Blue OpenGL Utility in "
 			      "\"Test:System Folder:Extensions\"; moved Apple's OpenGLLibrary, OpenGLMemory and OpenGLUtility "
-			      "to \"Test:System Folder:Extensions (Disabled)\". Mac OS is restarting.") == 0);
+			      "to \"Test:System Folder:Extensions (Disabled)\"; put the desktop printer \"Blue Printer\" on the Desktop (select it and choose Set Default Printer in the Printing menu to print with it). Mac OS is restarting.") == 0);
 	CHECK_EQ(fs.restarts, 1);
 
 	/* Blue's deleted (the user's doing): Apple's back, Blue's not installed */
@@ -995,7 +1036,9 @@ static void test_installer_apple(void)
 	run_installer(&in);
 	CHECK(find(DISABLED, names[0]) && find(EXTENSIONS, names[1]) && find(DISABLED, names[2]));
 	CHECK(strstr(in.news, "; moved Apple's OpenGLLibrary and OpenGLUtility to \"Test:System Folder:Extensions "
-			      "(Disabled)\"; couldn't move Apple's OpenGLMemory: something of that name is in the way.") !=
+			      "(Disabled)\"; couldn't move Apple's OpenGLMemory: something of that name is in the way; put the desktop "
+			      "printer \"Blue Printer\" on the Desktop (select it and choose Set Default Printer in the "
+			      "Printing menu to print with it).") !=
 	      NULL);
 	CHECK(fs.flushes == 0 && fs.restarts == 0);
 }
@@ -1005,6 +1048,113 @@ static void test_installer_apple(void)
  * and nothing's offered, but the menu still offers; Mac OS writes it, and
  * deletes it once the tools are installed.
  */
+/* The installer run over an Extensions folder, on the disk `fs` describes, as a script answering Install would have it */
+static void run_install(struct install *in)
+{
+	struct helper h = { .running = false };
+	uint64_t tb = HZ;
+	mem_w32(&mem, TRAP_ENTRY, ROUTINE);
+	install_begin(in, volume_path, 0, false);
+	install_answer(in, INSTALL_YES, &h);
+	CHECK(idle_until_diverted(in, &h, &tb));
+	run_installer(in);
+}
+
+/* A file or folder of the name, wherever it is */
+static bool find_anywhere(const char *name)
+{
+	for (unsigned k = 0; k < FILES; k++)
+		if (fs.f[k].used && !strcmp(fs.f[k].name, name))
+			return true;
+	return false;
+}
+
+/* What's in a folder */
+static unsigned children(uint32_t folder)
+{
+	unsigned n = 0;
+	for (unsigned k = 0; k < FILES; k++)
+		n += fs.f[k].used && fs.f[k].dir == folder;
+	return n;
+}
+
+/* The desktop printer: put on the Desktop with the tools, as Desktop Printer Utility's, and not if it's in the way or the tools fail */
+static void test_installer_printer(void)
+{
+	static struct install in;
+	static struct tools_printer p;
+	struct item items[8] = { folder(SYSTEM, EXTENSIONS, "Extensions") };
+	CHECK_EQ(tools_printer(&p, INSTALL_PRINTER_NAME, PRINTER_ADDRESS_TEXT, PRINTER_QUEUE), 0);
+	write_volume(items, with_libs(items, 1, EXTENSIONS, 70), 0);
+
+	/* a folder on the Desktop with its Finder information, holding its two invisible files */
+	memset(&fs, 0, sizeof fs);
+	fs.next_id = 100;
+	run_install(&in);
+	CHECK_EQ(in.phase, INSTALL_DONE);
+	struct file *d = find(DESKTOP, INSTALL_PRINTER_NAME);
+	CHECK(d && d->folder);
+	CHECK(d && !memcmp(d->dinfo, p.folder_info, 16) && !memcmp(d->dxinfo, p.folder_info + 16, 16));
+	CHECK(d && d->dinfo[8] == 0x07 && d->dinfo[9] == 0xE0 && !memcmp(d->dinfo + 10, "\0\0\0\0", 4));
+	for (unsigned k = 0; k < TOOLS_PRINTER_FILES; k++) {
+		const struct hfs_file *want = &p.files[k];
+		struct file *f = d ? find(d->id, want->name) : NULL;
+		CHECK(f && !f->folder && f->type == want->type && f->creator == want->creator && f->flags == want->finder_flags);
+		CHECK(f && f->len[0] == 0 && f->len[1] == want->rsrc_len && !memcmp(f->fork[1], want->rsrc, want->rsrc_len));
+	}
+	CHECK(same_as(find(EXTENSIONS, "Blue Enhancements"), TOOLS_ENHANCEMENTS));
+	CHECK_EQ(fs.opened, 0);
+	CHECK(fs.flushes == 1 && fs.restarts == 1 && in.restarting);
+	CHECK(strstr(in.news, "; put the desktop printer \"Blue Printer\" on the Desktop (select it and choose Set Default Printer in the Printing menu to print with it). Mac OS is restarting.") != NULL);
+
+	/* an item of that name is left alone, and not mentioned */
+	memset(&fs, 0, sizeof fs);
+	fs.next_id = 100;
+	struct file *mine = add_file(DESKTOP, INSTALL_PRINTER_NAME, 90, NULL);
+	mine->folder = true;
+	memcpy(mine->dinfo, "mine", 4);
+	run_install(&in);
+	CHECK(find(DESKTOP, INSTALL_PRINTER_NAME) == mine && !memcmp(mine->dinfo, "mine", 4) && children(90) == 0);
+	CHECK(same_as(find(EXTENSIONS, "Blue Enhancements"), TOOLS_ENHANCEMENTS));
+	CHECK(strstr(in.news, "printer") == NULL);
+	CHECK(fs.restarts == 1 && in.restarting && fs.opened == 0);
+
+	/* ... even a file */
+	memset(&fs, 0, sizeof fs);
+	fs.next_id = 100;
+	mine = add_file(DESKTOP, INSTALL_PRINTER_NAME, 91, NULL);
+	run_install(&in);
+	CHECK(find(DESKTOP, INSTALL_PRINTER_NAME) == mine && !mine->folder && strstr(in.news, "printer") == NULL);
+	CHECK(fs.restarts == 1 && in.restarting);
+
+	/* a write that fails, in either file: the folder and what was made are taken away, the tools stay, the restart comes */
+	static const char *const files[] = { "Configuration", "Icon\r" };
+	for (unsigned k = 0; k < 2; k++) {
+		memset(&fs, 0, sizeof fs);
+		fs.next_id = 100;
+		fs.fail_write_in = files[k];
+		run_install(&in);
+		CHECK(!find(DESKTOP, INSTALL_PRINTER_NAME));
+		CHECK(!find_anywhere("Configuration") && !find_anywhere("Icon\r"));
+		CHECK(same_as(find(EXTENSIONS, "Blue Enhancements"), TOOLS_ENHANCEMENTS));
+		CHECK_EQ(fs.opened, 0);
+		CHECK(fs.flushes == 1 && fs.restarts == 1 && in.restarting);
+		CHECK(strstr(in.news, "; couldn't put the desktop printer \"Blue Printer\" on the Desktop (writing its files): "
+				      "the disk is full. Mac OS is restarting.") != NULL);
+	}
+
+	/* no folder to be had */
+	memset(&fs, 0, sizeof fs);
+	fs.next_id = 100;
+	fs.fail_dir_create = true;
+	run_install(&in);
+	CHECK(!find(DESKTOP, INSTALL_PRINTER_NAME));
+	CHECK(same_as(find(EXTENSIONS, "Blue Enhancements"), TOOLS_ENHANCEMENTS));
+	CHECK(fs.restarts == 1 && in.restarting);
+	CHECK(strstr(in.news, "; couldn't put the desktop printer \"Blue Printer\" on the Desktop (making its folder): "
+			      "the disk is full.") != NULL);
+}
+
 static void test_never(void)
 {
 	static struct install in;
@@ -1064,6 +1214,7 @@ static void test_never(void)
 	CHECK(f && install_prefs_parse(f->fork[0], f->len[0], &never) && never);
 	CHECK(!find(EXTENSIONS, "Blue Enhancements"));
 	CHECK(fs.flushes == 1 && fs.restarts == 0 && !in.restarting && fs.opened == 0);
+	CHECK(!find(DESKTOP, INSTALL_PRINTER_NAME));
 	CHECK(in.check.never && in.check.prefs_dir == PREFS);
 	CHECK(strcmp(in.news, "Blue won't offer its guest tools on \"Test\" again (Blue Preferences in \"Test:System "
 			      "Folder:Preferences\" says so). To install them later, choose Install Guest Tools... in "
@@ -1076,6 +1227,7 @@ static void test_never(void)
 	CHECK(idle_until_diverted(&in, &h, &tb));
 	run_installer(&in);
 	CHECK(same_as(find(EXTENSIONS, "Blue Enhancements"), TOOLS_ENHANCEMENTS));
+	CHECK(find(DESKTOP, INSTALL_PRINTER_NAME));
 	CHECK(!find(PREFS, "Blue Preferences"));
 	CHECK(!in.check.prefs_found && !in.check.never);
 	CHECK(fs.restarts == 1 && in.restarting);
@@ -1121,6 +1273,7 @@ void test_install(void)
 	test_installer_quit();
 	test_installer_busy();
 	test_installer_apple();
+	test_installer_printer();
 	test_never();
 	fflush(stdout);
 	if (out >= 0)

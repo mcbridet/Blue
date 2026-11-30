@@ -73,6 +73,22 @@ int tools_files(struct hfs_file files[TOOLS_FILES]);
  */
 int tools_create(const char *path);
 
+/*
+ * A desktop printer, "Blue Printer" (Desktop Printing, Mac OS 8.5): what Desktop Printer Utility makes for an LPR printer,
+ * a folder on the Desktop holding two invisible files, Configuration (type 'dtpc', creator 'dcdc': the printer's name, its
+ * driver LaserWriter 8, and in a TAGS block its TCP address and queue) and Icon\r (its custom icon). The Finder takes the
+ * folder for a printer by what's in it. The utility also puts a copy of Apple's Desktop Printer Spooler in the folder,
+ * once a job is printed, which Mac OS does itself: it isn't here. The icons are Blue's own art.
+ */
+#define TOOLS_PRINTER_FILES 2
+struct tools_printer {
+	uint8_t folder_info[32];        /* the folder's DInfo and DXInfo (not placed: the Finder places it) */
+	struct hfs_file files[TOOLS_PRINTER_FILES];
+};
+
+/* The printer's files for a printer called `name` at TCP address `address`, queue `queue`; 0, or -1 if they can't be made */
+int tools_printer(struct tools_printer *p, const char *name, const char *address, const char *queue);
+
 #define HELPER_BARS 4                   /* scroll bars tried, at most */
 
 /* The wheel's click on a scroll bar's arrow (see tools.c), for TrackControl */

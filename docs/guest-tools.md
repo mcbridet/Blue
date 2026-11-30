@@ -3,8 +3,9 @@
 Some things only code inside Mac OS can do. Blue's guest tools are that
 code: Blue Enhancements (the screen following the window, the
 clipboard, the scroll wheel), Blue 3D Engine, Blue's OpenGL libraries, Blue Pippin Library
-and Blue Game Controllers. This document describes how Blue offers and installs them, and
-how each works. How to use them is in the
+and Blue Game Controllers. The installer also puts a desktop printer, Blue Printer, on the
+Desktop (below), which is no code. This document describes how Blue offers and installs
+them, and how each works. How to use them is in the
 [README](../README.md#the-guest-tools).
 
 ## Offering and installing them
@@ -37,8 +38,15 @@ OS doesn't restart, and the box says what. This works on Mac OS 8.5, 8.6,
 through the restart, until OK) and printed:
 
 ```
-tools: installed Blue Enhancements, Blue 3D Engine, Blue OpenGL Library, Blue OpenGL Memory, Blue OpenGL Utility, Blue Pippin Library and Blue Game Controllers in "Macintosh HD:System Folder:Extensions". Mac OS is restarting.
+tools: installed Blue Enhancements, Blue 3D Engine, Blue OpenGL Library, Blue OpenGL Memory, Blue OpenGL Utility, Blue Pippin Library and Blue Game Controllers in "Macintosh HD:System Folder:Extensions"; put the desktop printer "Blue Printer" on the Desktop (select it and choose Set Default Printer in the Printing menu to print with it). Mac OS is restarting.
 ```
+
+With the tools, the installer puts the desktop printer Blue Printer on the Desktop (see
+[Blue Printer](#blue-printer)), once they are all in, if the Desktop has no item of that name; a
+failure there is said in the same line (`couldn't put the desktop printer ... on the Desktop
+(writing its files): the disk is full.`) and leaves nothing of it behind, and the tools stay and
+Mac OS restarts all the same. Don't Ask Again writes no printer, and neither does an install
+that fails.
 
 Mac OS 9 has OpenGL libraries of Apple's with the names Blue's have
 (OpenGLLibrary, OpenGLMemory, OpenGLUtility), so only one set can be
@@ -453,3 +461,35 @@ says so:
 ```
 isp: the guest's Blue Game Controllers is from another version of Blue: update it (Blue offers to, in a window), or by hand from a volume made with "blue tools create"
 ```
+
+## Blue Printer
+
+A desktop printer for Desktop Printing (Mac OS 8.5 to 9.2.2): LaserWriter 8's, an LPR printer at
+Blue's virtual printer (`10.0.2.5`, queue `blue`; see [printing.md](printing.md)), named Blue
+Printer. The installer makes what Desktop Printer Utility makes for such a printer, through the File
+Manager (`src/install.c`, `tools_printer()` in `src/tools.c`): a folder, Blue Printer, on the Desktop
+(FSpDirCreate, then its Finder information: a custom icon, and no position, which the Finder
+chooses), holding two invisible files:
+
+- `Configuration`, type `dtpc`, creator `dcdc`, a resource fork only: `cnfg` 1 (the driver, type
+  `nlpr` creator `NLPR`, "LaserWriter 8"), `PAPA` -8192 (the printer's name, type `LaserWriter` and
+  zone `=LPR`, then a `TAGS` block with `Q   ` the queue, `TCP ` the address and `TYPE` `=LPR`), `PORT`
+  128, `STR#` 128, `SIZE` -1, `stop` 0, and its icons.
+- `Icon\r`, type `icon`, creator `MACS`: the folder's custom icon (resource -16455), as for any
+  folder.
+
+Both files are invisible (Finder flag 0x4000). Nothing of Apple's is copied: the
+Desktop Printer Spooler that Desktop Printer Utility also puts in the folder is made by Mac OS the
+first time the printer is used, and the registry (`DesktopPrinters DB`) and the parsed PPD are
+Mac OS's to make too. Mac OS does replace the printer's icons in `Configuration` with its own.
+
+The same files, byte for byte as to their resources, are what Desktop Printer Utility writes on
+Mac OS 8.5, 8.6 and 9.2.2 (checked on disk images of each: only the resource fork's container
+differs). Copying a printer with the Finder doesn't give one that prints ("unable to print ... use the
+Chooser"), so the installer makes it, as Desktop Printer Utility does. Printing from Mac OS 8.5, 8.6
+and 9.2.2, through a printer made by the installer, came out as PDFs on the host.
+
+It isn't made the default printer: that is for the user (select it, Printing > Set Default Printer,
+⌘L), as Mac OS keeps that choice in its own preferences. It's put on the Desktop whenever the tools
+are installed or updated and nothing of the name is on the Desktop, so deleting it and then
+installing the tools again brings it back.

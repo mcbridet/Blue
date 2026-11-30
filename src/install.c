@@ -9,6 +9,7 @@
 #include "disk.h"
 #include "hfs.h"
 #include "ppc.h"
+#include "printer.h"
 
 #define FOURCC(a, b, c, d) ((uint32_t)(a) << 24 | (uint32_t)(b) << 16 | (uint32_t)(c) << 8 | (uint32_t)(d))
 
@@ -255,7 +256,9 @@ static const char *joint(unsigned k, unsigned n)
 	return k == 0 ? "" : k + 1 == n ? " and " : ", ";
 }
 
-#define ABOUT "They make the screen follow the window, share the clipboard and accelerate 3D."
+#define PRINTER_HINT " (select it and choose Set Default Printer in the Printing menu to print with it)"
+#define ABOUT "They make the screen follow the window, share the clipboard and accelerate 3D, and a desktop printer, " \
+	      INSTALL_PRINTER_NAME ", goes on the Desktop for printing from Mac OS."
 #define APPLE_GOES " Apple's OpenGL libraries go to \"" DISABLED_NAME "\": Blue's take their place."
 
 static void say_found(struct install *in)
@@ -370,6 +373,8 @@ enum {
 	R_EVENT = 0x05D0,               /* ... the event, */
 	R_REPLY = 0x05D8,               /* ... and its reply (none) */
 	R_PREFS = 0x0600,               /* an FSSpec: Blue's preferences file */
+	R_PRINTER = 0x0650,             /* an FSSpec: the desktop printer's folder, or a file in it */
+	R_PRINTER_ID = 0x0698,          /* FSpDirCreate's: the folder's ID */
 	R_FRAGMENT = 0x1000,            /* the installer's container */
 	R_BUFFER = 0x4000,              /* a fork, for FSWrite */
 };
@@ -382,7 +387,7 @@ _Static_assert(R_BUFFER + MAX_FORK <= INSTALL_REGION_SIZE, "room for a fork of a
 enum {
 	I_FIND_FOLDER, I_HGET_VINFO, I_GET_CAT_INFO, I_FSP_DELETE, I_FSP_CREATE, I_FSP_OPEN_DF, I_FSP_OPEN_RF,
 	I_FS_WRITE, I_FS_CLOSE, I_FSP_SET_FINFO, I_FSP_RENAME, I_CAT_MOVE, I_FLUSH_VOL, I_AE_CREATE_DESC,
-	I_AE_CREATE_APPLE_EVENT, I_AE_SEND, I_AE_DISPOSE_DESC, I_COUNT,
+	I_AE_CREATE_APPLE_EVENT, I_AE_SEND, I_AE_DISPOSE_DESC, I_FSP_DIR_CREATE, I_SET_CAT_INFO, I_COUNT,
 };
 
 static const struct ndrv_import installer_imports[I_COUNT] = {
@@ -403,6 +408,8 @@ static const struct ndrv_import installer_imports[I_COUNT] = {
 	[I_AE_CREATE_APPLE_EVENT] = { "InterfaceLib", "AECreateAppleEvent" },
 	[I_AE_SEND] = { "InterfaceLib", "AESend" },
 	[I_AE_DISPOSE_DESC] = { "InterfaceLib", "AEDisposeDesc" },
+	[I_FSP_DIR_CREATE] = { "InterfaceLib", "FSpDirCreate" },
+	[I_SET_CAT_INFO] = { "InterfaceLib", "PBSetCatInfoSync" },
 };
 
 static uint32_t at(uint32_t offset)
@@ -768,6 +775,7 @@ void install_offer(struct install *in)
 #define K_EXTENSION_FOLDER FOURCC('e', 'x', 't', 'n')
 #define K_EXTENSION_DISABLED_FOLDER FOURCC('e', 'x', 't', 'D')
 #define K_PREFERENCES_FOLDER FOURCC('p', 'r', 'e', 'f')
+#define K_DESKTOP_FOLDER FOURCC('d', 'e', 's', 'k')
 #define FS_RD_WR_PERM 3u
 #define SM_SYSTEM_SCRIPT 0xFFFFFFFFu    /* (-1) */
 #define FNF_ERR (-43)
@@ -784,6 +792,8 @@ void install_offer(struct install *in)
 #define PB_NEW_DIR_ID 36u
 #define PB_DIR_INDEX 28u
 #define PB_ATTRIB 30u
+#define PB_DIR_INFO 32u                 /* a folder's DInfo (ioDrUsrWds), ... */
+#define PB_DIR_FINDER 84u               /* ... and DXInfo (ioDrFndrInfo) */
 #define PB_VATRB 38u
 #define PB_DIR_ID 48u
 #define PB_VFNDR_INFO 90u
@@ -814,6 +824,8 @@ enum {
 	S_RESTART_SEND, S_DISPOSE_EVENT, S_DISPOSE_ADDRESS,
 	S_PREFS_FOLDER, S_PREFS_NAME, S_PREFS_DELETE, S_PREFS_CREATE, S_PREFS_OPEN, S_PREFS_WRITE, S_PREFS_CLOSE,
 	S_PREFS_FLUSH, S_PREFS_FORGET,
+	S_PRN_DESKTOP, S_PRN_EXISTS, S_PRN_MKDIR, S_PRN_GET, S_PRN_SETINFO, S_PRN_CREATE, S_PRN_OPEN, S_PRN_WRITE,
+	S_PRN_CLOSE, S_PRN_FINFO, S_PRN_UNDO_FILE, S_PRN_UNDO_DIR, S_PRN_UNDO_CLOSE,
 };
 _Static_assert(TOOLS_ENHANCEMENTS == 0, "Enhancements goes first: when it's found in use, the installer starts over");
 
@@ -876,11 +888,95 @@ static void start_temp(struct install *in, struct ndrv_call *c)
 static void report(struct install *in, struct ndrv_call *c);
 static void next_tool(struct install *in, struct ndrv_call *c);
 
+/* ---- the desktop printer (see install.h) ------------------------------------------ */
+
+/* The FSSpec of the printer's folder (file -1), or of one of its files */
+static void printer_spec(struct install *in, struct mem *m, int file)
+{
+	if (file < 0)
+		put_name_spec(m, at(R_PRINTER), in->vref, in->desk_dir, INSTALL_PRINTER_NAME);
+	else
+		put_name_spec(m, at(R_PRINTER), in->vref, in->printer_dir, in->printer.files[file].name);
+}
+
+/* Takes away what was made of the printer (a file left open closed, its files, its folder), then goes on */
+static void printer_undo(struct install *in, struct ndrv_call *c)
+{
+	if (in->temp_open) {
+		in->temp_open = false;
+		callout(in, c, S_PRN_UNDO_CLOSE, I_FS_CLOSE, (uint32_t)(int32_t)in->refnum, 0, 0, 0);
+		return;
+	}
+	if (in->printer_cleanup > 0) {
+		printer_spec(in, c->mem, (int)--in->printer_cleanup);
+		callout(in, c, S_PRN_UNDO_FILE, I_FSP_DELETE, at(R_PRINTER), 0, 0, 0);
+		return;
+	}
+	if (in->printer_dir) {
+		printer_spec(in, c->mem, -1);
+		in->printer_dir = 0;
+		callout(in, c, S_PRN_UNDO_DIR, I_FSP_DELETE, at(R_PRINTER), 0, 0, 0);
+		return;
+	}
+	next_tool(in, c);
+}
+
+/* Something failed: nothing of the printer is left behind (the tools are in place all the same) */
+static void printer_fail(struct install *in, struct ndrv_call *c, int16_t err, const char *doing)
+{
+	if (!in->printer_error) {
+		in->printer_error = err;
+		in->printer_doing = doing;
+	}
+	in->printer_done = false;
+	in->printer_cleanup = in->printer_dir ? in->printer_file + 1 : 0;
+	if (in->printer_cleanup > TOOLS_PRINTER_FILES)
+		in->printer_cleanup = TOOLS_PRINTER_FILES;
+	printer_undo(in, c);
+}
+
+static void printer_create(struct install *in, struct ndrv_call *c)
+{
+	const struct hfs_file *f = &in->printer.files[in->printer_file];
+	printer_spec(in, c->mem, (int)in->printer_file);
+	callout(in, c, S_PRN_CREATE, I_FSP_CREATE, at(R_PRINTER), f->creator, f->type, SM_SYSTEM_SCRIPT);
+}
+
+/* The Desktop's item of the printer's name, looked up (by name, in the Desktop folder) */
+static void printer_look(struct install *in, struct ndrv_call *c, unsigned step)
+{
+	uint32_t pb = param_block(in, c->mem);
+	put_pstring(mem_ptr(c->mem, at(R_NAMEBUF)), INSTALL_PRINTER_NAME, 64);
+	mem_w16(c->mem, pb + PB_DIR_INDEX, 0);
+	mem_w32(c->mem, pb + PB_DIR_ID, in->desk_dir);
+	callout(in, c, step, I_GET_CAT_INFO, pb, 0, 0, 0);
+}
+
+static void printer_begin(struct install *in, struct ndrv_call *c)
+{
+	in->printer_started = true;
+	in->printer_done = in->printer_exists = false;
+	in->printer_error = 0;
+	in->printer_file = in->printer_cleanup = 0;
+	in->printer_dir = 0;
+	in->temp_open = false;
+	if (tools_printer(&in->printer, INSTALL_PRINTER_NAME, PRINTER_ADDRESS_TEXT, PRINTER_QUEUE)) {
+		in->printer_error = -50;
+		in->printer_doing = "making its files";
+		next_tool(in, c);
+		return;
+	}
+	callout(in, c, S_PRN_DESKTOP, I_FIND_FOLDER, K_ON_SYSTEM_DISK, K_DESKTOP_FOLDER, 1, at(R_VREF));
+	c->out[4] = at(R_DIRID);
+}
+
 /* The folder of one of Blue's tools once it's been written (or not): 0 if it isn't there */
 static uint32_t tool_dir(const struct install *in, unsigned t)
 {
 	return in->result[t].done ? in->result[t].dir : in->check.tool[t].state != INSTALL_MISSING ? in->check.tool[t].dir : 0;
 }
+
+static void printer_begin(struct install *in, struct ndrv_call *c);
 
 /* The next of Apple's OpenGL libraries to move (see install.h), or on to what's after them */
 static void apple_next(struct install *in, struct ndrv_call *c)
@@ -942,6 +1038,7 @@ static bool all_done(const struct install *in)
 			return false;
 		any |= in->apple_moved[k].moved;
 	}
+	any |= in->printer_done;
 	return any && !in->error;
 }
 
@@ -953,6 +1050,10 @@ static void next_tool(struct install *in, struct ndrv_call *c)
 	in->replacing = in->temp_made = in->temp_open = in->old_deleted = false;
 	if (in->tool == TOOLS_FILES && !in->apple_done) {
 		apple_begin(in, c);
+		return;
+	}
+	if (in->tool == TOOLS_FILES && in->job == INSTALL_JOB_TOOLS && !in->error && !in->printer_started) {
+		printer_begin(in, c);
 		return;
 	}
 	if (in->tool == TOOLS_FILES) {
@@ -1038,6 +1139,8 @@ void install_call(struct install *in, struct ndrv_call *c)
 		in->tool = TOOLS_FILES;         /* (none yet) */
 		in->error = in->restart_error = in->prefs_error = 0;
 		in->restarting = in->prefs_forgotten = false;
+		in->printer_started = in->printer_done = in->printer_exists = false;
+		in->printer_error = 0;
 		memset(in->result, 0, sizeof in->result);
 		in->apple_done = true;          /* (not until the tools are written) */
 		memset(in->apple_moved, 0, sizeof in->apple_moved);
@@ -1291,6 +1394,113 @@ void install_call(struct install *in, struct ndrv_call *c)
 	case S_DISPOSE_ADDRESS:
 		report(in, c);
 		return;
+	case S_PRN_DESKTOP:
+		if (err) {
+			printer_fail(in, c, err, "finding the Desktop folder");
+			return;
+		}
+		in->desk_dir = mem_r32(m, at(R_DIRID));
+		printer_look(in, c, S_PRN_EXISTS);
+		return;
+	case S_PRN_EXISTS:
+		if (!err) {                             /* (an item of that name: left alone) */
+			in->printer_exists = true;
+			next_tool(in, c);
+			return;
+		}
+		if (err != FNF_ERR) {
+			printer_fail(in, c, err, "looking at the Desktop");
+			return;
+		}
+		printer_spec(in, m, -1);
+		callout(in, c, S_PRN_MKDIR, I_FSP_DIR_CREATE, at(R_PRINTER), SM_SYSTEM_SCRIPT, at(R_PRINTER_ID), 0);
+		return;
+	case S_PRN_MKDIR:
+		if (err) {
+			printer_fail(in, c, err, "making its folder");
+			return;
+		}
+		in->printer_dir = mem_r32(m, at(R_PRINTER_ID));
+		printer_look(in, c, S_PRN_GET);
+		return;
+	case S_PRN_GET:
+		if (err) {
+			printer_fail(in, c, err, "setting its Finder information");
+			return;
+		}
+		memcpy(mem_ptr(m, pb + PB_DIR_INFO), in->printer.folder_info, 16);
+		memcpy(mem_ptr(m, pb + PB_DIR_FINDER), in->printer.folder_info + 16, 16);
+		mem_w32(m, pb + PB_DIR_ID, in->desk_dir);       /* (the Get put the folder's own ID here: the Set wants its parent's) */
+		callout(in, c, S_PRN_SETINFO, I_SET_CAT_INFO, pb, 0, 0, 0);
+		return;
+	case S_PRN_SETINFO:
+		if (err) {
+			printer_fail(in, c, err, "setting its Finder information");
+			return;
+		}
+		in->printer_file = 0;
+		printer_create(in, c);
+		return;
+	case S_PRN_CREATE:
+		if (err) {
+			printer_fail(in, c, err, "making its files");
+			return;
+		}
+		printer_spec(in, m, (int)in->printer_file);
+		callout(in, c, S_PRN_OPEN, I_FSP_OPEN_RF, at(R_PRINTER), FS_RD_WR_PERM, at(R_REFNUM), 0);
+		return;
+	case S_PRN_OPEN: {
+		if (err) {
+			printer_fail(in, c, err, "writing its files");
+			return;
+		}
+		const struct hfs_file *f = &in->printer.files[in->printer_file];
+		in->refnum = (int16_t)mem_r16(m, at(R_REFNUM));
+		in->temp_open = true;
+		mem_load(m, at(R_BUFFER), f->rsrc, f->rsrc_len);
+		mem_w32(m, at(R_COUNT), f->rsrc_len);
+		callout(in, c, S_PRN_WRITE, I_FS_WRITE, (uint32_t)(int32_t)in->refnum, at(R_COUNT), at(R_BUFFER), 0);
+		return;
+	}
+	case S_PRN_WRITE:
+		if (err) {
+			printer_fail(in, c, err, "writing its files");
+			return;
+		}
+		in->temp_open = false;
+		callout(in, c, S_PRN_CLOSE, I_FS_CLOSE, (uint32_t)(int32_t)in->refnum, 0, 0, 0);
+		return;
+	case S_PRN_CLOSE: {
+		if (err) {
+			printer_fail(in, c, err, "writing its files");
+			return;
+		}
+		const struct hfs_file *f = &in->printer.files[in->printer_file];
+		memset(mem_ptr(m, at(R_FINFO)), 0, 16);
+		mem_w32(m, at(R_FINFO), f->type);
+		mem_w32(m, at(R_FINFO) + 4, f->creator);
+		mem_w16(m, at(R_FINFO) + 8, f->finder_flags);
+		printer_spec(in, m, (int)in->printer_file);
+		callout(in, c, S_PRN_FINFO, I_FSP_SET_FINFO, at(R_PRINTER), at(R_FINFO), 0, 0);
+		return;
+	}
+	case S_PRN_FINFO:
+		if (err) {
+			printer_fail(in, c, err, "setting its files' Finder information");
+			return;
+		}
+		if (++in->printer_file < TOOLS_PRINTER_FILES) {
+			printer_create(in, c);
+			return;
+		}
+		in->printer_done = true;
+		next_tool(in, c);
+		return;
+	case S_PRN_UNDO_CLOSE:
+	case S_PRN_UNDO_FILE:
+	case S_PRN_UNDO_DIR:
+		printer_undo(in, c);                    /* (what can't be undone is left: the tools are all in place) */
+		return;
 	case S_PREFS_FORGET:            /* (the tools are in place: a failure here only means Don't Ask Again stays) */
 		if (!err || err == FNF_ERR)
 			in->check.prefs_found = in->check.never = false;
@@ -1440,6 +1650,11 @@ static void report(struct install *in, struct ndrv_call *c)
 		if (in->apple_moved[k].error)
 			add(s, len, "%scouldn't move Apple's %s: %s", s[0] ? "; " : "", apple_names[k],
 			    error_text(in->apple_moved[k].error, buf, sizeof buf));
+	if (in->printer_done)
+		add(s, len, "%sput the desktop printer \"" INSTALL_PRINTER_NAME "\" on the Desktop" PRINTER_HINT, s[0] ? "; " : "");
+	else if (in->printer_error)
+		add(s, len, "%scouldn't put the desktop printer \"" INSTALL_PRINTER_NAME "\" on the Desktop (%s): %s",
+		    s[0] ? "; " : "", in->printer_doing, error_text(in->printer_error, buf, sizeof buf));
 	if (in->error) {
 		unsigned t = in->error_tool;
 		add(s, len, "%scouldn't %s %s", s[0] ? "; " : "",
