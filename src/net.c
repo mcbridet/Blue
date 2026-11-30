@@ -1,13 +1,17 @@
 #include "net.h"
 
+#include <arpa/inet.h>
 #include <dlfcn.h>
+#include <errno.h>
 #include <netinet/in.h>
 #include <poll.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/socket.h>
 #include <sys/types.h>
 #include <time.h>
+#include <unistd.h>
 
 #include "be.h"
 #include "hostlib.h"
@@ -382,6 +386,10 @@ struct net_backend {
 	void (*pollfds_fill)(void *, uint32_t *, int (*)(int, int, void *), void *);
 	void (*pollfds_poll)(void *, int, int (*)(int, void *), void *);
 	void (*slirp_cleanup)(void *);
+	int (*slirp_add_hostfwd)(void *, int, struct in_addr, int, struct in_addr, int);
+	int (*slirp_remove_hostfwd)(void *, int, struct in_addr, int);
+	struct net_forward forward[NET_MAX_FORWARDS];   /* the ones in place */
+	unsigned forwards;
 	struct slirp_cb cb;
 	struct net_timer timers[MAX_TIMERS];
 	struct pollfd fds[MAX_FDS];
@@ -499,6 +507,8 @@ bool net_start(struct net *n)
 			*(void **)&b->pollfds_fill = dlsym(b->lib, "slirp_pollfds_fill");
 		*(void **)&b->pollfds_poll = dlsym(b->lib, "slirp_pollfds_poll");
 		*(void **)&b->slirp_cleanup = dlsym(b->lib, "slirp_cleanup");
+		*(void **)&b->slirp_add_hostfwd = dlsym(b->lib, "slirp_add_hostfwd");       /* (both since libslirp 4.0) */
+		*(void **)&b->slirp_remove_hostfwd = dlsym(b->lib, "slirp_remove_hostfwd");
 	}
 	if (!b->lib || !b->slirp_new || !b->slirp_input || !b->pollfds_fill || !b->pollfds_poll || !b->slirp_cleanup) {
 		fprintf(stderr, "net: libslirp isn't available (%s); the guest's network has nothing behind it\n",
@@ -538,6 +548,83 @@ bool net_start(struct net *n)
 	}
 	n->backend = b;
 	return true;
+}
+
+bool net_available(char *why, size_t size)
+{
+	void *lib = hostlib_open(HOSTLIB_SLIRP);
+	const char *problem = NULL;
+	if (!lib)
+		problem = dlerror() ? dlerror() : "not found";
+	else if (!dlsym(lib, "slirp_new") || !dlsym(lib, "slirp_input") || !dlsym(lib, "slirp_pollfds_poll") ||
+		 !dlsym(lib, "slirp_cleanup"))
+		problem = "its functions are missing";
+	if (lib)
+		dlclose(lib);
+	if (problem && why && size)
+		snprintf(why, size, "libslirp isn't available (%s)", problem);
+	return !problem;
+}
+
+bool net_forward_check(const struct net_forward *f, char *why, size_t size)
+{
+	int fd = socket(AF_INET, f->udp ? SOCK_DGRAM : SOCK_STREAM, 0), one = 1, e = 0;
+	if (fd < 0) {
+		e = errno;
+	} else {
+		struct sockaddr_in sin = { .sin_family = AF_INET, .sin_port = htons(f->host_port),
+					   .sin_addr = { htonl(f->address) } };
+		if (!f->udp)                    /* (as libslirp does, so that a port just let go of is free) */
+			setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
+		if (bind(fd, (struct sockaddr *)&sin, sizeof sin))
+			e = errno;
+		close(fd);
+	}
+	if (e && why && size) {
+		if (e == EACCES && f->host_port < 1024)
+			snprintf(why, size, "Port %u of your computer is below 1024, which only an administrator can listen on "
+				 "(macOS lets anyone for every address, but not for this computer alone): forward a port from 1024 "
+				 "up instead, 8080 to the Mac's %u, say.", f->host_port, f->guest_port);
+		else
+			snprintf(why, size, "Port %u of your computer can't be used: %s.", f->host_port,
+				 e == EADDRINUSE ? "something is using it already" :
+				 e == EACCES ? "it's one the system keeps for itself" : strerror(e));
+	}
+	return !e;
+}
+
+unsigned net_forwards_set(struct net *n, const struct net_forward *f, unsigned count, char *err, size_t size)
+{
+	struct net_backend *b = n->backend;
+	unsigned done = 0;
+	if (err && size)
+		err[0] = '\0';
+	if (!b) {
+		if (err && size && count)
+			snprintf(err, size, "The Mac has no network behind it (it needs libslirp, and real time).");
+		return 0;
+	}
+	for (unsigned k = 0; k < b->forwards && b->slirp_remove_hostfwd; k++)
+		b->slirp_remove_hostfwd(b->slirp, b->forward[k].udp, ipv4(b->forward[k].address), b->forward[k].host_port);
+	b->forwards = 0;
+	for (unsigned k = 0; k < count && k < NET_MAX_FORWARDS; k++) {
+		char why[200] = "";
+		bool ok = b->slirp_add_hostfwd && net_forward_check(&f[k], why, sizeof why) &&
+			  b->slirp_add_hostfwd(b->slirp, f[k].udp, ipv4(f[k].address), f[k].host_port, ipv4(0x0A00020F),
+					       f[k].guest_port) == 0;
+		if (ok) {
+			b->forward[b->forwards++] = f[k];
+			done++;
+		} else if (err && size && !err[0]) {
+			if (why[0])
+				snprintf(err, size, "%s", why);
+			else if (!b->slirp_add_hostfwd)
+				snprintf(err, size, "This libslirp can't forward ports.");
+			else
+				snprintf(err, size, "Port %u of your computer can't be forwarded.", f[k].host_port);
+		}
+	}
+	return done;
 }
 
 void net_poll(struct net *n, int timeout_ms)

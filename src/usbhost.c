@@ -349,6 +349,30 @@ static bool is_hub(struct usbhost *h, libusb_device *dev)
 	return h->u.get_device_descriptor(dev, &dd) == 0 && dd.bDeviceClass == 9;
 }
 
+const char *usbhost_speed_name(unsigned speed)
+{
+	return speed == USB_SPEED_LOW ? "low speed" : speed == USB_SPEED_FULL ? "full speed" :
+	       speed == USB_SPEED_HIGH ? "high speed" : "super speed";
+}
+
+bool usbhost_keyboard_refused(const struct usbhost_info *info, char *out, size_t size)
+{
+	if (!info->held || !info->keyboard || geteuid() == 0)
+		return false;
+	snprintf(out, size, "It's a keyboard, which Blue's USB helper doesn't take (Mac OS has yours already; Blue run "
+		 "with sudo would take it)");
+	return true;
+}
+
+bool usbhost_too_fast(const struct usbhost_info *info, char *out, size_t size)
+{
+	if (info->speed < USB_SPEED_HIGH)
+		return false;
+	snprintf(out, size, "It's connected to your computer at %s, and the iMac's USB is 1.1: through a USB 1.1 hub, "
+		 "it would connect at full speed", usbhost_speed_name(info->speed));
+	return true;
+}
+
 bool usbhost_matches(const struct usbhost_info *info, const char *spec)
 {
 	unsigned vid, pid;
@@ -459,6 +483,8 @@ void usbhost_stop(struct usbhost *h)
 	free(h);                        /* (libusb stays loaded) */
 }
 
+static bool is_keyboard(struct usbhost *h, libusb_device *dev);
+
 unsigned usbhost_list(struct usbhost *h, struct usbhost_info *out, unsigned max)
 {
 	libusb_device **list;
@@ -470,6 +496,7 @@ unsigned usbhost_list(struct usbhost *h, struct usbhost_info *out, unsigned max)
 			continue;
 		if (found < max) {
 			host_names(&info, h->u.get_bus_number(list[k]), h->u.get_device_address(list[k]));
+			info.keyboard = is_keyboard(h, list[k]);
 			out[found] = info;
 		}
 		found++;

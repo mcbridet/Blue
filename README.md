@@ -105,7 +105,7 @@ inside Mac OS X. Blue owes a lot to the first two (see
 | **Audio** | Yes, with CD audio from most kinds of CD image, and your microphone as input | Output, with CD audio from `.cue`/`.bin` images; no input | Only in separate experimental builds | Yes, input included |
 | **Disk images** | Dropped on the window or inserted from the menu: CD images in most formats, compressed `.dmg` and Disk Copy images, floppies | Uncompressed images, and one at a time dropped in as a CD | Raw and QEMU's own formats, changed from a menu | Mac OS X's |
 | **Shared folders** | A folder of yours as a disk, its changes written back when Mac OS shuts down or puts it away, and offered again with yours | A folder as a live disk, though programs can't run from it | Separate experimental drivers | Mac OS X's disks, directly |
-| **Networking** | TCP/IP through its NAT; no port forwarding yet | TCP/IP through its NAT, with port forwarding; AppleTalk with extra setup, on some hosts | TCP/IP through its NAT, with port forwarding; AppleTalk through bridged networking, run as root | Mac OS X's, AppleTalk included |
+| **Networking** | TCP/IP through its NAT, with port forwarding, so Mac OS can serve | TCP/IP through its NAT, with port forwarding; AppleTalk with extra setup, on some hosts | TCP/IP through its NAT, with port forwarding; AppleTalk through bridged networking, run as root | Mac OS X's, AppleTalk included |
 | **Modem** | The iMac's internal modem, its calls going over the internet | The modem and printer ports passed to the host's serial ports; no modem of its own | A host serial port, through an emulated USB serial adapter and FTDI's driver; no modem of its own | Mac OS X's dial-up connection, for internet programs; terminal and fax programs can't use the modem |
 | **Game controllers** | Gamepads, as keys or through InputSprocket | No | A USB gamepad, passed through | Unreliable |
 | **USB devices** | Passed through from the host, at USB 1.1 speeds, for Mac OS's drivers or their makers' | No | Passed through from the host | Through Mac OS X |
@@ -181,24 +181,106 @@ You can also build Blue yourself: see
 
 ### Opening Blue from the desktop
 
-If you double-click Blue.app or an AppImage, Blue shows a small window
-rather than a Mac. For now, Blue is started from the command line, where
-you tell it which disks and CDs to use. The window shows the command for
-your copy of Blue, with a button that copies it, ready to paste into
-Terminal.
-
-A launcher is coming: a window for choosing the disks, CDs, memory and
-shared folder, which remembers them between launches (see
-[docs/roadmap.md](docs/roadmap.md)).
+If you double-click Blue.app or an AppImage, Blue opens its launcher: a
+window for choosing the Mac to start. (`blue launch` opens it from a
+terminal.)
 
 <p align="center">
-  <img src="docs/images/welcome.png" width="450" alt="Blue's window when it's opened from the desktop: the command to start it from a terminal, with Copy Command and Quit buttons">
+  <img src="docs/images/launcher.png" width="560" alt="Blue's launcher: the Mac's drives (a disk, a CD and an empty CD-ROM drive), its floppy disks and shared folder, the Mac's name with its menu, and what the Mac starts up from, with Quit, About Blue and Start buttons">
 </p>
+
+- **Drives** is the Mac's disks and CDs, in the order Mac OS looks for one
+  to start up from. Add Disk... and Add CD... choose an image (or drop
+  images, floppies and folders on the window, and Blue tells which is
+  which), Empty CD-ROM Drive adds a drive to put a disc in later, and New
+  Disk... makes an empty disk image, from 500 MB to 8 GB, to install Mac
+  OS on, and adds it. Below are the floppy disks, and a folder to share
+  with Mac OS as a disk (see [The shared folder](#the-shared-folder)).
+- **Settings** is the Mac's memory, the window's scale and status bar, the
+  network and the modem, sound, 3D drawn by your graphics card, and
+  whether Mac OS's own settings are kept between runs (its NVRAM, in a
+  file beside Blue's settings).
+- **Files** is the three files a Mac can have besides its drives, each a
+  path you can type or choose and clear: a ROM file to start from instead of
+  the startup disk's, the file Mac OS's own settings are kept in, and the
+  modem's phone book.
+- **Devices** is how the Mac meets your computer's network and USB: the
+  ports of your computer forwarded to the Mac, so that Mac OS can serve; the
+  port its modem answers calls on; and the USB devices it connects when it
+  starts. See [Devices](#devices), below.
+
+The launcher says what the Mac would start up from, or why it can't (no
+drive has a Mac OS ROM file in its System Folder, or an image isn't where
+it was, shown in red), and Start starts it. What you choose is kept in
+[Blue's settings file](#keeping-your-settings) as you choose it, so Blue
+opens with the same Mac next time, and `blue boot` with no options starts it
+too (see [Starting the same machine each time](#starting-the-same-machine-each-time)).
+
+**About Blue...**, between Quit and Start, says which version this is.
+
+#### Devices
+
+<p align="center">
+  <img src="docs/images/launcher-devices.png" width="560" alt="The launcher's Devices page: ports forwarded to the Mac (TCP 8080 and UDP 5000), the port the modem answers calls on, the computer's USB devices with two ticked to connect at startup, and how the Mac's network is">
+</p>
+
+- **Ports forwarded to the Mac:** **Add...** asks for TCP or UDP, a port of your
+  computer and the Mac's port it goes to (8080 to 80, say, to see a web server
+  running in Mac OS from your browser), and whether other computers may connect,
+  or only this one (it's only this one, unless you say). Each is kept with the Mac,
+  and in a Mac that's running takes effect at once (see [Networking](#networking)).
+- **Modem answers calls on:** a port, or `ADDRESS:PORT`, for the modem to ring on
+  when something connects to it (see [The modem](#the-modem)); kept with the Mac,
+  it takes effect when the Mac starts.
+- **USB devices:** your computer's devices, with a tick beside each for the Mac
+  to connect when it starts (it has two ports), by the device's IDs, so
+  the same device is found again wherever it's plugged in. A device that was
+  ticked and isn't plugged in now stays in the list, by its name. Refresh lists
+  them again. In a Mac that's running, ticking one connects it, and unticking it
+  lets it go, at once (see [USB devices](#usb-devices)).
+- **The network** is said in words beneath: the Mac's address, and where your
+  computer and DNS are to it, with, in a running Mac, how much has gone through.
+
+#### Several Macs
+
+The button at the top right of the launcher is the Mac that will start. Its
+menu lists the others you've made, to go to, and **New Machine...** makes
+another with no drives (Mac OS installs on a disk of its own, with its own
+file for Mac OS's settings), **Duplicate...** makes a copy of this one,
+**Rename...** gives it another name, and **Delete...** takes it away (not
+its disk images, nor any file: only Blue's list of them). Each is kept, as the
+rest of the launcher is, in the settings file, and the one you chose last is
+the one Blue starts: `blue boot --machine "Mac OS 8.6"` starts the one of that
+name (see [Starting the same machine each time](#starting-the-same-machine-each-time)).
+
+#### Choosing files
+
+Add Disk..., Add CD..., Choose... (a folder to share, or one of the Files),
+New Disk... and a drive's Insert... in Blue's menu open Blue's own file
+browser, in the window, so that choosing a file is the same on a Mac and on
+Linux, with no other program to install.
+
+<p align="center">
+  <img src="docs/images/browser.png" width="560" alt="Blue's file browser: places at the left (Recent, Home, Desktop, Documents, Disks, Computer), a folder's files with their sizes, and Cancel, Show hidden files and Choose">
+</p>
+
+Click a place to go there, a folder or file to select it, and double-click to
+open a folder or choose a file (Return does what the button says). The path
+at the top can be typed over: Return goes there (`~` is your home folder), or
+to the file named, with it selected. Typing the start of a name finds it, the
+arrow keys, Page Up and Page Down move about, Backspace goes up a folder,
+and Esc cancels. **Recent** lists the images you used lately for that
+(disks, CDs, floppies, folders), those that are still there; the browser opens
+where you last chose one. **Show hidden files** shows the names that start with
+a dot, and **New Folder...**, for a place to put a new disk or a folder to share,
+makes one. Dropping files on the window still works.
 
 ## Quick start
 
-Here's how to install Mac OS on a disk image and start it up. In the
-commands below, `blue` stands for Blue's command:
+Here's how to install Mac OS on a disk image and start it up. (You can do
+the same in [the launcher](#opening-blue-from-the-desktop): New Disk... for
+the disk, Add CD... for the CD image, then Start.) In the commands below,
+`blue` stands for Blue's command:
 
 | You have | Type this for `blue` |
 |---|---|
@@ -295,20 +377,120 @@ same file every time you start a particular Mac, and give each
 installation its own. Mac OS 9.1 and later write their settings when they
 shut down or restart, so shut down from Mac OS to keep changes.
 
-Blue keeps its own settings, those you choose in its menu, in a settings
-file: your [game controllers' mappings](#game-controllers), and whether
-sound input is on. It's in `~/Library/Application Support/Blue/settings.ini`
-on macOS, and
+Blue keeps its own settings in a settings file: your [game controllers'
+mappings](#game-controllers) and whether sound input is on (what you choose
+in its menu), and the machine you start (see [Starting the same machine
+each time](#starting-the-same-machine-each-time), below). It's in
+`~/Library/Application Support/Blue/settings.ini` on macOS, and
 `~/.config/blue/settings.ini` on Linux (or in `$XDG_CONFIG_HOME/blue/`).
 It's plain text, `name = value` lines under a `[section]`, which you can
 read and edit (with Blue closed): `[controller]` has the mapping for all
 controllers, a line for each button, stick and trigger (`a = Return`,
 `lefttrigger = Control-Click`, `rightstickmode = Mouse`), and
 `[controller ID]` sections a kind of controller's own, by its SDL GUID;
-`[sound]` has `microphone = on` or `off`. Blue writes it whole each time something changes, to a new file it then
+`[sound]` has `microphone = on` or `off`, and `[recent]` the disk, CD and floppy
+images and folders you used lately (the newest first: what the file browser's
+Recent lists). Blue writes it whole each time something changes, to a new file it then
 puts in the old one's place. Runs without a window, in instruction time
 or with an input script leave it alone; `--settings FILE` uses another
 file (in any run), and `--settings none` none.
+
+### Starting the same machine each time
+
+`--save` keeps the machine an invocation describes, so that later `blue
+boot` with no options starts it (the [launcher](#opening-blue-from-the-desktop)
+keeps the same machine as you choose it, and starts it with its Start button):
+
+```
+build/blue boot --disk hd.img --cdrom macos.iso --ram 256 --nvram blue.nvram --save
+build/blue boot                    # the same again: no options
+```
+
+What it keeps is what the options say about the Mac and its window: the
+drives in order (`--disk`, `--cdrom`, `--cdrom-drive`), the floppies, the
+shared folder, `--ram`, `--rom`, `--nvram`, `--scale`, `--integer-scale`,
+`--no-status-bar`, `--no-net`, `--no-modem`, `--modem-phonebook`,
+`--no-sound` and `--no-gpu`, the `--forward` ports, `--modem-listen`'s port and
+the `--usb` devices, with the saved machine's for whatever the options leave
+out. Paths are kept whole, from where you were. Options
+you give when you start it come first, one by one: `blue boot --ram 64` starts
+the saved machine with 64 MB, and `--disk`, `--cdrom` or `--cdrom-drive`
+replace all its drives (so does `--floppy` its floppies). An option that
+turns something off (`--no-net`) can't turn it back on: `--settings none`
+leaves the saved machine out, and so does anything that isn't a window in
+real time (a script, `--headless`), as for the rest of the file.
+
+The machine is in the file, which you can edit; the `[machine]`,
+`[drives]`, `[display]` and `[network]` sections hold it, and `[sound]`
+`output = on` or `off`:
+
+```
+[machine]
+ram = 256
+nvram = /Users/me/Mac/blue.nvram
+
+[drives]
+disk = /Users/me/Mac/hd.img
+cdrom = /Users/me/Mac/macos.iso
+# (no image: an empty CD-ROM drive)
+cdrom =
+floppy = /Users/me/Mac/disk1.img
+share = /Users/me/Shared
+
+[display]
+# auto, or 1 to 4
+scale = auto
+integer-scale = off
+status-bar = on
+
+[network]
+net = on
+modem = on
+# a port the modem answers calls on, [ADDRESS:]PORT
+modem-listen = 127.0.0.1:2323
+# ports of your computer forwarded to the Mac: tcp or udp, your computer's port, the
+# Mac's (this computer only, unless it says an address: 0.0.0.0:8080 is all of them)
+forward = tcp 8080 80
+forward = udp 0.0.0.0:5000 5000
+
+[usb]
+# devices of your computer the Mac connects when it starts: VID:PID, or where it's
+# plugged in, then, if you like, its name (two at most)
+device = 046d:c077 Logitech USB Receiver
+```
+
+(Comments go on lines of their own: a `#` after a value is part of it.)
+If a drive or folder the file names has gone, Blue says so and stops,
+rather than start from another disk; put it back, change the file, or
+start with `--settings none`.
+
+**More than one Mac.** The machine above is the one chosen: the one `blue boot`
+starts and the launcher and Settings change. The others are each a section
+of their own, `[machine NAME]`, with all the lines of the sections above in it
+(`sound` for `[sound]`'s `output`), and `name = ...` in `[machine]` names the one
+chosen (a Mac without a name is called Mac):
+
+```
+[machine]
+name = Mac OS 9.2.2
+ram = 256
+nvram = /Users/me/Mac/9.nvram
+# ... [drives] and the rest, as above
+
+[machine Mac OS 8.6]
+ram = 64
+nvram = /Users/me/Mac/86.nvram
+disk = /Users/me/Mac/86.img
+cdrom = /Users/me/Mac/8.6.iso
+```
+
+`blue boot --machine "Mac OS 8.6"` starts the one of that name (not
+case-sensitively), and makes it the one chosen, so that `blue boot` with no
+options starts it next. The launcher makes, copies, renames and deletes them (a
+machine is only Blue's list of what's in it: its disk images and NVRAM file
+are as they were), and gives each new one a Mac OS settings file of its own,
+named for it, beside the settings file. A name can't have a `]` or start or end
+with a space, and there's room for 16.
 
 ## Using Blue
 
@@ -342,7 +524,7 @@ in its terminal (Control-C) still stops it at once.
 ### Blue's menu (F12)
 
 <p align="center">
-  <img src="docs/images/menu.png" width="330" alt="Blue's menu: Resume, Restart, Shut down, Turn off, Install Guest Tools, the floppy and CD-ROM drives with Eject and Insert buttons, Screenshot, Fullscreen, Scale, Status bar and Capture the mouse">
+  <img src="docs/images/menu.png" width="330" alt="Blue's menu: Resume, Restart, Shut down, Turn off, Settings, Install Guest Tools, the floppy and CD-ROM drives with Eject and Insert buttons, Screenshot, Fullscreen, Scale, Status bar and Capture the mouse">
 </p>
 
 Press **F12** to open Blue's menu. The Mac pauses while the menu is open;
@@ -355,6 +537,10 @@ F12 or Esc closes it again.
   shut down, and does it properly if you say so.
 - **Turn off** turns the Mac off at once, like its power switch, for a Mac
   that has stopped responding. NVRAM is kept.
+- **Settings…** opens the [launcher's pages](#opening-blue-from-the-desktop)
+  for the Mac that's running, to change its drives, memory, files and the rest
+  (see [Changing the Mac's settings](#changing-the-macs-settings)).
+- **About Blue…** says which version this is, and what it is.
 - **Install Guest Tools…** offers the [guest tools](#the-guest-tools)
   again, whenever there's something to install.
 - **The drives:** each floppy and CD-ROM drive shows what's in it, with
@@ -384,6 +570,58 @@ F12 or Esc closes it again.
 
 While the menu is open, the Mac's clock stops, so it's behind by that
 much afterwards.
+
+### Changing the Mac's settings
+
+**Settings…** in [Blue's menu](#blues-menu-f12) shows the same pages as
+[the launcher](#opening-blue-from-the-desktop) (the Mac's drives, its settings,
+its files and its devices), for the Mac that's running.
+
+<p align="center">
+  <img src="docs/images/settings.png" width="560" alt="Blue's Settings: the memory chosen is 256 MB, which needs the Mac to restart, so Apply Now and Shut Down and Apply are on, with what the Mac would start up from above them">
+</p>
+
+The window's **Scale**, **Whole-number scaling only** and **Status bar**
+change as you choose them, and so do the **ports forwarded** to the Mac and the
+**USB devices** it connects (the Devices page). The rest are the Mac's own, and
+take effect when it starts again: its memory, disks, CDs, floppies and shared
+folder, its ROM file and the file Mac OS's settings are kept in (the Files page),
+the network and modem (and the port the modem answers on), sound, 3D, and
+whether Mac OS's own settings are kept.
+Choosing one of them turns on two buttons, with what the Mac would start up
+from above them:
+
+- **Apply Now** restarts the Mac at once with what you chose, in the same
+  window. Like Restart, it doesn't shut Mac OS down: work not saved in Mac OS
+  is lost, and Mac OS says at its next start that it wasn't shut down
+  properly.
+- **Shut Down and Apply** presses the Mac's power key, as Shut down… does,
+  and Mac OS asks whether to. When it has shut down, the Mac starts again with
+  what you chose. (If you cancel Mac OS's question, the Mac goes on, and the
+  box says that it will still start again when Mac OS next shuts down, unless
+  you take back what you chose.)
+
+Both are off while there's nothing to apply, or when what you chose can't
+start, as in the launcher: an image that isn't there, or no Mac OS ROM file on
+the drives. Done goes back to the menu, with the choices still made, and
+they're applied by either button later, or not at all (the Mac goes on as it
+was).
+
+With more than one Mac [in the settings file](#starting-the-same-machine-each-time),
+Settings says at its top right which this one is; the Mac to start is chosen before
+it starts, in the launcher (or with `--machine`), not here.
+
+Where the choices are kept depends on how the Mac was started. If it's the
+machine in [Blue's settings file](#keeping-your-settings) (started from the
+launcher, or by `blue boot` with no options that say what the Mac is, or
+with `--save`), they're kept there as you choose them, as the launcher keeps
+them. If it was started with options (`--disk`, `--ram`, `--scale` and the
+like: [every one that says what the Mac or its window is](#starting-the-same-machine-each-time)),
+the box says "This run only": what you choose changes this run, which Apply
+restarts, and the saved machine stays as it was.
+
+A run without a window, in instruction time, or with an input script has no
+Settings.
 
 ### The status bar
 
@@ -587,7 +825,7 @@ for startup in the order you give them.
 a drive in Blue's menu and choose it. A floppy-sized image (2880K or
 smaller) goes in the floppy drive, and anything else in a CD-ROM drive.
 Mac OS sees it go in as on a real Mac, so an installer waiting for its
-next disc carries on. On Linux, Insert… needs zenity or kdialog.
+next disc carries on.
 
 **Several floppies:** give `--floppy` once for each disk of a set. The
 first is in the drive at startup, and each time Mac OS ejects one, the
@@ -693,10 +931,35 @@ works as soon as it's turned on. On Mac OS 8.5, it starts out inactive:
 open the TCP/IP control panel, click Yes to make it active, then close the
 panel and save.
 
-The Mac can connect out, but nothing outside can connect in, and only IP
-gets through: AppleTalk and file sharing between Macs don't. Browsers of
-the time can't open most of today's secure (HTTPS) sites, though plain
-HTTP sites work. `--no-net` leaves the Ethernet unplugged.
+The Mac can connect out, and only IP gets through: AppleTalk and file sharing
+between Macs don't. Browsers of the time can't open most of today's secure
+(HTTPS) sites, though plain HTTP sites work. `--no-net` leaves the Ethernet
+unplugged.
+
+Mac OS sees your computer as 10.0.2.2, and the Mac as 10.0.2.15; DNS is
+10.0.2.3, and answers with your computer's.
+
+**Letting something connect to the Mac,** so that Mac OS can serve (a web
+server, FTP, file sharing over IP, a game's host), is done by forwarding a port
+of your computer to one of the Mac's: a connection to it goes on to the Mac. Add
+them on the launcher's or Settings' [Devices](#devices) page, or give `--forward`
+for each:
+
+```
+build/blue boot --forward tcp:8080:80            # http://localhost:8080 reaches the Mac's web server
+build/blue boot --forward udp:0.0.0.0:5000:5000  # every computer on your network may send to it
+```
+
+A forward is `tcp` or `udp`, then your computer's port, then the Mac's (and an
+address before the host's port, if it isn't this computer only: `0.0.0.0` is all of
+them, so that other computers on your network can connect, as your firewall
+allows). A port of your computer below 1024 needs an administrator to listen on it
+(on macOS only for this computer alone: for `0.0.0.0` anyone may; on Linux for
+both, as a rule), so forward from 1024 up (8080 to the Mac's 80); Blue says so
+when you add one. A port something is using already isn't forwarded either, and
+what Settings chose stays chosen. There are 16 at most. They're kept with the machine (`[network]`'s
+`forward` lines, below) and are there in real time only, as the network is.
+In Settings, adding or removing one takes effect at once, without a restart.
 
 Blue's network uses libslirp, which Blue.app and the AppImages carry. A
 build of your own needs it installed (see
@@ -723,7 +986,8 @@ games with a modem link) use it as they would on the iMac.
   answer with `ATA`, or type `ATS0=1` beforehand to answer at the first
   ring. Over the internet, the computer listening needs that port open in
   its router; `--modem-listen 127.0.0.1:2323` takes calls from your own
-  computer only.
+  computer only. The port can be kept with the Mac, in its
+  [Devices](#devices) page (**Modem answers calls on**), and takes effect when the Mac starts.
 - **The phonebook,** for programs that only dial digits: `--modem-phonebook
   FILE` names a text file of numbers, one a line, such as `5551234
   bbs.example.com:2323` (add `telnet` or `raw` after it if Blue shouldn't
@@ -760,6 +1024,11 @@ no drivers; it only passes the device through.
   (in hex: `--usb 0644:0000`), or `--usb BUS-PORT` by where it's plugged
   in (`--usb 1-2.3`); `blue usb` lists them both ways. Put away a device's
   disks in Mac OS before you disconnect it, as on a Mac.
+- **Connecting one each time:** tick it in the launcher's or Settings'
+  [Devices](#devices) page, and the Mac connects it when it starts, if it's
+  plugged in then (two at most; kept with the Mac, by its IDs, as `--usb VID:PID`
+  gives them). In a Mac that's running, ticking connects it at once and
+  unticking lets it go. The menu's Connect is for this run only.
 - **Unplugging:** a device unplugged from your computer goes from Mac OS
   too; plugged in again while Blue runs, it goes back into the same port.
 - **Real time only,** as the network is: in the window, or with
@@ -777,11 +1046,17 @@ password)**: macOS asks for an administrator's name and password in its
 own dialog ("Blue wants to make changes"), and then Blue's small USB
 helper (`blue-usb-helper`, inside Blue.app) takes the device from macOS
 as root and passes its transfers to Blue, which goes on as an ordinary
-program. `--usb` asks the same way. The password is asked for once
-while Blue runs: the helper takes any other device macOS drives without
-asking again, and stops when Blue quits. Cancel the dialog and nothing is
-taken. The helper doesn't take keyboards, so that nothing you type goes
-through it. (Starting all of Blue with `sudo` still works, and takes
+program. `--usb`, and a device ticked in the [Devices](#devices) page,
+ask the same way, but **before the Mac starts**: Blue waits for the
+dialog, so that the device is on its port as Mac OS starts up (a startup
+disk, say, that Mac OS would otherwise have looked for too early). The
+password is asked for once while Blue runs, including across Apply Now:
+the helper takes any other device macOS drives without asking again, and
+stops when Blue quits. Cancel the dialog and the Mac starts without that
+device (Blue says so in the terminal), and doesn't ask again for the next.
+Connect in the menu asks as the Mac runs, since the Mac is up already. The helper doesn't take keyboards, so that nothing you type goes
+through it, and so Blue doesn't ask for a password for one (the Devices page
+says why it can't be ticked). (Starting all of Blue with `sudo` still works, and takes
 keyboards too, but runs Mac OS's old software as root, and leaves files
 of root's behind.)
 
@@ -906,7 +1181,9 @@ The options of `blue boot`:
 | `--floppy-drive` | Adds an empty floppy drive. (A window, or real time, has one anyway.) |
 | `--share FOLDER` | Shows a folder on your computer as a disk (one folder). |
 | `--nvram FILE` | Keeps the Mac's NVRAM (settings, the startup disk) in this file. |
-| `--settings FILE` | Keeps Blue's own settings (the game controllers' mappings, sound input) in this file, in any run; `--settings none` keeps none (see [Keeping your settings](#keeping-your-settings)). |
+| `--settings FILE` | Keeps Blue's own settings (the game controllers' mappings, sound input, the machine `--save` keeps) in this file, in any run; `--settings none` keeps none (see [Keeping your settings](#keeping-your-settings)). |
+| `--machine NAME` | Starts the saved machine of that name (see [Starting the same machine each time](#starting-the-same-machine-each-time)), and keeps it as the one `blue boot` starts. Needs the settings file, so a window in real time (or `--settings FILE`). |
+| `--save` | Keeps the machine these options describe in the settings file, then starts it; `blue boot` with no options then starts it (see [Starting the same machine each time](#starting-the-same-machine-each-time)). |
 | `--ram MB` | The Mac's memory, from 8 to 1024 MB (128 unless you say). |
 | `--rom FILE` | Starts this ROM file, or 4 MB ROM image, instead of the startup disk's. |
 
@@ -928,6 +1205,7 @@ or CI), `blue boot` says so and stops: run it with `--headless`.
 | `--no-mic` | Mac OS records silence: Blue never opens your microphone (see [Sound](#sound)). |
 | `--mic-file FILE.wav` | Mac OS's microphone hears this WAV file, over and over, instead of yours, in any run (for tests). |
 | `--no-net` | Leaves the Mac's Ethernet unplugged. |
+| `--forward PROTO:[ADDRESS:]PORT:GUESTPORT` | Sends connections to this port of your computer to the Mac's, so that Mac OS can serve: `tcp:8080:80`, `udp:0.0.0.0:5000:5000`; give it again for each, up to 16 (see [Networking](#networking)). |
 | `--no-gpu` | Draws 3D in software rather than on the GPU. |
 
 **The modem**
@@ -1045,11 +1323,13 @@ your system lacks FUSE: install the `fuse` or `fuse3` package, or run it
 with `--appimage-extract-and-run` before Blue's arguments. See
 [Linux](#linux).
 
-### Double-clicking Blue only shows a small window
+### Double-clicking Blue shows a window of choices, not the Mac
 
-That's expected for now: Blue is started from the command line. The
-window shows the command to use. See
-[Opening Blue from the desktop](#opening-blue-from-the-desktop).
+That's the launcher: choose the Mac's disks and CDs, then press Start. See
+[Opening Blue from the desktop](#opening-blue-from-the-desktop). If Start is
+dimmed, the launcher says why under the drives: none of them has a Mac OS
+ROM file in its System Folder (add a Mac OS CD, or a disk Mac OS is
+installed on), or an image isn't where it was.
 
 ### Mac OS won't start from my CD
 

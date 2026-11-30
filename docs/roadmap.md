@@ -5,13 +5,7 @@ brought up, are in [findings.md](findings.md) and [bring-up.md](bring-up.md).
 
 ## Next steps
 
-1. A launcher: a settings window for the disks, CDs, RAM, ROM and shared
-   folder, remembered between launches (in Blue's settings file, which
-   keeps the game controllers' mappings already: see
-   [input.md](input.md#the-settings-file)), for Blue.app and the AppImages
-   opened from the desktop (which for now show a window saying how to start
-   Blue from the command line).
-2. Host ports forwarded to the guest, so that it can serve.
+Nothing is queued here just now: what comes next is on the list below, as programs need it.
 
 ## When a program needs them
 

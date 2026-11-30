@@ -36,6 +36,7 @@ struct usbhost_info {
 	unsigned speed;                 /* enum usb_speed */
 	char name[128];                 /* the maker's and product's names, as far as the host says ("": not) */
 	bool held;                      /* (macOS) its own driver has it: only root can take it */
+	bool keyboard;                  /* it has HID's boot keyboard interface (usbhost_list() says; else false) */
 };
 
 /* libusb, loaded and started; NULL with `err` saying why */
@@ -70,5 +71,20 @@ void usbhost_notify(struct usbhost *h, void (*fn)(void *), void *arg);
 
 /* Whether `spec` (as for usbhost_open()) names this device */
 bool usbhost_matches(const struct usbhost_info *info, const char *spec);
+
+/* "low speed", "full speed", "high speed" or "super speed" (an enum usb_speed) */
+const char *usbhost_speed_name(unsigned speed);
+
+/*
+ * Whether it's a keyboard that macOS's own driver has and only Blue run as root can take (Blue's USB helper never does:
+ * nothing typed would go through it, and the host would have none). If so (true), why, in a sentence, in `out`.
+ */
+bool usbhost_keyboard_refused(const struct usbhost_info *info, char *out, size_t size);
+
+/*
+ * Whether the device can't be taken for its speed: the iMac's USB is 1.1, and a device the host has
+ * at high speed or faster isn't. If so (true), why, in a sentence, in `out`.
+ */
+bool usbhost_too_fast(const struct usbhost_info *info, char *out, size_t size);
 
 #endif

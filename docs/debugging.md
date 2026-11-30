@@ -215,7 +215,9 @@ On macOS, `BLUE_LIBUSB_MOCK_HELD=1` makes the stand-in's disk one the
 host's driver has, as macOS's would: Blue can't take it, and only its USB
 helper (`blue-usb-helper`) can, as root could. `BLUE_USB_HELPER_TEST=1`
 starts the helper as you, without macOS's password dialog, so the whole
-way through the helper runs without root:
+way through the helper runs without root (a number, `BLUE_USB_HELPER_TEST=2500`, is the
+milliseconds it takes to be ready, which stands in for a slow password: Blue waits that long before
+the Mac starts, and a helper that exits, as a cancelled dialog does, is the Mac starting without the device):
 
 ```sh
 BLUE_LIBUSB=build/libusb-mock.so BLUE_LIBUSB_MOCK_IMAGE=usb.img BLUE_LIBUSB_MOCK_HELD=1 \

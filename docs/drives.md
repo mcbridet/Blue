@@ -74,11 +74,12 @@ build/blue boot --disk hd.img --floppy "Install 1.image" --floppy "Install 2.ima
 ```
 
 The window's menu (F12) shows what's in each drive, with Eject and
-Insert... buttons. Insert... opens the host's file chooser (on macOS the
-system's Open panel; on Linux zenity's or kdialog's, if one is installed),
-and the image chosen goes in that drive as a dropped one would, with the
-same checks (without a chooser, the menu says to drop an image on the
-window). Neither the window nor Mac OS waits for the chooser. Blue won't
+Insert... buttons. Insert... opens Blue's own file browser, in the window
+(see [window.md](window.md#the-file-browser)), and the image chosen goes in that drive
+as a dropped one would, with the same checks. The browser opens where the
+last image for that kind of drive was chosen, and lists those used lately as
+Recent. Mac OS doesn't wait for the browser, though the Mac is paused, as
+it is while the menu is open. Blue won't
 take a disc out that Mac OS has mounted (it's using it: Eject is disabled,
 and the menu says to put it away in Mac OS); one that isn't mounted
 (unreadable, say, or just put in) it can, and Insert... puts another in its

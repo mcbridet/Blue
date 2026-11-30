@@ -81,5 +81,8 @@ void test_nvram(void);
 void test_startup(void);
 void test_priv(void);
 void test_welcome(void);
+void test_ui(void);
+void test_launcher(void);
+void test_browser(void);
 
 #endif

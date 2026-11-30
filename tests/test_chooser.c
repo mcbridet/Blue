@@ -41,6 +41,21 @@ static void stand_in(const char *name, const char *body)
 	chmod(path, 0755);
 }
 
+/* A request for a file with this message (a folder, or a place for a new file, with the others) */
+static const struct chooser_request *file(const char *message)
+{
+	static struct chooser_request rq;
+	rq = (struct chooser_request){ .kind = CHOOSER_FILE, .message = message, .button = "Insert" };
+	return &rq;
+}
+
+static const struct chooser_request *kind(enum chooser_kind k, const char *message, const char *name)
+{
+	static struct chooser_request rq;
+	rq = (struct chooser_request){ .kind = k, .message = message, .button = "Choose", .name = name };
+	return &rq;
+}
+
 /* What came of it (waiting up to 5 s) */
 static enum chooser_state outcome(struct chooser *c, char **path)
 {
@@ -60,16 +75,18 @@ void test_chooser(void)
 	}
 	const char *old = getenv("PATH");
 	char *path_was = old ? strdup(old) : NULL;
+	const char *home = getenv("HOME");
+	char *home_was = home ? strdup(home) : NULL;
 	setenv("PATH", dir, 1);
 	char *path = NULL;
 
 	/* none on the PATH */
-	CHECK(chooser_spawn("Choose a disk image", wake, NULL) == NULL);
+	CHECK(chooser_spawn(file("Choose a disk image"), wake, NULL) == NULL);
 
 	/* zenity: asked for a file, titled; what it prints is the file chosen */
 	stand_in("zenity", "[ \"$1\" = --file-selection ] && [ \"$2\" = --title ] && [ \"$3\" = \"Choose a disk image\" ] "
 		 "|| exit 3\necho \"/some/where/Disk One.img\"");
-	struct chooser *c = chooser_spawn("Choose a disk image", wake, NULL);
+	struct chooser *c = chooser_spawn(file("Choose a disk image"), wake, NULL);
 	CHECK(c != NULL);
 	if (c) {
 		CHECK_EQ(outcome(c, &path), CHOOSER_CHOSEN);
@@ -80,12 +97,12 @@ void test_chooser(void)
 
 	/* cancelled (it exits with 1), or failing */
 	stand_in("zenity", "exit 1");
-	if ((c = chooser_spawn("Choose", wake, NULL))) {
+	if ((c = chooser_spawn(file("Choose"), wake, NULL))) {
 		CHECK_EQ(outcome(c, &path), CHOOSER_CANCELLED);
 		CHECK(path == NULL);
 	}
 	stand_in("zenity", "echo /x.img; exit 255");
-	if ((c = chooser_spawn("Choose", wake, NULL))) {
+	if ((c = chooser_spawn(file("Choose"), wake, NULL))) {
 		CHECK_EQ(outcome(c, &path), CHOOSER_FAILED);
 		CHECK(path == NULL);
 	}
@@ -93,7 +110,7 @@ void test_chooser(void)
 	/* kdialog, without zenity */
 	stand_in("zenity", NULL);
 	stand_in("kdialog", "[ \"$1\" = --title ] && [ \"$3\" = --getopenfilename ] || exit 3\necho /a/b.iso");
-	c = chooser_spawn("Choose", wake, NULL);
+	c = chooser_spawn(file("Choose"), wake, NULL);
 	CHECK(c != NULL);
 	if (c) {
 		CHECK_EQ(outcome(c, &path), CHOOSER_CHOSEN);
@@ -101,10 +118,53 @@ void test_chooser(void)
 		free(path);
 	}
 
+	/* a folder: zenity's --directory, kdialog's --getexistingdirectory */
+	stand_in("kdialog", NULL);
+	stand_in("zenity", "[ \"$1\" = --file-selection ] && [ \"$2\" = --title ] && [ \"$3\" = \"Share\" ] && "
+		 "[ \"$4\" = --directory ] && [ -z \"$5\" ] || exit 3\necho /some/Folder");
+	c = chooser_spawn(kind(CHOOSER_FOLDER, "Share", NULL), wake, NULL);
+	CHECK(c != NULL);
+	if (c) {
+		CHECK_EQ(outcome(c, &path), CHOOSER_CHOSEN);
+		CHECK(path && strcmp(path, "/some/Folder") == 0);
+		free(path);
+	}
+	/* ... and a place for a file to be made, with a name suggested: zenity's --save, from the home folder */
+	setenv("HOME", "/home/someone", 1);
+	stand_in("zenity", "[ \"$1\" = --file-selection ] && [ \"$2\" = --title ] && [ \"$3\" = \"Where\" ] && "
+		 "[ \"$4\" = --save ] && [ \"$5\" = --confirm-overwrite ] && [ \"$6\" = --filename ] && "
+		 "[ \"$7\" = \"/home/someone/Macintosh HD.img\" ] && [ -z \"$8\" ] || exit 3\necho \"/made/Disk.img\"");
+	c = chooser_spawn(kind(CHOOSER_SAVE, "Where", "Macintosh HD.img"), wake, NULL);
+	CHECK(c != NULL);
+	if (c) {
+		CHECK_EQ(outcome(c, &path), CHOOSER_CHOSEN);
+		CHECK(path && strcmp(path, "/made/Disk.img") == 0);
+		free(path);
+	}
+	/* kdialog's, without zenity */
+	stand_in("zenity", NULL);
+	stand_in("kdialog", "[ \"$1\" = --title ] && [ \"$2\" = Where ] && [ \"$3\" = --getsavefilename ] && "
+		 "[ \"$4\" = \"/home/someone/Macintosh HD.img\" ] || exit 3\necho /made/Other.img");
+	c = chooser_spawn(kind(CHOOSER_SAVE, "Where", "Macintosh HD.img"), wake, NULL);
+	CHECK(c != NULL);
+	if (c) {
+		CHECK_EQ(outcome(c, &path), CHOOSER_CHOSEN);
+		CHECK(path && strcmp(path, "/made/Other.img") == 0);
+		free(path);
+	}
+	stand_in("kdialog", "[ \"$3\" = --getexistingdirectory ] || exit 3\necho /a/folder");
+	c = chooser_spawn(kind(CHOOSER_FOLDER, "Share", NULL), wake, NULL);
+	CHECK(c != NULL);
+	if (c) {
+		CHECK_EQ(outcome(c, &path), CHOOSER_CHOSEN);
+		CHECK(path && strcmp(path, "/a/folder") == 0);
+		free(path);
+	}
+
 	/* closed unfinished: it goes, and nothing's woken */
 	stand_in("kdialog", "exec /bin/sleep 20");
 	int before = atomic_load(&woken);
-	c = chooser_spawn("Choose", wake, NULL);
+	c = chooser_spawn(file("Choose"), wake, NULL);
 	CHECK(c != NULL);
 	if (c) {
 		usleep(50000);
@@ -120,4 +180,9 @@ void test_chooser(void)
 	else
 		unsetenv("PATH");
 	free(path_was);
+	if (home_was)
+		setenv("HOME", home_was, 1);
+	else
+		unsetenv("HOME");
+	free(home_was);
 }

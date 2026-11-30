@@ -43,6 +43,8 @@
 #include "rsrc.h"
 #include "opengl.h"
 #include "isp.h"
+#include "launcher.h"
+#include "machinecfg.h"
 #include "pad.h"
 #include "pippin.h"
 #include "rave.h"
@@ -531,6 +533,7 @@ struct machine {
 	uint64_t perf_ns, perf_cycles, perf_insns, perf_icount, perf_idle_ns, perf_disk_read, perf_disk_written;
 	unsigned want_w, want_h;        /* screen size the window asks for (0: none) */
 	uint64_t want_ns;               /* host time it last changed (0: from a script, at once) */
+	unsigned follow_w, follow_h;    /* the screen's size while the helper ran (0: it hasn't): what a restart goes back to */
 	struct display *display;        /* host window, if open */
 	bool window_follows;            /* ... told the screen follows its size (display_follow()) */
 	bool hw_cursor;                 /* ... and the display driver offers Mac OS a hardware cursor for it */
@@ -581,6 +584,16 @@ struct machine {
 	char pad_guid[PAD_MAX][33];     /* ... each one's SDL GUID ("": none, a script's without a window) */
 	struct settings *settings;      /* Blue's mappings of them (settings.h) */
 	char settings_path[1024];       /* ... kept here ("": not kept) */
+	/*
+	 * The menu's Settings (launcher.h's machine, for a run): the machine to change; the settings it
+	 * changes (a copy of its own, if the run isn't the saved machine); what the run was started with;
+	 * and whether it's to be started again with what's chosen, now (`apply`, which ends the run) or when
+	 * Mac OS has shut down (`apply_on_off`)
+	 */
+	struct launcher *conf;
+	struct settings *conf_own;
+	struct settings_machine running;
+	bool apply, apply_on_off;
 	struct {
 		bool attached;          /* a Pippin title runs, with Blue Pippin Library (pippin.h) */
 		bool front;             /* ... in front, last seen (see pippin_front()) */
@@ -647,11 +660,14 @@ struct machine {
 	/* the host's USB devices passed through (real time): see usb_plug() */
 	struct usbhost *usbhost;        /* libusb, once wanted (NULL: not yet, or it can't be had) */
 	char usbhost_why[240];          /* ... why it can't be */
+	char forward_why[300];          /* why a port forwarded to the guest isn't in place ("": all are) */
+	char net_why[240];              /* why there's no network behind the guest's Ethernet ("": there is) */
 	struct usbhost_info usb_listed[UI_USB_DEVICES]; /* the host's devices, as the menu lists them */
 	unsigned usb_listed_count;
 	char usb_lost[OHCI_PORTS][16];  /* a device unplugged from the host, by VID:PID: it comes back if plugged in again */
 	uint64_t usb_poll_ns;           /* host time unplugging and plugging in were last looked for */
 	struct usbremote *usb_helper;   /* Blue's USB helper (macOS), once a device macOS's own drivers have is wanted */
+	bool usb_declined;              /* ... its password was asked for at startup, and wasn't given (or it couldn't start) */
 	struct usb_waiting {            /* ... the devices waiting for it to start */
 		char spec[24];
 		int port;
@@ -1194,6 +1210,27 @@ static void modem_gpio_write(void *ctx, uint32_t offset, unsigned size, uint32_t
 
 static const struct mmio_ops modem_gpio_ops = { modem_gpio_read, modem_gpio_write };
 
+/*
+ * The host's ports forwarded to the guest are `f`'s (the ones that were, taken away): what's in place, and why not
+ * what isn't, is said at the terminal and, if the menu is up, in it
+ */
+static unsigned forwards_set(struct machine *m, const struct net_forward *f, unsigned count)
+{
+	char err[300];
+	unsigned in = net_forwards_set(&m->net, f, count, err, sizeof err);
+	if (count) {
+		for (unsigned k = 0; k < count; k++)
+			printf("net: %s port %u of %s to the Mac's port %u\n", f[k].udp ? "udp" : "tcp", f[k].host_port,
+			       f[k].address == 0 ? "every address" : f[k].address == 0x7F000001 ? "this computer" : "the host",
+			       f[k].guest_port);
+		printf("net: %u of %u forwarded port%s in place\n", in, count, count == 1 ? "" : "s");
+	}
+	if (err[0])
+		fprintf(stderr, "net: %s\n", err);
+	snprintf(m->forward_why, sizeof m->forward_why, "%s", err);
+	return in;
+}
+
 static void modem_setup(struct machine *m, const struct nk_boot_options *opt)
 {
 	m->modem.log = getenv("BLUE_LOG_MODEM") != NULL;
@@ -1544,8 +1581,17 @@ static int setup_machine(struct machine *m, const struct nk_boot_options *opt)
 	net_init(&m->net, &m->mem, mac, TIMEBASE_HZ);
 	m->net.log = getenv("BLUE_LOG_NET") != NULL;
 	size_t lanlib_size = net_build_lanlib(&m->net, m->lanlib, sizeof m->lanlib);
-	if (((opt->realtime && !opt->no_net) || getenv("BLUE_NET")) && net_start(&m->net))
+	const bool want_net = (opt->realtime && !opt->no_net) || getenv("BLUE_NET");
+	if (want_net && net_start(&m->net)) {
 		printf("net: Ethernet behind NAT (DHCP 10.0.2.15, gateway 10.0.2.2, DNS 10.0.2.3)\n");
+	} else if (!want_net) {
+		snprintf(m->net_why, sizeof m->net_why, opt->no_net ? "The network is off for this Mac (Settings, or --no-net)." :
+			 "The network is there in real time only (the window's).");
+	} else if (net_available(m->net_why, sizeof m->net_why)) {
+		snprintf(m->net_why, sizeof m->net_why, "libslirp wouldn't start.");     /* (else it said why) */
+	}
+	if (opt->forwards)
+		forwards_set(m, opt->forward, opt->forwards);
 
 	/*
 	 * Mac OS 9.0's sound input component corrupts the system heap at
@@ -2183,12 +2229,6 @@ static struct usbhost *usb_host(struct machine *m)
 	return m->usbhost;
 }
 
-static const char *usb_speed_name(unsigned speed)
-{
-	return speed == USB_SPEED_LOW ? "low speed" : speed == USB_SPEED_FULL ? "full speed" :
-	       speed == USB_SPEED_HIGH ? "high speed" : "super speed";
-}
-
 /* A device taken from the host, directly or through the USB helper: what the host says of it (NULL: it isn't one) */
 static const struct usbhost_info *usb_host_info(const struct usb_device *d)
 {
@@ -2208,10 +2248,12 @@ static bool usb_helper_is(struct machine *m, enum usbremote_state state)
 /*
  * A device macOS's own driver has, which only root can take from it: taken
  * through Blue's USB helper, started when first wanted (if `ask`: macOS asks
- * for an administrator's password, and the device waits for it). NULL, with
+ * for an administrator's password, and the device waits for it, as the Mac
+ * runs; if `wait` too, nothing runs until the password is given or refused:
+ * for a Mac that's starting, whose devices are to be there as it does). NULL, with
  * `err` saying why not ("": it's waiting).
  */
-static struct usb_device *usb_take_held(struct machine *m, const char *spec, int port, bool ask, char *err,
+static struct usb_device *usb_take_held(struct machine *m, const char *spec, int port, bool ask, bool wait, char *err,
 					size_t size)
 {
 	char why[400] = "";
@@ -2230,6 +2272,18 @@ static struct usb_device *usb_take_held(struct machine *m, const char *spec, int
 		}
 		printf("usb: asking for an administrator's password, for Blue's USB helper\n");
 	}
+	if (wait && usb_helper_is(m, USBREMOTE_ASKING)) {
+		printf("usb: the Mac starts when the password is given, or the dialog is cancelled\n");
+		fflush(stdout);
+		if (usbremote_wait(m->usb_helper, 0, why, sizeof why) != USBREMOTE_READY) {
+			usbremote_stop(m->usb_helper);
+			m->usb_helper = NULL;
+			m->usb_declined = true;         /* (and not asked again for the next device) */
+			snprintf(err, size, "%s: the Mac starts without it (%s)", spec, why[0] ? why : "Blue's USB helper didn't start");
+			return NULL;
+		}
+		printf("usb: Blue's USB helper has started\n");
+	}
 	if (usb_helper_is(m, USBREMOTE_ASKING)) {
 		bool queued = false;
 		for (unsigned k = 0; k < m->usb_waiting_count; k++)
@@ -2245,12 +2299,26 @@ static struct usb_device *usb_take_held(struct machine *m, const char *spec, int
 	return usbremote_open(m->usb_helper, spec, err, size);
 }
 
+/* What the host says of the device `spec` names (listed afresh); false if it isn't plugged in, or there's no libusb */
+static bool usb_info_of(struct machine *m, const char *spec, struct usbhost_info *out)
+{
+	struct usbhost_info list[UI_USB_DEVICES];
+	struct usbhost *h = usb_host(m);
+	unsigned n = h ? usbhost_list(h, list, UI_USB_DEVICES) : 0;
+	for (unsigned k = 0; k < n && k < UI_USB_DEVICES; k++)
+		if (usbhost_matches(&list[k], spec)) {
+			*out = list[k];
+			return true;
+		}
+	return false;
+}
+
 /*
  * Takes the host's device `spec` names into a free port (`port`: that one,
  * if free); false (and why, in the menu) if not, or not yet (it waits for
- * an administrator's password, if `ask`)
+ * an administrator's password, if `ask`; or the password is waited for, if `wait`)
  */
-static bool usb_take(struct machine *m, const char *spec, int port, bool ask)
+static bool usb_take(struct machine *m, const char *spec, int port, bool ask, bool wait)
 {
 	char err[400];
 	struct usbhost *h = usb_host(m);
@@ -2258,8 +2326,14 @@ static bool usb_take(struct machine *m, const char *spec, int port, bool ask)
 	struct usb_device *d = h ? usbhost_open(h, spec, &held, err, sizeof err) : NULL;
 	if (!h)
 		snprintf(err, sizeof err, "%s", m->usbhost_why);
-	if (!d && held)
-		d = usb_take_held(m, spec, port, ask, err, sizeof err);
+	if (!d && held) {
+		struct usbhost_info info;
+		char why[240];
+		if (usb_info_of(m, spec, &info) && usbhost_keyboard_refused(&info, why, sizeof why))
+			snprintf(err, sizeof err, "%s: %s", info.name[0] ? info.name : spec, why);  /* (no password for what's refused) */
+		else
+			d = usb_take_held(m, spec, port, ask, wait, err, sizeof err);
+	}
 	if (!d && !err[0]) {
 		snprintf(m->menu_status, sizeof m->menu_status, "Waiting for an administrator's password: macOS's own "
 			 "driver has the device");
@@ -2298,7 +2372,7 @@ static void usb_helper_poll(struct machine *m)
 	if (state == USBREMOTE_READY) {
 		printf("usb: Blue's USB helper has started\n");
 		for (unsigned k = 0; k < n; k++)
-			usb_take(m, waiting[k].spec, waiting[k].port, false);
+			usb_take(m, waiting[k].spec, waiting[k].port, false, false);
 	} else {
 		fprintf(stderr, "usb: Blue's USB helper didn't start: %s\n", why);
 		snprintf(m->menu_status, sizeof m->menu_status, "Not connected: %s (macOS's own driver keeps the device)",
@@ -2342,22 +2416,22 @@ static void usb_state(struct machine *m)
 		const struct usbhost_info *i = &m->usb_listed[k];
 		struct ui_usb_device *d = &u.dev[k];
 		snprintf(d->name, sizeof d->name, "%s", i->name[0] ? i->name : "(no name)");
-		snprintf(d->about, sizeof d->about, "%04x:%04x, %s", i->vendor, i->product, usb_speed_name(i->speed));
+		snprintf(d->about, sizeof d->about, "%04x:%04x, %s", i->vendor, i->product, usbhost_speed_name(i->speed));
 		bool taken = false;
+		char fast[200];
 		for (unsigned p = 0; p < OHCI_PORTS; p++) {
 			const struct usbhost_info *t = usb_host_info(ohci_device(&m->ohci, p));
 			taken |= t && !strcmp(t->id, i->id);
 		}
 		if (taken)
 			snprintf(d->why_not, sizeof d->why_not, "It's connected to the Mac");
-		else if (i->speed >= USB_SPEED_HIGH)
-			snprintf(d->why_not, sizeof d->why_not, "It's connected to your computer at %s, and the iMac's USB "
-				 "is 1.1: through a USB 1.1 hub, it would connect at full speed", usb_speed_name(i->speed));
+		else if (usbhost_too_fast(i, fast, sizeof fast) || usbhost_keyboard_refused(i, fast, sizeof fast))
+			snprintf(d->why_not, sizeof d->why_not, "%s", fast);
 		else if (!free_port)
 			snprintf(d->why_not, sizeof d->why_not, "Both of the Mac's USB ports are taken: disconnect one first");
 		else if (i->held && asking)
 			snprintf(d->why_not, sizeof d->why_not, "Blue is waiting for an administrator's password");
-		d->password = !taken && i->held && geteuid() != 0 && !helper;
+		d->password = !taken && i->held && !i->keyboard && geteuid() != 0 && !helper;
 	}
 	display_usb_state(m->display, &u);
 }
@@ -2388,7 +2462,7 @@ static void usb_poll(struct machine *m)
 		changed = true;
 		for (unsigned k = 0; k < OHCI_PORTS; k++) {
 			if (m->usb_lost[k][0] && !ohci_device(&m->ohci, k) && usbhost_matches(&info, m->usb_lost[k]) &&
-			    usb_take(m, info.id, (int)k, false)) {
+			    usb_take(m, info.id, (int)k, false, false)) {
 				m->usb_lost[k][0] = '\0';
 				break;
 			}
@@ -2400,13 +2474,18 @@ static void usb_poll(struct machine *m)
 	}
 }
 
-/* The devices the command line plugs in at startup: the test disk, and the host's */
+/*
+ * The devices the options plug in at startup: the test disk, and the host's. They're taken before the Mac's clock
+ * starts and waited for (`wait`): a device macOS's own drivers have needs Blue's USB helper, which needs an
+ * administrator's password, and a Mac that went on meanwhile would have it plugged in late (a startup disk, say, found
+ * after Mac OS looked). The password refused, the Mac starts without that device.
+ */
 static void usb_startup(struct machine *m, const struct nk_boot_options *opt)
 {
 	if (opt->usb_disk)
 		usb_test_disk(m, opt->usb_disk);
 	for (unsigned k = 0; k < opt->usbs; k++)
-		usb_take(m, opt->usb[k], -1, true);
+		usb_take(m, opt->usb[k], -1, !m->usb_declined, true);
 	m->menu_status[0] = '\0';
 }
 
@@ -3002,6 +3081,197 @@ static void mic_sync(struct machine *m, uint64_t now)
 	}
 }
 
+/* The host's USB devices, for Settings' Devices page, with those on the Mac's ports marked */
+static unsigned conf_usb_list(void *arg, struct launcher_usb *out, unsigned max, char *why, size_t why_size)
+{
+	struct machine *m = arg;
+	usb_list(m);
+	if (!m->usbhost)
+		snprintf(why, why_size, "%s", m->usbhost_why);
+	unsigned n = m->usb_listed_count < max ? m->usb_listed_count : max;
+	for (unsigned k = 0; k < n; k++) {
+		out[k] = (struct launcher_usb){ .info = m->usb_listed[k] };
+		for (unsigned p = 0; p < OHCI_PORTS; p++) {
+			const struct usbhost_info *on = usb_host_info(ohci_device(&m->ohci, p));
+			out[k].connected |= on && !strcmp(on->id, m->usb_listed[k].id);
+		}
+	}
+	return n;
+}
+
+/*
+ * The menu's Settings: the machine this run is of, to change (launcher.h). It's the saved machine, in the
+ * settings file, if that's what the run was started from (the launcher's Start, or `boot` with no
+ * options): what's chosen is kept. A run started with options is its own: it changes a copy.
+ */
+static void settings_start(struct machine *m, const struct nk_boot_options *opt)
+{
+	if (!opt->apply)                /* (nothing to start again: what's chosen couldn't be applied) */
+		return;
+	m->conf = calloc(1, sizeof *m->conf);
+	if (!m->conf)
+		return;
+	bool session = !opt->saved_machine || !m->settings_path[0];
+	struct settings *file = m->settings;
+	if (session) {
+		/* the machine as the options made it (without the empty CD-ROM drive a window has of its own) */
+		machinecfg_from_options(&m->running, opt, opt->rom_file, opt->share ? share_folder(opt->share) : NULL, true,
+					true);
+		if (opt->auto_cdrom && m->running.drives)
+			m->running.drives--;
+		settings_machine_absolute(&m->running);
+		m->conf_own = calloc(1, sizeof *m->conf_own);
+		if (!m->conf_own) {
+			free(m->conf);
+			m->conf = NULL;
+			return;
+		}
+		settings_init(m->conf_own);
+		m->conf_own->machine = m->running;
+		if (m->settings) {              /* (what was used lately isn't the machine's: the file's are shown, and added to) */
+			memcpy(m->conf_own->recents, m->settings->recents, sizeof m->settings->recents);
+			memcpy(m->conf_own->recent, m->settings->recent, sizeof m->settings->recent);
+		}
+		file = m->conf_own;
+	} else {
+		/* the saved machine is what the run was started from: what's changed is changed in it */
+		settings_machine_absolute(&m->settings->machine);
+		m->running = m->settings->machine;
+	}
+	launcher_attach(m->conf, file, session ? NULL : m->settings_path, session, &m->running, machinecfg_check, NULL);
+	launcher_usb_source(m->conf, conf_usb_list, m);
+}
+
+/* ... shown in the menu */
+static void settings_state(struct machine *m)
+{
+	if (!m->conf)
+		return;
+	struct ui_launcher ui;
+	m->conf->armed = m->apply_on_off;
+	launcher_describe(m->conf, &ui);
+	if (m->net.backend) {
+		ui.net_problem = false;
+		snprintf(ui.net_info, sizeof ui.net_info, "Mac OS has " NET_GUEST_ADDRESS ", and sees your computer as "
+			 NET_GATEWAY_ADDRESS " (" NET_DNS_ADDRESS " answers DNS). Since it started: %lu packets sent, %lu received.",
+			 m->net.sent, m->net.received);
+	} else if (m->net_why[0]) {
+		ui.net_problem = true;
+		snprintf(ui.net_info, sizeof ui.net_info, "%s", m->net_why);
+	}
+	if (ui.armed && !ui.pending) {          /* (what was to be applied was taken back: Mac OS's shutting down just ends the run) */
+		m->apply_on_off = m->conf->armed = ui.armed = false;
+	}
+	display_settings_state(m->display, &ui);
+}
+
+/*
+ * What Settings changed that needs no restart is made so at once: a host USB device the Mac connects at startup
+ * is connected, or let go of (`was` are the devices it had), and the ports forwarded to the guest are put in
+ * place again. What goes wrong is said in Settings.
+ */
+static void settings_live(struct machine *m, enum ui_launch_what what, const struct settings_usb *was, unsigned was_usbs)
+{
+	const struct settings_machine *now = &m->conf->file->machine;
+	if (what == UI_LAUNCH_USB_SET) {
+		for (unsigned k = 0; k < was_usbs; k++) {
+			if (settings_usb_find(now, was[k].spec) >= 0)
+				continue;
+			for (unsigned p = 0; p < OHCI_PORTS; p++) {
+				const struct usbhost_info *on = usb_host_info(ohci_device(&m->ohci, p));
+				if (on && usbhost_matches(on, was[k].spec)) {
+					m->usb_lost[p][0] = '\0';
+					usb_unplug(m, p, "");
+				}
+			}
+		}
+		for (unsigned k = 0; k < now->usbs; k++) {
+			bool had = false, on = false;
+			for (unsigned j = 0; j < was_usbs; j++)
+				had |= !strcasecmp(was[j].spec, now->usb[k].spec);
+			for (unsigned p = 0; p < OHCI_PORTS; p++) {
+				const struct usbhost_info *i = usb_host_info(ohci_device(&m->ohci, p));
+				on |= i && usbhost_matches(i, now->usb[k].spec);
+			}
+			if (had || on)
+				continue;
+			m->menu_status[0] = '\0';
+			if (!usb_take(m, now->usb[k].spec, -1, true, false) && m->menu_status[0])
+				snprintf(m->conf->news, sizeof m->conf->news, "%s", m->menu_status);
+		}
+		usb_list(m);
+	} else if ((what == UI_LAUNCH_FORWARD_ADD || what == UI_LAUNCH_FORWARD_REMOVE) && m->net.backend) {
+		struct net_forward f[NET_MAX_FORWARDS];
+		unsigned n = 0;
+		for (unsigned k = 0; k < now->forwards; k++)
+			if (machinecfg_forward_net(&now->forward[k], &f[n]))
+				n++;
+		forwards_set(m, f, n);
+		if (m->forward_why[0])
+			snprintf(m->conf->news, sizeof m->conf->news, "%s", m->forward_why);
+	}
+}
+
+/*
+ * Something done in Settings: made into the machine (and kept, if it's the saved one's), or the machine
+ * restarted with it, which is the end of the run (nk_boot() gives it to its caller to run again).
+ */
+static void settings_event(struct machine *m, const struct display_event *ev, uint64_t now)
+{
+	enum ui_launch_what what = (enum ui_launch_what)ev->button;
+	if (!m->conf)
+		return;
+	if (what != UI_LAUNCH_APPLY && what != UI_LAUNCH_APPLY_SHUTDOWN) {
+		struct settings_usb was[SETTINGS_USBS];
+		const unsigned was_usbs = m->conf->file->machine.usbs;
+		memcpy(was, m->conf->file->machine.usb, sizeof was);
+		launcher_do(m->conf, what, ev->x, ev->value, ev->path);
+		settings_live(m, what, was, was_usbs);
+		if (m->conf_own && m->settings && memcmp(m->settings->recent, m->conf_own->recent, sizeof m->settings->recent)) {
+			char err[1200];         /* (a run of options keeps no machine, but what it used lately is kept) */
+			memcpy(m->settings->recents, m->conf_own->recents, sizeof m->settings->recents);
+			memcpy(m->settings->recent, m->conf_own->recent, sizeof m->settings->recent);
+			if (m->settings_path[0])
+				settings_save(m->settings, m->settings_path, err, sizeof err);
+		}
+		return;
+	}
+	struct ui_launcher ui;
+	launcher_describe(m->conf, &ui);
+	if (!ui.can_start || !ui.pending)
+		return;
+	m->paused = false;
+	display_menu(m->display, false);
+	follow_cursor(m, now);
+	if (what == UI_LAUNCH_APPLY) {
+		m->apply = m->quit = true;
+		m->quit_why = "restarted to apply the settings";
+		printf("settings: restarting to apply what was chosen\n");
+	} else {
+		m->apply_on_off = true;         /* (as the menu's Shut down...: Mac OS asks, and the run ends when it's off) */
+		adb_power_key(&m->cuda.adb, true);
+		adb_power_key(&m->cuda.adb, false);
+		printf("settings: Mac OS is asked to shut down, and the Mac starts again with what was chosen\n");
+	}
+	fflush(stdout);
+}
+
+/* The window's own, chosen in the menu, kept with the machine's settings (the window has made them) */
+static void settings_window(struct machine *m, enum ui_action action)
+{
+	if (!m->conf)
+		return;
+	if (action >= UI_SCALE && action <= UI_SCALE_LAST)
+		launcher_do(m->conf, UI_LAUNCH_SCALE, 0, (int)(action - UI_SCALE), NULL);
+	else if (action == UI_STATUS_BAR)
+		launcher_do(m->conf, UI_LAUNCH_SWITCH, UI_SWITCH_STATUS_BAR, !launcher_switch(m->conf, UI_SWITCH_STATUS_BAR),
+			    NULL);
+	else if (action == UI_INTEGER_SCALE)
+		launcher_do(m->conf, UI_LAUNCH_SWITCH, UI_SWITCH_INTEGER_SCALE,
+			    !launcher_switch(m->conf, UI_SWITCH_INTEGER_SCALE), NULL);
+	m->conf->news[0] = '\0';
+}
+
 /* What the menu shows: whether the mouse will be captured when the guest resumes, and news */
 static void menu_state(struct machine *m)
 {
@@ -3013,6 +3283,7 @@ static void menu_state(struct machine *m)
 	mic_state(m);
 	modem_state(m);
 	usb_state(m);
+	settings_state(m);
 	display_tools_state(m->display, m->tools_offer, install_unofferable(&m->install));
 }
 
@@ -3046,6 +3317,19 @@ static void screenshot(struct machine *m)
 	}
 }
 
+/* A file put in a drive from the menu: among those used lately, as the launcher's choices are (kept in the file) */
+static void remember_image(struct machine *m, enum settings_recent_kind kind, const char *path)
+{
+	char err[1200];
+	if (!m->settings)
+		return;
+	settings_recent_add(m->settings, kind, path);
+	if (m->conf_own)                        /* (a run of options has a machine of its own, and these are shown from it) */
+		settings_recent_add(m->conf_own, kind, path);
+	if (m->settings_path[0])
+		settings_save(m->settings, m->settings_path, err, sizeof err);
+}
+
 /*
  * An image from the window, dropped on it or chosen with a drive's
  * Insert... in the menu (`want`; NULL `path`: the host has no file
@@ -3056,6 +3340,8 @@ static void window_image(struct machine *m, const char *path, struct disk *want,
 	bool in = false;
 	if (path)
 		in = drive_insert(m, path, DRIVES_ANY, want);
+	if (in)
+		remember_image(m, want == &m->floppy ? SETTINGS_RECENT_FLOPPY : SETTINGS_RECENT_CDROM, path);
 	else
 		snprintf(m->menu_status, sizeof m->menu_status, "Drop an image on the window to put it in the %s",
 			 drive_name(m, want));
@@ -3226,7 +3512,7 @@ static void menu_action(struct machine *m, enum ui_action action, const char *pa
 		} else if (action >= UI_USB_CONNECT && action <= UI_USB_CONNECT_LAST &&
 			   (unsigned)(action - UI_USB_CONNECT) < m->usb_listed_count) {
 			m->menu_status[0] = '\0';
-			usb_take(m, m->usb_listed[action - UI_USB_CONNECT].id, -1, true);
+			usb_take(m, m->usb_listed[action - UI_USB_CONNECT].id, -1, true, false);
 		}
 		if (action >= UI_EJECT && action <= UI_EJECT_LAST && m->menu_drives[action - UI_EJECT])
 			drive_eject(m, m->menu_drives[action - UI_EJECT]);
@@ -3555,6 +3841,8 @@ static void display_input(struct machine *m, uint64_t now)
 			m->paused = !m->paused;
 			follow_cursor(m, now);          /* (paused: the pointer goes) */
 			m->menu_status[0] = '\0';
+			if (m->conf)
+				m->conf->news[0] = '\0';
 			if (m->paused)
 				usb_list(m);
 			menu_state(m);
@@ -3566,8 +3854,16 @@ static void display_input(struct machine *m, uint64_t now)
 		case DISPLAY_EVENT_MENU_ACTION:
 			if (ev.action == UI_PAD_EDIT)
 				pad_edit(m, &ev);
-			else
+			else if (ev.action == UI_LAUNCH) {
+				settings_event(m, &ev, now);
+				menu_state(m);
+			} else if (ev.action == UI_STATUS_BAR || ev.action == UI_INTEGER_SCALE ||
+				   (ev.action >= UI_SCALE && ev.action <= UI_SCALE_LAST)) {
+				settings_window(m, ev.action);
+				menu_state(m);
+			} else {
 				menu_action(m, ev.action, ev.path, now);
+			}
 			break;
 		/* (a script drives scripted runs: the host's input would change what they do) */
 		case DISPLAY_EVENT_KEY:
@@ -4033,11 +4329,22 @@ static void script_run(struct machine *m, struct script *s)
  * Finder laying out the desktop again, is no quick thing). Each size is
  * asked for once, so a mode chosen in Mac OS afterwards stands (and the
  * window follows it).
+ *
+ * The screen starts over at Mac OS's own size at a restart, and the window's
+ * has been asked for by then, so the size it had while the helper ran is
+ * kept (follow_w and follow_h, not while a size is waiting to be asked for
+ * or switched to), and asked for again once the helper runs again
+ * (restart_machine()). The helper may have quit by then (Mac OS asks it to,
+ * shutting down), which is why it isn't asked.
  */
 #define RESIZE_SETTLE_NS 300000000u
 
 static void follow_window(struct machine *m)
 {
+	if (m->helper.running && !m->want_w && m->video.request < 0 && m->video.switching < 0) {
+		m->follow_w = video_width(&m->video);
+		m->follow_h = video_height(&m->video);
+	}
 	if (!m->want_w || !m->helper.running || m->video.switching >= 0 ||
 	    (m->want_ns && host_ns() - m->want_ns < RESIZE_SETTLE_NS))
 		return;
@@ -5954,6 +6261,13 @@ static int restart_machine(struct machine *m, struct nk_boot_options *opt)
 	m->want_w = old.want_w;
 	m->want_h = old.want_h;
 	m->want_ns = old.want_ns;
+	m->follow_w = old.follow_w;
+	m->follow_h = old.follow_h;
+	if (!m->want_w && m->follow_w) {        /* (a size waiting is the window's latest) */
+		m->want_w = m->follow_w;        /* (the screen starts over: the window's size, once the helper runs) */
+		m->want_h = m->follow_h;
+		m->want_ns = 0;
+	}
 	m->display = old.display;
 	m->window_follows = old.window_follows;
 	m->hw_cursor = old.hw_cursor;
@@ -5973,6 +6287,10 @@ static int restart_machine(struct machine *m, struct nk_boot_options *opt)
 	m->settings = old.settings;
 	memcpy(m->settings_path, old.settings_path, sizeof m->settings_path);
 	m->tools_offer = old.tools_offer;
+	m->conf = old.conf;             /* (it points at `running`, which is in this machine as it was in the last) */
+	m->conf_own = old.conf_own;
+	m->running = old.running;
+	m->apply_on_off = old.apply_on_off;
 	if (old.prompting && old.prompt_news)   /* (the installer's news stays: Mac OS restarting is in it) */
 		m->prompting = m->prompt_news = true;
 	else if (old.prompting)
@@ -6042,9 +6360,12 @@ static struct gpu *open_gpu(const struct nk_boot_options *opt)
 int nk_boot(const struct rom *rom, const struct nk_boot_options *options)
 {
 	static struct machine m;
+	static struct usbremote *kept_usb_helper;       /* (the one a run that's applying settings leaves for the next) */
 	struct nk_boot_options run = *options, *opt = &run;    /* (a restart may change where the ROM file comes from) */
 
 	memset(&m, 0, sizeof m);
+	m.usb_helper = kept_usb_helper;
+	kept_usb_helper = NULL;
 	m.rom = rom;
 	m.ram_size = opt->ram_size;
 	m.realtime = opt->realtime;
@@ -6072,11 +6393,8 @@ int nk_boot(const struct rom *rom, const struct nk_boot_options *options)
 	if (!m.settings)
 		return 1;
 	settings_init(m.settings);
-	if (opt->settings && strcmp(opt->settings, "none"))
-		snprintf(m.settings_path, sizeof m.settings_path, "%s", opt->settings);
-	else if (!opt->settings && opt->window && opt->realtime && !opt->input_script &&
-		 !settings_default_path(m.settings_path, sizeof m.settings_path))
-		m.settings_path[0] = '\0';
+	settings_run_path(opt->settings, opt->window, opt->realtime, opt->input_script != NULL, m.settings_path,
+			  sizeof m.settings_path);
 	if (m.settings_path[0]) {
 		char err[1200];
 		if (settings_load(m.settings, m.settings_path, err, sizeof err)) {
@@ -6139,6 +6457,7 @@ int nk_boot(const struct rom *rom, const struct nk_boot_options *options)
 	}
 	m.wheel.enabled |= opt->window && opt->realtime && !m.scripted;
 
+	usb_startup(&m, opt);           /* (before the Mac's clock starts: the password for a device may take a while) */
 	m.start_ns = host_ns();
 	m.idle_sleep = opt->realtime && !opt->no_idle;
 	if (opt->realtime && !opt->no_fast_start)
@@ -6162,11 +6481,12 @@ int nk_boot(const struct rom *rom, const struct nk_boot_options *options)
 			free(text);
 		}
 	}
+	if (m.display && opt->realtime && !m.scripted)
+		settings_start(&m, opt);
 	m.tools_offer = opt->window;
 	for (size_t k = 0; k < script.count; k++)
 		m.tools_offer |= strcmp(script.ev[k].cmd, "tools") == 0;
 	tools_startup(&m, opt);
-	usb_startup(&m, opt);
 
 	struct ppc_cpu *cpu = &m.cpu;
 	const char *why = NULL;
@@ -6490,6 +6810,11 @@ int nk_boot(const struct rom *rom, const struct nk_boot_options *options)
 		}
 	}
 
+	/* what the menu's Settings chose, to be run again: when it said so, or when Mac OS has shut down as it asked */
+	const bool applying = m.conf && opt->apply &&
+			      (m.apply || (m.apply_on_off && (m.rtas.power_off || m.cuda.power_off)));
+	if (applying)
+		*opt->apply = m.conf->file->machine;
 	if (blue_running(&m))
 		printf("stopped: %s (%s context)\n", why, m.system ? "system" : "native");
 	else
@@ -6614,7 +6939,10 @@ int nk_boot(const struct rom *rom, const struct nk_boot_options *options)
 			fclose(f);
 	}
 	stop_machine(&m);
-	usbremote_stop(m.usb_helper);
+	if (applying && m.usb_helper && usb_helper_is(&m, USBREMOTE_READY))
+		kept_usb_helper = m.usb_helper;         /* (the Mac starts again at once, with its devices: the password's asked for once) */
+	else
+		usbremote_stop(m.usb_helper);
 	usbhost_stop(m.usbhost);
 	gpu_close(m.gpu);
 	if (m.wav) {
@@ -6640,5 +6968,10 @@ int nk_boot(const struct rom *rom, const struct nk_boot_options *options)
 	display_close(m.display);
 	free(script.ev);
 	clip_free(&m.clip);
-	return 0;
+	if (m.conf) {
+		launcher_free(m.conf);
+		free(m.conf);
+		free(m.conf_own);
+	}
+	return applying ? NK_APPLY : 0;
 }

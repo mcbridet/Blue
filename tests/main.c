@@ -60,6 +60,9 @@ int main(int argc, char **argv)
 		{ "startup", test_startup },
 		{ "priv", test_priv },
 		{ "welcome", test_welcome },
+		{ "ui", test_ui },
+		{ "launcher", test_launcher },
+		{ "browser", test_browser },
 	};
 
 	env_renamed("blue-tests");

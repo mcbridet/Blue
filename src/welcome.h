@@ -1,19 +1,16 @@
 /*
- * What Blue shows when it has no Mac to show: opened with nothing to do
- * and no terminal to say so in (Blue.app or the AppImage double-clicked),
- * a window saying that Blue is started from the command line for now, with
- * the command for this copy of it; and when `boot` finds no Mac OS startup
- * disk, why, over a black screen (the Mac's, with nothing to start). Each
- * until Quit, with a Copy Command button where there's a command to copy.
+ * What Blue shows when `boot` finds no Mac OS startup disk and has no
+ * terminal to say so in: why, over a black screen (the Mac's, with nothing
+ * to start), until Quit, with a Copy Command button where there's a
+ * command to copy. The words for it, how to run this copy of Blue from a
+ * terminal, and Blue's desktop, which the launcher (launcher.h) shows
+ * where there's no Mac too.
  */
 #ifndef BLUE_WELCOME_H
 #define BLUE_WELCOME_H
 
 #include <stdbool.h>
 #include <stddef.h>
-
-/* The exit status; -1 if no window could be opened */
-int welcome(void);
 
 /*
  * How to run this copy of Blue from a terminal: its path, quoted if need
@@ -45,6 +42,11 @@ struct welcome_boot {
  * start (`command` empty).
  */
 void welcome_no_startup(const struct welcome_boot *b, char *text, size_t text_len, char *command, size_t command_len);
+
+struct display;
+
+/* Blue's desktop, as the window shows it where there's no Mac (a frame of this size, as a screen of the window's own) */
+void welcome_background(struct display *d, unsigned width, unsigned height);
 
 /*
  * Shows that text over a black screen, with Copy Command if there's a

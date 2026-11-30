@@ -45,7 +45,8 @@ src/      be.h, lzss.c, rom.c + parcels.c, mem.c (flat 4 GB guest space, its pag
           drawing, in software and with OpenGL, and presenting), display.c (SDL2
           window, on the main thread, and what the Mac hands it), density.c (displays'
           pixels per inch, for its scale), ui.cpp (its menu and prompts, with Dear ImGui),
-          chooser.c, chooser_mac.m (the host's file chooser, for the menu's Insert...),
+          browser.c (Blue's own file browser: its model; ui.cpp draws it), chooser.c, chooser_mac.m
+          (the host's file chooser, kept for BLUE_CHOOSER=host),
           menubar_mac.m (Blue's menu bar on macOS, without SDL's shortcuts), audio.c (SDL2 sound, and the microphone), mic.c (sound input:
           the host's microphone or a WAV file, opened while Mac OS records), mic_mac.m (macOS's
           microphone permission), png.c,

@@ -223,6 +223,21 @@ void test_usbhost(void)
 	CHECK(usbhost_matches(&info[1], "1-4"));
 	CHECK(!strcmp(info[2].id, "1-6"));
 	CHECK_EQ(info[2].speed, USB_SPEED_LOW);
+	/* the listing says which is a keyboard (the helper won't take one macOS's driver has) and which is too fast for the iMac */
+	CHECK(info[2].keyboard && !info[0].keyboard && !info[1].keyboard);
+	char why[240];
+	CHECK(!usbhost_keyboard_refused(&info[2], why, sizeof why));    /* (macOS's driver doesn't have it: it's taken as it is) */
+	struct usbhost_info macs = info[2];
+	macs.held = true;
+	CHECK(usbhost_keyboard_refused(&macs, why, sizeof why) == (geteuid() != 0));
+	if (geteuid() != 0)
+		CHECK(strstr(why, "keyboard") && strstr(why, "sudo"));
+	macs = info[0];
+	macs.held = true;
+	CHECK(!usbhost_keyboard_refused(&macs, why, sizeof why));       /* (a disk) */
+	CHECK(usbhost_too_fast(&info[1], why, sizeof why) && strstr(why, "high speed") && strstr(why, "1.1"));
+	CHECK(!usbhost_too_fast(&info[0], why, sizeof why) && !usbhost_too_fast(&info[2], why, sizeof why));
+	CHECK(!strcmp(usbhost_speed_name(USB_SPEED_LOW), "low speed") && !strcmp(usbhost_speed_name(USB_SPEED_SUPER), "super speed"));
 	struct usb_device *k = usbhost_open(h, "05ac:0201", NULL, err, sizeof err);     /* (a keyboard) */
 	CHECK(k != NULL);
 	if (k)

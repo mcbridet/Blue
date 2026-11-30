@@ -17,6 +17,7 @@ extern "C" {
 #include "pad.h"
 
 struct ui;
+struct browser;
 
 struct ui_rect {                        /* (an SDL_Rect) */
 	int x, y, w, h;
@@ -35,9 +36,16 @@ struct ui_renderer {
 	int (*RenderGeometryRaw)(void *renderer, void *texture, const float *xy, int xy_stride, const void *color,
 				 int color_stride, const float *uv, int uv_stride, int vertices, const void *indices,
 				 int count, int index_size);
+	/* the host's clipboard, for the text fields' copy and paste (any may be NULL: they have a clipboard of their own then) */
+	char *(*GetClipboardText)(void);
+	int (*SetClipboardText)(const char *text);
+	void (*Free)(void *memory);
 };
 
-enum ui_key { UI_KEY_TAB, UI_KEY_LEFT, UI_KEY_RIGHT, UI_KEY_UP, UI_KEY_DOWN, UI_KEY_SPACE, UI_KEY_ENTER };
+enum ui_key { UI_KEY_TAB, UI_KEY_LEFT, UI_KEY_RIGHT, UI_KEY_UP, UI_KEY_DOWN, UI_KEY_SPACE, UI_KEY_ENTER,
+	      /* (for text fields, and the file browser) */
+	      UI_KEY_ESCAPE, UI_KEY_BACKSPACE, UI_KEY_DELETE, UI_KEY_HOME, UI_KEY_END, UI_KEY_PAGE_UP, UI_KEY_PAGE_DOWN,
+	      UI_KEY_A, UI_KEY_C, UI_KEY_V, UI_KEY_X };
 
 #define UI_DRIVES 5                     /* drives with removable media: the floppy drive, CD-ROM drives */
 #define UI_USB_PORTS 2                  /* the Mac's USB ports */
@@ -65,7 +73,9 @@ enum ui_action { UI_NONE, UI_RESUME, UI_RESTART, UI_SHUT_DOWN, UI_SCREENSHOT, UI
 		 UI_USB_DISCONNECT,             /* (+ the Mac's port: 0 or 1) */
 		 UI_USB_DISCONNECT_LAST = UI_USB_DISCONNECT + UI_USB_PORTS - 1,
 		 UI_USB_CONNECT,                /* (+ the host's device's number in the menu's list) */
-		 UI_USB_CONNECT_LAST = UI_USB_CONNECT + UI_USB_DEVICES - 1 };
+		 UI_USB_CONNECT_LAST = UI_USB_CONNECT + UI_USB_DEVICES - 1,
+		 UI_LAUNCH,                     /* (the launcher's, or the menu's Settings: ui_launch_event() says what) */
+		 UI_INTEGER_SCALE };            /* (whole-number scaling only, or not: the window's) */
 
 /* What becomes of the mouse after the menu */
 enum ui_mouse {
@@ -143,6 +153,144 @@ struct ui_pad_edit {
 	struct pad_switch action;
 };
 
+/*
+ * The launcher: the window before there's a Mac, where the machine to start
+ * is chosen. It shows an ui_launcher, and what's done in it comes back as
+ * UI_LAUNCH, with a ui_launch_event(): the chosen file, folder or place
+ * for a new disk (the host's chooser) comes with it from the window.
+ */
+#define UI_LAUNCH_DRIVES 4              /* (NK_MAX_DISKS: the shared folder's counts as one) */
+#define UI_LAUNCH_FLOPPIES 16           /* (NK_MAX_FLOPPIES) */
+
+enum ui_launch_what {
+	UI_LAUNCH_QUIT,
+	UI_LAUNCH_START,
+	UI_LAUNCH_ADD_DISK,             /* a disk image, to choose */
+	UI_LAUNCH_ADD_CDROM,            /* a CD image, to choose */
+	UI_LAUNCH_ADD_EMPTY_CDROM,
+	UI_LAUNCH_CHANGE,               /* index: another image for that drive, to choose */
+	UI_LAUNCH_REMOVE,               /* index: that drive */
+	UI_LAUNCH_ADD_FLOPPY,           /* a floppy image, to choose */
+	UI_LAUNCH_REMOVE_FLOPPIES,
+	UI_LAUNCH_SHARE,                /* a folder to share, to choose */
+	UI_LAUNCH_REMOVE_SHARE,
+	UI_LAUNCH_RAM,                  /* value: megabytes */
+	UI_LAUNCH_SCALE,                /* value: 0 for Auto, else 1 to 4 */
+	UI_LAUNCH_SWITCH,               /* index: which (ui_launch_switch), value: 1 (on) or 0 */
+	UI_LAUNCH_NEW_DISK,             /* value: its size in megabytes; where it goes is to choose */
+	UI_LAUNCH_APPLY,                /* (Settings in a run) restart now, with the machine chosen */
+	UI_LAUNCH_APPLY_SHUTDOWN,       /* ... or when Mac OS has shut down, which it's asked to */
+	UI_LAUNCH_CHOOSE_FILE,          /* index: which file (ui_launch_file): to choose */
+	UI_LAUNCH_SET_FILE,             /* index: which; text: its path, typed ("": none) */
+	UI_LAUNCH_MACHINE_SWITCH,       /* text: the name of the machine to be the one chosen */
+	UI_LAUNCH_MACHINE_NEW,          /* text: the name of a machine with nothing in it yet, which is then the one chosen */
+	UI_LAUNCH_MACHINE_DUPLICATE,    /* text: the name of a copy of the one chosen, which it then is */
+	UI_LAUNCH_MACHINE_RENAME,       /* text: the one chosen's new name */
+	UI_LAUNCH_MACHINE_DELETE,       /* the one chosen, with no image of its taken away; another is the one chosen */
+	UI_LAUNCH_FORWARD_ADD,          /* text: "PROTO [ADDRESS:]HOSTPORT GUESTPORT": a host port for the Mac to serve on */
+	UI_LAUNCH_FORWARD_REMOVE,       /* index: that forwarded port */
+	UI_LAUNCH_MODEM_LISTEN,         /* text: "[ADDRESS:]PORT" the modem answers calls on ("": none) */
+	UI_LAUNCH_USB_SET,              /* text: a device's spec (a row's), value: 1 to connect it at startup, 0 not to */
+	UI_LAUNCH_USB_REFRESH,          /* the host's USB devices, listed again */
+};
+
+/* The Files page's: files of the machine's that aren't drives */
+enum ui_launch_file { UI_FILE_ROM, UI_FILE_NVRAM, UI_FILE_PHONEBOOK, UI_FILES };
+
+#define UI_LAUNCH_FORWARDS 16           /* (SETTINGS_FORWARDS) */
+#define UI_LAUNCH_USBS 16               /* the devices the Devices page lists: the host's, and the Mac's that aren't plugged in */
+#define UI_LAUNCH_LISTEN 64             /* (SETTINGS_LISTEN) */
+#define UI_MACHINES 16                  /* (SETTINGS_MACHINES) */
+#define UI_MACHINE_NAME 64              /* (SETTINGS_NAME) */
+#define UI_RECENT_KINDS 4               /* (SETTINGS_RECENTS) */
+#define UI_RECENTS 8                    /* (SETTINGS_RECENT) */
+#define UI_RECENT_PATH 512              /* (a longer path isn't offered again) */
+
+enum ui_launch_switch {
+	UI_SWITCH_INTEGER_SCALE, UI_SWITCH_STATUS_BAR, UI_SWITCH_NET, UI_SWITCH_MODEM, UI_SWITCH_SOUND, UI_SWITCH_GPU,
+	UI_SWITCH_NVRAM,
+	UI_SWITCHES
+};
+
+#define UI_LAUNCH_TEXT 1024             /* the longest text of an event: a path */
+
+struct ui_launch_event {
+	enum ui_launch_what what;
+	int index, value;
+	char text[UI_LAUNCH_TEXT];      /* (UI_LAUNCH_SET_FILE's) */
+};
+
+/* A drive's, a floppy's or the shared folder's image: where it is, and whether it's there */
+struct ui_launch_item {
+	bool cdrom;
+	bool missing;                   /* the file isn't there */
+	char name[96];                  /* its name ("": an empty CD-ROM drive) */
+	char where[160];                /* the folder it's in */
+};
+
+/* A host port forwarded to the Mac's */
+struct ui_launch_forward {
+	bool udp;
+	char address[16];               /* "127.0.0.1" (this computer only), "0.0.0.0" (every address) or another */
+	unsigned host_port, guest_port;
+};
+
+/* A USB device in the Devices page's list: one of the host's, or one the Mac connects at startup that isn't plugged in */
+struct ui_launch_usb {
+	char spec[24];                  /* what it's set by (VID:PID, or where it's plugged in, as the machine has it) */
+	char name[96];
+	char about[64];                 /* "046d:c077, full speed" ("": not plugged in) */
+	char why_not[200];              /* why it can't be chosen ("": it can) */
+	bool present;                   /* it's plugged in to the host */
+	bool saved;                     /* the Mac connects it at startup */
+	bool connected;                 /* it's on one of the Mac's ports now (a run's) */
+	bool password;                  /* macOS's own driver has it: it asks for an administrator's password */
+};
+
+struct ui_launcher {
+	unsigned drives;
+	struct ui_launch_item drive[UI_LAUNCH_DRIVES];
+	bool drives_full;               /* no room for another (the shared folder takes one) */
+	unsigned floppies;
+	struct ui_launch_item floppy[UI_LAUNCH_FLOPPIES];
+	bool share;                     /* a folder is shared: */
+	struct ui_launch_item folder;
+	unsigned ram_mb;
+	int scale;                      /* 0: Auto, else 1 to 4 */
+	bool on[UI_SWITCHES];
+	bool can_start;
+	char status[400];               /* what the Mac starts up from, or why it can't */
+	char kept[400];                 /* where the machine is kept, or why it isn't */
+	char disks[512];                /* the folder Blue puts new disks in ("": none) */
+	/* the machines there are: the one chosen first, then the others by name */
+	unsigned machines;
+	char machine[UI_MACHINES][UI_MACHINE_NAME];
+	bool machines_edit;             /* ... they can be changed between, made, renamed and deleted (not in a run) */
+	/* what was used lately that's still there, the newest first, for the file browser (settings.h's kinds: disks, CDs, floppies, folders) */
+	unsigned recents[UI_RECENT_KINDS];
+	char recent[UI_RECENT_KINDS][UI_RECENTS][UI_RECENT_PATH];
+	/* the Devices page: the ports forwarded, the modem's address, the USB devices, and how the network is */
+	unsigned forwards;
+	struct ui_launch_forward forward[UI_LAUNCH_FORWARDS];
+	char modem_listen[UI_LAUNCH_LISTEN];    /* "[ADDRESS:]PORT" calls come in on ("": none) */
+	unsigned usbs;
+	struct ui_launch_usb usb[UI_LAUNCH_USBS];
+	unsigned usbs_saved;            /* ... how many the Mac connects at startup (it has two ports) */
+	char usb_why[240];              /* why there are no host devices to list ("": there may be) */
+	char net_info[400];             /* the Mac's network, in words */
+	bool net_problem;               /* ... and it isn't working, or off (shown as a problem) */
+	char file[UI_FILES][UI_LAUNCH_TEXT];    /* the Files page's paths ("": none) */
+	bool file_missing[UI_FILES];    /* ... one that isn't there (a keep for NVRAM needn't be) */
+	/* Settings, in a run: */
+	bool running;                   /* it's that (the window's scale, whole-number scaling and status bar are the run's own) */
+	bool pending;                   /* what's chosen needs a restart to apply */
+	bool armed;                     /* ... which waits for Mac OS to shut down */
+	char news[400];                 /* what the last thing done said ("": nothing) */
+};
+
+/* What was done in it (after ui_draw() gave UI_LAUNCH) */
+void ui_launch_event(const struct ui *u, struct ui_launch_event *out);
+
 /* The status bar's lights (the microphone's only while it's open) */
 enum ui_led { UI_LED_CPU, UI_LED_DISK, UI_LED_CDROM, UI_LED_FLOPPY, UI_LED_NET, UI_LED_MIC, UI_LEDS };
 
@@ -186,6 +334,13 @@ struct ui_state {
 	const char *modem;
 	bool modem_call;
 	const struct ui_usb *usb;       /* USB: the Mac's ports and the host's devices, or NULL (not shown) */
+	/* the launcher, in the window's place (no menu, no status bar), or NULL */
+	const struct ui_launcher *launcher;
+	/* the menu's Settings: the machine the run is of, to change (NULL: none) */
+	const struct ui_launcher *settings;
+	bool integer;                   /* ... the window scales by whole numbers only */
+	/* the file browser, over whatever else is shown (NULL: none): the window's, which ui_draw() uses and changes */
+	struct browser *browser;
 };
 
 #define UI_STATUS_BAR_HEIGHT 24         /* in the window's units */
@@ -198,6 +353,14 @@ void ui_mouse_move(struct ui *u, float x, float y);
 void ui_mouse_button(struct ui *u, int button, bool down);      /* (0: primary) */
 void ui_mouse_wheel(struct ui *u, float dx, float dy);
 void ui_key(struct ui *u, enum ui_key key, bool down);    /* (Enter: the default button; Space: the focused one) */
+void ui_text(struct ui *u, const char *utf8);             /* typed text: for the field being edited */
+void ui_modifiers(struct ui *u, bool shift, bool ctrl, bool alt, bool super);
+
+/*
+ * Whether keys are the window's boxes' and not the menu's: a text field is being edited, or a box that Esc
+ * closes (the file browser, a dialog) is open. (Esc is then the box's, not the menu's close.)
+ */
+bool ui_wants_keys(const struct ui *u);
 
 /* Whether the menu waits for a key to give a controller's button (any key then: ui_capture_key(), an ADB key's) */
 bool ui_capturing(const struct ui *u);

@@ -34,8 +34,7 @@ and USB devices passed through, install them:
 | Debian, Ubuntu | `sudo apt install libsdl2-2.0-0 libslirp0 libusb-1.0-0` |
 | Fedora | `sudo dnf install SDL2 libslirp libusb1` |
 
-The menu (F12) needs SDL 2.0.18 or later. On Linux, Insert... in the menu
-uses zenity or kdialog, if one is installed; the 3D engine and OpenGL draw
+The menu (F12) needs SDL 2.0.18 or later. The 3D engine and OpenGL draw
 on the GPU with OpenGL 3.3, and in software without it. `build/blue
 --version` says which SDL2, libslirp and libusb Blue finds, and where.
 
@@ -140,9 +139,9 @@ and earlier), or, once macOS has refused it, click Open Anyway in System
 Settings > Privacy & Security (macOS 15 and later). After that it opens
 from the Finder or Terminal. (`xattr -dr com.apple.quarantine
 /Applications/Blue.app` does the same from Terminal.) Opened from the
-Finder, Blue shows a small window: it's started from the command line for
-now (a launcher is coming: see [roadmap.md](roadmap.md)), with the command for this copy
-of it and a button that copies it. In Terminal, Blue is
+Finder, Blue opens its launcher, a window for choosing the Mac's disks and
+CDs (see the [README](../README.md#opening-blue-from-the-desktop)). In
+Terminal, Blue is
 `/Applications/Blue.app/Contents/MacOS/blue`, with the commands and
 options in the [README](../README.md#command-line-reference); a link to it in your PATH works too (`ln -s
 /Applications/Blue.app/Contents/MacOS/blue /usr/local/bin/blue`).
@@ -154,8 +153,8 @@ FUSE, for which it needs `fusermount` (the `fuse` or `fuse3` package, which
 most desktops have; not libfuse2); without FUSE, in a container say,
 `./Blue-x86_64.AppImage --appimage-extract-and-run boot ...` unpacks it into
 a temporary directory each time instead (or `--appimage-extract` once, then
-`squashfs-root/AppRun boot ...`). Opened from a file manager it shows the
-same window as the app on macOS. It holds Blue's desktop entry and icons,
+`squashfs-root/AppRun boot ...`). Opened from a file manager it opens the
+same launcher as the app on macOS. It holds Blue's desktop entry and icons,
 for AppImage integration tools (AppImageLauncher, Gear Lever).
 
 ## What's in the packages

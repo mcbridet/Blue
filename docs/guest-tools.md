@@ -97,7 +97,10 @@ size in the display's pixels over the window's scale, see [the window's
 scale](window.md#the-scale); while it's being dragged, the window scales the screen), and the
 Finder lays out the desktop again. A
 resolution chosen in Mac OS (Monitors & Sound, or the Control Strip)
-resizes the window instead. Without it, the window scales the
+resizes the window instead. Mac OS starts a restart over at its own
+resolution, so Blue goes back to the size the screen had once
+Enhancements runs again (a window resized meanwhile asks for its own).
+Without it, the window scales the
 screen. It
 also shares the clipboard ([below](#the-clipboard)), and makes the
 scroll wheel scroll ([below](#the-scroll-wheel)). One installed by a

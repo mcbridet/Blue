@@ -595,7 +595,10 @@ static void *starter(void *arg)
 {
 	struct usbremote *r = arg;
 	char why[USBPROTO_WHY] = "";
-	int fd = getenv("BLUE_USB_HELPER_TEST") ? spawn(r, why, sizeof why) : ask(r, why, sizeof why);
+	const char *test = getenv("BLUE_USB_HELPER_TEST");
+	if (test && atoi(test) > 1)             /* (a test's: the helper is slow to be ready, as a password is slow to be given) */
+		usleep((useconds_t)atoi(test) * 1000);
+	int fd = test ? spawn(r, why, sizeof why) : ask(r, why, sizeof why);
 	bool ok = fd >= 0 && hello(r, fd, why, sizeof why);
 	pthread_mutex_lock(&r->lock);
 	r->fd = fd;
@@ -608,6 +611,7 @@ static void *starter(void *arg)
 	}
 	r->state = ok ? USBREMOTE_READY : USBREMOTE_FAILED;
 	snprintf(r->why, sizeof r->why, "%s", why);
+	pthread_cond_broadcast(&r->cond);       /* (usbremote_wait()) */
 	pthread_mutex_unlock(&r->lock);
 	if (abandoned)
 		remote_free(r);
@@ -672,6 +676,26 @@ enum usbremote_state usbremote_state(struct usbremote *r, char *why, size_t size
 		snprintf(why, size, "%s", s == USBREMOTE_FAILED ? r->why : "");
 	pthread_mutex_unlock(&r->lock);
 	return s;
+}
+
+enum usbremote_state usbremote_wait(struct usbremote *r, unsigned ms, char *why, size_t size)
+{
+	struct timeval began;
+	gettimeofday(&began, NULL);
+	pthread_mutex_lock(&r->lock);
+	while (r->state == USBREMOTE_ASKING) {
+		struct timeval now;
+		gettimeofday(&now, NULL);
+		long waited = (long)(now.tv_sec - began.tv_sec) * 1000 + (now.tv_usec - began.tv_usec) / 1000;
+		if (ms && waited >= (long)ms)
+			break;
+		struct timespec until = { now.tv_sec, (long)now.tv_usec * 1000 + 100 * 1000000L };   /* (looks again every 100 ms) */
+		until.tv_sec += until.tv_nsec / 1000000000L;
+		until.tv_nsec %= 1000000000L;
+		pthread_cond_timedwait(&r->cond, &r->lock, &until);
+	}
+	pthread_mutex_unlock(&r->lock);
+	return usbremote_state(r, why, size);
 }
 
 void usbremote_stop(struct usbremote *r)

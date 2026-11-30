@@ -1,5 +1,6 @@
 #include "settings.h"
 
+#include <arpa/inet.h>
 #include <ctype.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -30,10 +31,99 @@ bool settings_default_path(char *out, size_t size)
 #endif
 }
 
+void settings_machine_init(struct settings_machine *m)
+{
+	memset(m, 0, sizeof *m);
+	m->gpu = m->net = m->modem = m->sound = m->status_bar = m->integer_scale = m->scale = -1;
+}
+
 void settings_init(struct settings *s)
 {
 	memset(s, 0, sizeof *s);
 	s->all = pad_default_map;
+	settings_machine_init(&s->machine);
+}
+
+void settings_run_path(const char *option, bool window, bool realtime, bool scripted, char *out, size_t size)
+{
+	out[0] = '\0';
+	if (option && strcmp(option, "none"))
+		snprintf(out, size, "%s", option);
+	else if (!option && window && realtime && !scripted && !settings_default_path(out, size))
+		out[0] = '\0';
+}
+
+bool settings_machine_given(const struct settings_machine *m)
+{
+	return m->ram_mb || m->rom[0] || m->nvram[0] || m->share[0] || m->phonebook[0] || m->gpu >= 0 || m->net >= 0 ||
+	       m->modem >= 0 || m->sound >= 0 || m->status_bar >= 0 || m->integer_scale >= 0 || m->scale >= 0 ||
+	       m->drives || m->floppies || m->forwards || m->modem_listen[0] || m->usbs;
+}
+
+void settings_machine_overlay(struct settings_machine *base, const struct settings_machine *over)
+{
+	if (over->ram_mb)
+		base->ram_mb = over->ram_mb;
+#define TAKE_PATH(f) do { if (over->f[0]) memcpy(base->f, over->f, sizeof base->f); } while (0)
+#define TAKE_SWITCH(f) do { if (over->f >= 0) base->f = over->f; } while (0)
+	TAKE_PATH(rom);
+	TAKE_PATH(nvram);
+	TAKE_PATH(share);
+	TAKE_PATH(phonebook);
+	TAKE_PATH(modem_listen);
+	TAKE_SWITCH(gpu);
+	TAKE_SWITCH(net);
+	TAKE_SWITCH(modem);
+	TAKE_SWITCH(sound);
+	TAKE_SWITCH(status_bar);
+	TAKE_SWITCH(integer_scale);
+	TAKE_SWITCH(scale);
+#undef TAKE_PATH
+#undef TAKE_SWITCH
+	if (over->drives) {
+		base->drives = over->drives;
+		memcpy(base->drive, over->drive, sizeof base->drive);
+	}
+	if (over->floppies) {
+		base->floppies = over->floppies;
+		memcpy(base->floppy, over->floppy, sizeof base->floppy);
+	}
+	if (over->forwards) {
+		base->forwards = over->forwards;
+		memcpy(base->forward, over->forward, sizeof base->forward);
+	}
+	if (over->usbs) {
+		base->usbs = over->usbs;
+		memcpy(base->usb, over->usb, sizeof base->usb);
+	}
+}
+
+/* A relative path made from the folder Blue is in ("" stays): false if it doesn't fit */
+static bool make_absolute(char *path)
+{
+	char cwd[SETTINGS_PATH], whole[SETTINGS_PATH];
+	if (!path[0] || path[0] == '/')
+		return true;
+	if (!getcwd(cwd, sizeof cwd))
+		return false;
+	const char *rel = path;
+	while (rel[0] == '.' && rel[1] == '/')
+		rel += 2;
+	if (snprintf(whole, sizeof whole, "%s%s%s", cwd, strcmp(cwd, "/") ? "/" : "", rel) >= (int)sizeof whole)
+		return false;
+	memcpy(path, whole, strlen(whole) + 1);
+	return true;
+}
+
+bool settings_machine_absolute(struct settings_machine *m)
+{
+	bool ok = make_absolute(m->rom) && make_absolute(m->nvram) && make_absolute(m->share) &&
+		  make_absolute(m->phonebook);
+	for (unsigned k = 0; k < m->drives; k++)
+		ok = ok && make_absolute(m->drive[k].path);
+	for (unsigned k = 0; k < m->floppies; k++)
+		ok = ok && make_absolute(m->floppy[k]);
+	return ok;
 }
 
 static char *trim(char *p)
@@ -120,6 +210,545 @@ static void keep(struct settings *s, size_t *kept, const char *raw, unsigned n, 
 	s->other[*kept] = '\0';
 }
 
+enum section { SEC_NONE, SEC_SOUND, SEC_MACHINE, SEC_DRIVES, SEC_DISPLAY, SEC_NETWORK, SEC_RECENT, SEC_USB };
+
+static const struct {
+	const char *name;
+	enum section section;
+} sections[] = {
+	{ "sound", SEC_SOUND }, { "machine", SEC_MACHINE }, { "drives", SEC_DRIVES }, { "display", SEC_DISPLAY },
+	{ "network", SEC_NETWORK }, { "recent", SEC_RECENT }, { "usb", SEC_USB },
+};
+
+static const char *section_name(enum section sec)
+{
+	for (unsigned k = 0; k < sizeof sections / sizeof *sections; k++)
+		if (sections[k].section == sec)
+			return sections[k].name;
+	return "";
+}
+
+/* A problem with a line of a section, in the warning's words */
+static void warn_in(char *warn, size_t size, unsigned n, enum section sec, const char *name, const char *why)
+{
+	char text[160];
+	snprintf(text, sizeof text, "[%s] %s: %s", section_name(sec), name, why);
+	warn_once(warn, size, n, text);
+}
+
+/* "on" or "off" */
+static bool parse_switch(const char *value, int8_t *out)
+{
+	if (strcasecmp(value, "on") && strcasecmp(value, "off"))
+		return false;
+	*out = !strcasecmp(value, "on");
+	return true;
+}
+
+const char *settings_machine_label(const struct settings_machine *m)
+{
+	return m->name[0] ? m->name : "Mac";
+}
+
+bool settings_machine_name_ok(const char *name, char *why, size_t why_size)
+{
+	const char *problem = NULL;
+	size_t n = strlen(name);
+	if (!n || name[0] == ' ' || name[n - 1] == ' ')
+		problem = n ? "A name can't start or end with a space." : "Give it a name.";
+	else if (n >= SETTINGS_NAME)
+		problem = "That name is too long.";
+	else if (strchr(name, ']'))
+		problem = "A name can't have a ] in it.";
+	for (size_t k = 0; !problem && k < n; k++)
+		if ((unsigned char)name[k] < 0x20 || name[k] == 0x7F)
+			problem = "A name can't have control characters in it.";
+	if (problem && why && why_size)
+		snprintf(why, why_size, "%s", problem);
+	return !problem;
+}
+
+unsigned settings_machine_count(const struct settings *s)
+{
+	return 1 + s->spares;
+}
+
+const struct settings_machine *settings_machine_nth(const struct settings *s, unsigned k)
+{
+	return k == 0 ? &s->machine : k <= s->spares ? &s->spare[k - 1] : NULL;
+}
+
+int settings_machine_find(const struct settings *s, const char *name)
+{
+	for (unsigned k = 0; k < settings_machine_count(s); k++)
+		if (!strcasecmp(settings_machine_label(settings_machine_nth(s, k)), name))
+			return (int)k;
+	return -1;
+}
+
+bool settings_machine_choose(struct settings *s, unsigned k)
+{
+	if (k == 0 || k > s->spares)
+		return k == 0;
+	struct settings_machine *chosen = malloc(sizeof *chosen);
+	if (!chosen)
+		return false;
+	if (!s->machine.name[0])                /* (a spare has a name: the one that was "Mac" keeps being called that, in the file too) */
+		snprintf(s->machine.name, sizeof s->machine.name, "%s", settings_machine_label(&s->machine));
+	*chosen = s->machine;
+	s->machine = s->spare[k - 1];
+	s->spare[k - 1] = *chosen;
+	free(chosen);
+	return true;
+}
+
+bool settings_machine_add(struct settings *s, const struct settings_machine *m, char *why, size_t why_size)
+{
+	const char *problem = NULL;
+	char text[100];
+	if (!settings_machine_name_ok(m->name, text, sizeof text))
+		problem = text;
+	else if (s->spares + 1 >= SETTINGS_MACHINES)
+		problem = "There are as many machines as Blue keeps: delete one first.";
+	else if (settings_machine_find(s, m->name) >= 0)
+		problem = "There's a machine called that already.";
+	if (problem && why && why_size)
+		snprintf(why, why_size, "%s", problem);
+	if (problem)
+		return false;
+	s->spare[s->spares++] = *m;
+	return true;
+}
+
+bool settings_machine_remove(struct settings *s, unsigned k)
+{
+	if (k == 0 || k > s->spares)
+		return false;
+	for (unsigned j = k; j < s->spares; j++)
+		s->spare[j - 1] = s->spare[j];
+	s->spares--;
+	memset(&s->spare[s->spares], 0, sizeof s->spare[0]);
+	return true;
+}
+
+bool settings_machine_rename(struct settings *s, unsigned k, const char *name, char *why, size_t why_size)
+{
+	const char *problem = NULL;
+	char text[100];
+	struct settings_machine *m = k == 0 ? &s->machine : k <= s->spares ? &s->spare[k - 1] : NULL;
+	if (!m)
+		return false;
+	int other = settings_machine_find(s, name);
+	if (!settings_machine_name_ok(name, text, sizeof text))
+		problem = text;
+	else if (other >= 0 && (unsigned)other != k)
+		problem = "There's a machine called that already.";
+	if (problem && why && why_size)
+		snprintf(why, why_size, "%s", problem);
+	if (problem)
+		return false;
+	snprintf(m->name, sizeof m->name, "%s", name);
+	return true;
+}
+
+/* ---- forwarded ports, USB devices and the modem's address ---------------------------- */
+
+/* A port from 1 to 65535, all digits */
+static bool parse_port(const char *text, uint16_t *out)
+{
+	char *end;
+	if (!isdigit((unsigned char)text[0]))
+		return false;
+	unsigned long v = strtoul(text, &end, 10);
+	if (*end || v < 1 || v > 65535)
+		return false;
+	*out = (uint16_t)v;
+	return true;
+}
+
+bool settings_forward_parse(const char *text, struct settings_forward *out, char *why, size_t why_size)
+{
+	const char *problem = NULL;
+	char copy[96], *word[6];
+	unsigned words = 0;
+	struct settings_forward f = { 0 };
+	if (strlen(text) >= sizeof copy) {
+		problem = "That's too long for a forwarded port.";
+	} else {
+		snprintf(copy, sizeof copy, "%s", text);
+		for (char *p = copy; *p;) {                     /* (spaces and colons part words) */
+			while (*p == ' ' || *p == ':' || *p == '\t')
+				p++;
+			if (!*p)
+				break;
+			if (words == 6) {
+				words = 7;
+				break;
+			}
+			word[words++] = p;
+			while (*p && *p != ' ' && *p != ':' && *p != '\t')
+				p++;
+			if (*p)
+				*p++ = '\0';
+		}
+	}
+	if (!problem && (words < 3 || words > 4))
+		problem = "Say tcp or udp, the port on your computer, and the Mac's: tcp 8080 80.";
+	if (!problem && strcasecmp(word[0], "tcp") && strcasecmp(word[0], "udp"))
+		problem = "A forwarded port is tcp or udp.";
+	if (!problem) {
+		f.udp = !strcasecmp(word[0], "udp");
+		struct in_addr a;
+		if (words == 4 && inet_pton(AF_INET, word[1], &a) != 1)
+			problem = "The address is an IPv4 address (127.0.0.1 is this computer, 0.0.0.0 is all of them).";
+		else if (words == 4)
+			inet_ntop(AF_INET, &a, f.address, sizeof f.address);
+		else
+			snprintf(f.address, sizeof f.address, "127.0.0.1");
+	}
+	if (!problem && (!parse_port(word[words - 2], &f.host_port) || !parse_port(word[words - 1], &f.guest_port)))
+		problem = "A port is a number from 1 to 65535.";
+	if (problem) {
+		if (why && why_size)
+			snprintf(why, why_size, "%s", problem);
+		return false;
+	}
+	*out = f;
+	return true;
+}
+
+void settings_forward_format(const struct settings_forward *f, char *out, size_t size)
+{
+	if (!strcmp(f->address, "127.0.0.1"))
+		snprintf(out, size, "%s %u %u", f->udp ? "udp" : "tcp", f->host_port, f->guest_port);
+	else
+		snprintf(out, size, "%s %s:%u %u", f->udp ? "udp" : "tcp", f->address, f->host_port, f->guest_port);
+}
+
+bool settings_forward_conflict(const struct settings_forward *a, const struct settings_forward *b)
+{
+	return a->udp == b->udp && a->host_port == b->host_port &&
+	       (!strcmp(a->address, b->address) || !strcmp(a->address, "0.0.0.0") || !strcmp(b->address, "0.0.0.0"));
+}
+
+bool settings_forward_add(struct settings_machine *m, const struct settings_forward *f, char *why, size_t why_size)
+{
+	const char *problem = NULL;
+	char text[100];
+	if (m->forwards >= SETTINGS_FORWARDS) {
+		problem = "There are as many forwarded ports as Blue keeps: take one away first.";
+	} else {
+		for (unsigned k = 0; k < m->forwards && !problem; k++)
+			if (settings_forward_conflict(&m->forward[k], f)) {
+				snprintf(text, sizeof text, "Port %u of your computer is forwarded already.", f->host_port);
+				problem = text;
+			}
+	}
+	if (problem) {
+		if (why && why_size)
+			snprintf(why, why_size, "%s", problem);
+		return false;
+	}
+	m->forward[m->forwards++] = *f;
+	return true;
+}
+
+bool settings_forward_remove(struct settings_machine *m, unsigned k)
+{
+	if (k >= m->forwards)
+		return false;
+	for (unsigned j = k + 1; j < m->forwards; j++)
+		m->forward[j - 1] = m->forward[j];
+	memset(&m->forward[--m->forwards], 0, sizeof m->forward[0]);
+	return true;
+}
+
+bool settings_usb_spec(const char *spec, char *out, size_t size)
+{
+	unsigned vid, pid;
+	char extra;
+	size_t n = strlen(spec);
+	if (!n || n >= SETTINGS_USB_SPEC)
+		return false;
+	if (strchr(spec, ':')) {                        /* VID:PID, in hex: kept as 046d:c077 */
+		for (size_t k = 0; k < n; k++)
+			if (!isxdigit((unsigned char)spec[k]) && spec[k] != ':')
+				return false;
+		if (sscanf(spec, "%4x:%4x%c", &vid, &pid, &extra) != 2)
+			return false;
+		snprintf(out, size, "%04x:%04x", vid, pid);
+		return true;
+	}
+	/* BUS-PORT[.PORT...], as Linux names where a device is plugged in: 1-2.3 */
+	bool digit = false, dash = false;
+	for (size_t k = 0; k < n; k++) {
+		if (isdigit((unsigned char)spec[k])) {
+			digit = true;
+		} else if ((spec[k] == '-' && !dash && digit) || (spec[k] == '.' && dash && digit)) {
+			dash |= spec[k] == '-';
+			digit = false;
+		} else {
+			return false;
+		}
+	}
+	if (!dash || !digit)
+		return false;
+	snprintf(out, size, "%s", spec);
+	return true;
+}
+
+int settings_usb_find(const struct settings_machine *m, const char *spec)
+{
+	for (unsigned k = 0; k < m->usbs; k++)
+		if (!strcasecmp(m->usb[k].spec, spec))
+			return (int)k;
+	return -1;
+}
+
+bool settings_usb_add(struct settings_machine *m, const char *spec, const char *name, char *why, size_t why_size)
+{
+	char canonical[SETTINGS_USB_SPEC], text[SETTINGS_USB_NAME];
+	const char *problem = NULL;
+	if (!settings_usb_spec(spec, canonical, sizeof canonical))
+		problem = "A USB device is VID:PID, in hex (as lsusb says), or where it's plugged in, as 1-2.3.";
+	int at = problem ? -1 : settings_usb_find(m, canonical);
+	if (!problem && at < 0 && m->usbs >= SETTINGS_USBS)
+		problem = "The Mac has two USB ports: take a device away first.";
+	if (problem) {
+		if (why && why_size)
+			snprintf(why, why_size, "%s", problem);
+		return false;
+	}
+	size_t n = 0;                                   /* (a name without what a line can't hold) */
+	for (const char *p = name ? name : ""; *p && n + 1 < sizeof text; p++)
+		if ((unsigned char)*p >= 0x20 && *p != 0x7F)
+			text[n++] = *p;
+	while (n && text[n - 1] == ' ')
+		n--;
+	text[n] = '\0';
+	if (at < 0) {
+		at = (int)m->usbs++;
+		memset(&m->usb[at], 0, sizeof m->usb[at]);
+		snprintf(m->usb[at].spec, sizeof m->usb[at].spec, "%s", canonical);
+	}
+	if (text[0])                                    /* (one that's there keeps its name if none is given) */
+		snprintf(m->usb[at].name, sizeof m->usb[at].name, "%s", text);
+	return true;
+}
+
+bool settings_usb_remove(struct settings_machine *m, const char *spec)
+{
+	char canonical[SETTINGS_USB_SPEC];
+	if (!settings_usb_spec(spec, canonical, sizeof canonical))
+		return false;
+	int at = settings_usb_find(m, canonical);
+	if (at < 0)
+		return false;
+	for (unsigned j = (unsigned)at + 1; j < m->usbs; j++)
+		m->usb[j - 1] = m->usb[j];
+	memset(&m->usb[--m->usbs], 0, sizeof m->usb[0]);
+	return true;
+}
+
+bool settings_listen_ok(const char *spec, char *why, size_t why_size)
+{
+	const char *problem = NULL;
+	const char *colon = strrchr(spec, ':');
+	const char *port = colon ? colon + 1 : spec;
+	uint16_t p;
+	if (strlen(spec) >= SETTINGS_LISTEN)
+		problem = "That's too long.";
+	else if (!parse_port(port, &p))
+		problem = "That isn't a port (a number from 1 to 65535), or ADDRESS:PORT.";
+	for (const char *c = spec; !problem && c < port; c++)
+		if ((unsigned char)*c <= ' ' || *c == 0x7F)
+			problem = "The address can't have spaces in it.";
+	if (!problem && colon && colon == spec)
+		problem = "Give the address before the colon, or only the port.";
+	if (problem && why && why_size)
+		snprintf(why, why_size, "%s", problem);
+	return !problem;
+}
+
+static void section_line(struct settings *s, struct settings_machine *m, enum section sec, char *line, unsigned n,
+			 char *warn, size_t warn_size);
+
+/* A line of a machine's section of its own ("[machine NAME]"): any of the lines of the sections the chosen machine has */
+static void named_line(struct settings *s, struct settings_machine *m, char *line, unsigned n, char *warn, size_t warn_size)
+{
+	static const struct {
+		const char *key;
+		enum section section;
+	} keys[] = {
+		{ "ram", SEC_MACHINE }, { "rom", SEC_MACHINE }, { "nvram", SEC_MACHINE }, { "gpu", SEC_MACHINE },
+		{ "disk", SEC_DRIVES }, { "cdrom", SEC_DRIVES }, { "floppy", SEC_DRIVES }, { "share", SEC_DRIVES },
+		{ "scale", SEC_DISPLAY }, { "integer-scale", SEC_DISPLAY }, { "status-bar", SEC_DISPLAY },
+		{ "net", SEC_NETWORK }, { "modem", SEC_NETWORK }, { "modem-phonebook", SEC_NETWORK }, { "sound", SEC_SOUND },
+		{ "forward", SEC_NETWORK }, { "modem-listen", SEC_NETWORK }, { "device", SEC_USB },
+	};
+	char copy[SETTINGS_PATH + 128];
+	snprintf(copy, sizeof copy, "%s", line);
+	char *eq = strchr(copy, '=');
+	if (!eq) {
+		warn_once(warn, warn_size, n, "not \"name = value\"");
+		return;
+	}
+	*eq = '\0';
+	const char *key = trim(copy);
+	for (unsigned k = 0; k < sizeof keys / sizeof *keys; k++)
+		if (!strcasecmp(key, keys[k].key)) {
+			section_line(s, m, keys[k].section, line, n, warn, warn_size);
+			return;
+		}
+	warn_once(warn, warn_size, n, "not a setting of a machine");
+}
+
+/* A line "name = value" of [sound] or one of the machine's sections */
+static void section_line(struct settings *s, struct settings_machine *m, enum section sec, char *line, unsigned n,
+			 char *warn, size_t warn_size)
+{
+	char *eq = strchr(line, '=');
+	if (!eq) {
+		warn_once(warn, warn_size, n, "not \"name = value\"");
+		return;
+	}
+	*eq = '\0';
+	char *name = trim(line), *value = trim(eq + 1);
+	int8_t on;
+	char *path = NULL;                      /* (a path of the machine's, to be set) */
+	int8_t *flag = NULL;                    /* (a switch, likewise) */
+
+	if (sec == SEC_RECENT) {
+		static const char *const kinds[SETTINGS_RECENTS] = { "disk", "cdrom", "floppy", "folder" };
+		for (unsigned k = 0; k < SETTINGS_RECENTS; k++) {
+			if (strcasecmp(name, kinds[k]))
+				continue;
+			if (!value[0] || strlen(value) >= SETTINGS_PATH)
+				warn_in(warn, warn_size, n, sec, name, value[0] ? "too long a path" : "a path");
+			else if (s->recents[k] < SETTINGS_RECENT)       /* (the newest first: as many as there's room for) */
+				memcpy(s->recent[k][s->recents[k]++], value, strlen(value) + 1);
+			return;
+		}
+		warn_once(warn, warn_size, n, "not a setting of [recent]");
+		return;
+	}
+
+	if (sec == SEC_SOUND && !strcasecmp(name, "microphone")) {
+		if (parse_switch(value, &on))
+			s->mic_off = !on;
+		else
+			warn_in(warn, warn_size, n, sec, name, "on or off");
+	} else if (sec == SEC_SOUND && (!strcasecmp(name, "output") || !strcasecmp(name, "sound"))) {
+		flag = &m->sound;                       /* ("sound": its name in a machine's section of its own) */
+	} else if (sec == SEC_MACHINE && !strcasecmp(name, "ram")) {
+		char *end;
+		unsigned long mb = strtoul(value, &end, 10);
+		if (!value[0] || *end || mb < 8 || mb > 1024)
+			warn_in(warn, warn_size, n, sec, name, "8 to 1024 (MB)");
+		else
+			m->ram_mb = (unsigned)mb;
+	} else if (sec == SEC_MACHINE && !strcasecmp(name, "name")) {
+		char why[100];
+		if (settings_machine_name_ok(value, why, sizeof why))
+			snprintf(m->name, sizeof m->name, "%s", value);
+		else
+			warn_in(warn, warn_size, n, sec, name, why);
+	} else if (sec == SEC_MACHINE && !strcasecmp(name, "rom")) {
+		path = m->rom;
+	} else if (sec == SEC_MACHINE && !strcasecmp(name, "nvram")) {
+		path = m->nvram;
+	} else if (sec == SEC_MACHINE && !strcasecmp(name, "gpu")) {
+		flag = &m->gpu;
+	} else if (sec == SEC_DRIVES && (!strcasecmp(name, "disk") || !strcasecmp(name, "cdrom"))) {
+		bool cdrom = !strcasecmp(name, "cdrom");
+		if (!cdrom && !value[0]) {
+			warn_in(warn, warn_size, n, sec, name, "an image's path");
+		} else if (strlen(value) >= SETTINGS_PATH) {
+			warn_in(warn, warn_size, n, sec, name, "too long a path");
+		} else if (m->drives == SETTINGS_DRIVES) {
+			warn_in(warn, warn_size, n, sec, name, "too many drives");
+		} else {
+			struct settings_drive *d = &m->drive[m->drives++];
+			d->cdrom = cdrom;
+			memcpy(d->path, value, strlen(value) + 1);      /* (an empty one: an empty CD-ROM drive) */
+		}
+	} else if (sec == SEC_DRIVES && !strcasecmp(name, "floppy")) {
+		if (!value[0] || strlen(value) >= SETTINGS_PATH)
+			warn_in(warn, warn_size, n, sec, name, value[0] ? "too long a path" : "an image's path");
+		else if (m->floppies == SETTINGS_FLOPPIES)
+			warn_in(warn, warn_size, n, sec, name, "too many floppies");
+		else
+			memcpy(m->floppy[m->floppies++], value, strlen(value) + 1);
+	} else if (sec == SEC_DRIVES && !strcasecmp(name, "share")) {
+		path = m->share;
+	} else if (sec == SEC_DISPLAY && !strcasecmp(name, "scale")) {
+		if (!strcasecmp(value, "auto"))
+			m->scale = 0;
+		else if (value[0] >= '1' && value[0] <= '4' && !value[1])
+			m->scale = (int8_t)(value[0] - '0');
+		else
+			warn_in(warn, warn_size, n, sec, name, "Auto, 1, 2, 3 or 4");
+	} else if (sec == SEC_DISPLAY && !strcasecmp(name, "integer-scale")) {
+		flag = &m->integer_scale;
+	} else if (sec == SEC_DISPLAY && !strcasecmp(name, "status-bar")) {
+		flag = &m->status_bar;
+	} else if (sec == SEC_NETWORK && !strcasecmp(name, "net")) {
+		flag = &m->net;
+	} else if (sec == SEC_NETWORK && !strcasecmp(name, "modem")) {
+		flag = &m->modem;
+	} else if (sec == SEC_NETWORK && !strcasecmp(name, "modem-phonebook")) {
+		path = m->phonebook;
+	} else if (sec == SEC_NETWORK && !strcasecmp(name, "modem-listen")) {
+		char why[100];
+		if (settings_listen_ok(value, why, sizeof why))
+			snprintf(m->modem_listen, sizeof m->modem_listen, "%s", value);
+		else
+			warn_in(warn, warn_size, n, sec, name, why);
+	} else if (sec == SEC_NETWORK && !strcasecmp(name, "forward")) {
+		struct settings_forward f;
+		char why[160];
+		if (!settings_forward_parse(value, &f, why, sizeof why) || !settings_forward_add(m, &f, why, sizeof why))
+			warn_in(warn, warn_size, n, sec, name, why);
+	} else if (sec == SEC_USB && !strcasecmp(name, "device")) {
+		char *rest = value;
+		while (*rest && *rest != ' ' && *rest != '\t')
+			rest++;
+		if (*rest)
+			*rest++ = '\0';
+		char why[160];
+		if (!settings_usb_add(m, value, trim(rest), why, sizeof why))
+			warn_in(warn, warn_size, n, sec, name, why);
+	} else {
+		char text[64];
+		snprintf(text, sizeof text, "not a setting of [%s]", section_name(sec));
+		warn_once(warn, warn_size, n, text);
+	}
+	if (flag && !parse_switch(value, flag))
+		warn_in(warn, warn_size, n, sec, name, "on or off");
+	if (path && strlen(value) >= SETTINGS_PATH)
+		warn_in(warn, warn_size, n, sec, name, "too long a path");
+	else if (path)
+		memcpy(path, value, strlen(value) + 1);
+}
+
+void settings_recent_add(struct settings *s, enum settings_recent_kind kind, const char *path)
+{
+	if ((unsigned)kind >= SETTINGS_RECENTS || !path[0] || strlen(path) >= SETTINGS_PATH)
+		return;
+	char (*list)[SETTINGS_PATH] = s->recent[kind];
+	unsigned *n = &s->recents[kind], at = *n;
+	for (unsigned k = 0; k < *n; k++)
+		if (!strcmp(list[k], path))
+			at = k;
+	if (at == *n) {                         /* (new: room is made at the end, or the oldest goes) */
+		if (*n < SETTINGS_RECENT)
+			(*n)++;
+		at = *n - 1;
+	}
+	memmove(list[1], list[0], at * SETTINGS_PATH);
+	memcpy(list[0], path, strlen(path) + 1);
+}
+
 void settings_parse(struct settings *s, const char *text, char *warn, size_t warn_size)
 {
 	if (warn && warn_size)
@@ -127,13 +756,20 @@ void settings_parse(struct settings *s, const char *text, char *warn, size_t war
 	struct pad_map *map = NULL;     /* (in a controller section: its mapping, and the pad's name) */
 	char *pad_name = NULL;
 	bool other = false;             /* ... in another section: its lines are kept */
-	bool sound = false;             /* ... in [sound] */
+	enum section sec = SEC_NONE;    /* ... in one of [sound] and the machine's */
+	bool drives_seen = false;       /* ... the drives and floppies of the text start afresh, not added to */
+	bool recent_seen = false;       /* ... and so do what was used lately */
+	bool network_seen = false;      /* ... the forwarded ports */
+	bool usb_seen = false;          /* ... and the USB devices */
+	struct settings_machine *named = NULL;  /* ... in a machine's section of its own (a sink, for one that can't be kept) */
+	static struct settings_machine sink;
+	s->spares = 0;                  /* (the others are those of the text) */
 	size_t kept = strlen(s->other);
 	unsigned n = 0;
 	for (const char *at = text; *at;) {
 		const char *end = strchr(at, '\n');
 		size_t len = end ? (size_t)(end - at) : strlen(at);
-		char raw[512], buf[512];
+		char raw[SETTINGS_PATH + 128], buf[SETTINGS_PATH + 128];
 		n++;
 		if (len >= sizeof raw) {
 			warn_once(warn, warn_size, n, "too long");
@@ -151,6 +787,7 @@ void settings_parse(struct settings *s, const char *text, char *warn, size_t war
 				warn_once(warn, warn_size, n, "a section without its ]");
 				map = NULL;
 				other = false;
+				sec = SEC_NONE;
 				continue;
 			}
 			*close = '\0';
@@ -159,9 +796,46 @@ void settings_parse(struct settings *s, const char *text, char *warn, size_t war
 			map = NULL;
 			pad_name = NULL;
 			other = false;
-			sound = !strcasecmp(inside, "sound");
-			if (sound)
+			named = NULL;
+			sec = SEC_NONE;
+			for (unsigned k = 0; k < sizeof sections / sizeof *sections; k++)
+				if (!strcasecmp(inside, sections[k].name))
+					sec = sections[k].section;
+			if (sec == SEC_DRIVES && !drives_seen) {
+				s->machine.drives = s->machine.floppies = 0;
+				drives_seen = true;
+			}
+			if (sec == SEC_NETWORK && !network_seen) {
+				s->machine.forwards = 0;
+				network_seen = true;
+			}
+			if (sec == SEC_USB && !usb_seen) {
+				s->machine.usbs = 0;
+				usb_seen = true;
+			}
+			if (sec == SEC_RECENT && !recent_seen) {
+				memset(s->recents, 0, sizeof s->recents);
+				recent_seen = true;
+			}
+			if (sec != SEC_NONE)
 				continue;
+			if (!strncasecmp(inside, "machine ", 8)) {      /* a machine of its own */
+				char *name = trim(inside + 8), why[100];
+				settings_machine_init(&sink);
+				named = &sink;
+				if (!settings_machine_name_ok(name, why, sizeof why)) {
+					warn_once(warn, warn_size, n, why);
+				} else if (settings_machine_find(s, name) >= 0) {
+					warn_once(warn, warn_size, n, "two machines have the same name");
+				} else if (s->spares + 1 >= SETTINGS_MACHINES) {
+					warn_once(warn, warn_size, n, "too many machines");
+				} else {
+					named = &s->spare[s->spares++];
+					settings_machine_init(named);
+					snprintf(named->name, sizeof named->name, "%s", name);
+				}
+				continue;
+			}
 			if (!strncasecmp(inside, SECTION, sn) && (!inside[sn] || inside[sn] == ' ')) {
 				char *id = trim(inside + sn);
 				struct settings_pad *p = id[0] ? pad_entry(s, id, true) : NULL;
@@ -181,15 +855,12 @@ void settings_parse(struct settings *s, const char *text, char *warn, size_t war
 		}
 		if (!line[0] || line[0] == '#' || line[0] == ';')
 			continue;
-		if (sound) {
-			char *eq = strchr(line, '=');
-			char *value = eq ? trim(eq + 1) : NULL;
-			if (eq)
-				*eq = '\0';
-			if (eq && !strcasecmp(trim(line), "microphone") && (!strcasecmp(value, "on") || !strcasecmp(value, "off")))
-				s->mic_off = !strcasecmp(value, "off");
-			else
-				warn_once(warn, warn_size, n, "not a setting of [sound]");
+		if (sec != SEC_NONE) {
+			section_line(s, &s->machine, sec, line, n, warn, warn_size);
+			continue;
+		}
+		if (named) {
+			named_line(s, named, line, n, warn, warn_size);
 			continue;
 		}
 		if (!map) {
@@ -198,6 +869,13 @@ void settings_parse(struct settings *s, const char *text, char *warn, size_t war
 		}
 		pad_line(map, pad_name, line, n, warn, warn_size);
 	}
+	/* (the chosen machine's name is a line of its own: it may be the name of one of the others, which is said, and not kept) */
+	for (unsigned k = 0; k < s->spares; k++)
+		if (!strcasecmp(settings_machine_label(&s->machine), s->spare[k].name)) {
+			warn_once(warn, warn_size, n, "two machines have the same name");
+			s->machine.name[0] = '\0';
+			break;
+		}
 }
 
 /* A mapping's lines */
@@ -223,18 +901,150 @@ size_t settings_format(const struct settings *s, char *out, size_t size)
 {
 	size_t n = 0;
 #define PUT(...) (n += (size_t)snprintf(out + (n < size ? n : size), n < size ? size - n : 0, __VA_ARGS__))
-	PUT("# Blue's settings, written by Blue as they're changed in its menu (F12): see its\n"
-	    "# README, \"Keeping your settings\". Lines are \"name = value\" under a [section];\n"
-	    "# a line starting with # is a comment.\n");
+	PUT("# Blue's settings, written by Blue as they're changed in its menu (F12) or saved by\n"
+	    "# \"blue boot --save\": see its README, \"Keeping your settings\". Lines are\n"
+	    "# \"name = value\" under a [section]; a line starting with # is a comment.\n");
 	size_t other = strlen(s->other);
 	while (other && s->other[other - 1] == '\n')
 		other--;
 	if (other)
 		PUT("\n%.*s\n", (int)other, s->other);
+	const struct settings_machine *m = &s->machine;
+	if (m->name[0] || m->ram_mb || m->rom[0] || m->nvram[0] || m->gpu >= 0) {
+		PUT("\n[machine]\n"
+		    "# The machine's name; RAM in MB (8 to 1024); a ROM file to start from, instead of the\n"
+		    "# startup disk's; a file to keep the Mac's NVRAM in; whether the 3D engine draws with your GPU\n");
+		if (m->name[0])
+			PUT("name = %s\n", m->name);
+		if (m->ram_mb)
+			PUT("ram = %u\n", m->ram_mb);
+		if (m->rom[0])
+			PUT("rom = %s\n", m->rom);
+		if (m->nvram[0])
+			PUT("nvram = %s\n", m->nvram);
+		if (m->gpu >= 0)
+			PUT("gpu = %s\n", m->gpu ? "on" : "off");
+	}
+	if (m->drives || m->floppies || m->share[0]) {
+		PUT("\n[drives]\n"
+		    "# The Mac's drives, in order (the first with a Mac OS to start from is the startup\n"
+		    "# disk, unless NVRAM says otherwise): disk images, and CD-ROM drives with an image\n"
+		    "# in them, or empty (\"cdrom =\"); floppy images, which go in the floppy drive one\n"
+		    "# after another as Mac OS ejects them; a folder shown to Mac OS as a volume\n");
+		for (unsigned k = 0; k < m->drives; k++)
+			PUT("%s =%s%s\n", m->drive[k].cdrom ? "cdrom" : "disk", m->drive[k].path[0] ? " " : "",
+			    m->drive[k].path);
+		for (unsigned k = 0; k < m->floppies; k++)
+			PUT("floppy = %s\n", m->floppy[k]);
+		if (m->share[0])
+			PUT("share = %s\n", m->share);
+	}
+	if (m->scale >= 0 || m->integer_scale >= 0 || m->status_bar >= 0) {
+		PUT("\n[display]\n"
+		    "# The window's scale (Auto, or 1 to 4 pixels of your display to each of the Mac's);\n"
+		    "# whole-number scaling only, when the window scales a screen that isn't its own\n"
+		    "# size; the status bar below the screen\n");
+		if (m->scale == 0)
+			PUT("scale = auto\n");
+		else if (m->scale > 0)
+			PUT("scale = %d\n", m->scale);
+		if (m->integer_scale >= 0)
+			PUT("integer-scale = %s\n", m->integer_scale ? "on" : "off");
+		if (m->status_bar >= 0)
+			PUT("status-bar = %s\n", m->status_bar ? "on" : "off");
+	}
+	if (m->net >= 0 || m->modem >= 0 || m->phonebook[0] || m->modem_listen[0] || m->forwards) {
+		PUT("\n[network]\n"
+		    "# The network behind the Mac's Ethernet; its internal modem (calls go over the\n"
+		    "# internet); a file of numbers the modem dials, lines of \"NUMBER HOST:PORT\"; a port\n"
+		    "# calls come in on, \"[ADDRESS:]PORT\"; ports of your computer forwarded to the Mac, so\n"
+		    "# that it can serve: \"forward = tcp 8080 80\" (tcp or udp, your computer's port, the\n"
+		    "# Mac's; only this computer can connect, unless it says ADDRESS:PORT, as 0.0.0.0:8080)\n");
+		if (m->net >= 0)
+			PUT("net = %s\n", m->net ? "on" : "off");
+		if (m->modem >= 0)
+			PUT("modem = %s\n", m->modem ? "on" : "off");
+		if (m->phonebook[0])
+			PUT("modem-phonebook = %s\n", m->phonebook);
+		if (m->modem_listen[0])
+			PUT("modem-listen = %s\n", m->modem_listen);
+		for (unsigned k = 0; k < m->forwards; k++) {
+			char f[100];
+			settings_forward_format(&m->forward[k], f, sizeof f);
+			PUT("forward = %s\n", f);
+		}
+	}
+	if (m->usbs) {
+		PUT("\n[usb]\n"
+		    "# The host's USB devices the Mac connects at startup (in real time): VID:PID, in hex, as\n"
+		    "# lsusb says, or where it's plugged in (1-2.3), then, if you like, what it's called\n");
+		for (unsigned k = 0; k < m->usbs; k++)
+			PUT("device = %s%s%s\n", m->usb[k].spec, m->usb[k].name[0] ? " " : "", m->usb[k].name);
+	}
 	PUT("\n[sound]\n"
 	    "# Sound input from your computer's microphone (opened only while Mac OS\n"
 	    "# records), or off: Mac OS records silence\n"
 	    "microphone = %s\n", s->mic_off ? "off" : "on");
+	if (m->sound >= 0)
+		PUT("# Mac OS's sound, played on your computer, or off: it plays to nowhere\n"
+		    "output = %s\n", m->sound ? "on" : "off");
+	bool recent = false;
+	for (unsigned k = 0; k < SETTINGS_RECENTS; k++)
+		recent |= s->recents[k] != 0;
+	if (recent) {
+		static const char *const kinds[SETTINGS_RECENTS] = { "disk", "cdrom", "floppy", "folder" };
+		PUT("\n[recent]\n"
+		    "# Disk images, CD images, floppy images and folders shared lately, the newest of each\n"
+		    "# first: offered as Recent when one is chosen\n");
+		for (unsigned k = 0; k < SETTINGS_RECENTS; k++)
+			for (unsigned j = 0; j < s->recents[k]; j++)
+				PUT("%s = %s\n", kinds[k], s->recent[k][j]);
+	}
+	for (unsigned k = 0; k < s->spares; k++) {
+		const struct settings_machine *sp = &s->spare[k];
+		if (!k)
+			PUT("\n# The machines that aren't the one above, each with all of its lines in a section of its own\n");
+		PUT("\n[machine %s]\n", settings_machine_label(sp));
+		if (sp->ram_mb)
+			PUT("ram = %u\n", sp->ram_mb);
+		if (sp->rom[0])
+			PUT("rom = %s\n", sp->rom);
+		if (sp->nvram[0])
+			PUT("nvram = %s\n", sp->nvram);
+		if (sp->gpu >= 0)
+			PUT("gpu = %s\n", sp->gpu ? "on" : "off");
+		for (unsigned j = 0; j < sp->drives; j++)
+			PUT("%s =%s%s\n", sp->drive[j].cdrom ? "cdrom" : "disk", sp->drive[j].path[0] ? " " : "", sp->drive[j].path);
+		for (unsigned j = 0; j < sp->floppies; j++)
+			PUT("floppy = %s\n", sp->floppy[j]);
+		if (sp->share[0])
+			PUT("share = %s\n", sp->share);
+		if (sp->scale == 0)
+			PUT("scale = auto\n");
+		else if (sp->scale > 0)
+			PUT("scale = %d\n", sp->scale);
+		if (sp->integer_scale >= 0)
+			PUT("integer-scale = %s\n", sp->integer_scale ? "on" : "off");
+		if (sp->status_bar >= 0)
+			PUT("status-bar = %s\n", sp->status_bar ? "on" : "off");
+		if (sp->net >= 0)
+			PUT("net = %s\n", sp->net ? "on" : "off");
+		if (sp->modem >= 0)
+			PUT("modem = %s\n", sp->modem ? "on" : "off");
+		if (sp->phonebook[0])
+			PUT("modem-phonebook = %s\n", sp->phonebook);
+		if (sp->modem_listen[0])
+			PUT("modem-listen = %s\n", sp->modem_listen);
+		for (unsigned j = 0; j < sp->forwards; j++) {
+			char f[100];
+			settings_forward_format(&sp->forward[j], f, sizeof f);
+			PUT("forward = %s\n", f);
+		}
+		for (unsigned j = 0; j < sp->usbs; j++)
+			PUT("device = %s%s%s\n", sp->usb[j].spec, sp->usb[j].name[0] ? " " : "", sp->usb[j].name);
+		if (sp->sound >= 0)
+			PUT("sound = %s\n", sp->sound ? "on" : "off");
+	}
 	PUT("\n[" SECTION "]\n"
 	    "# Game controllers as the keyboard and mouse: what each button, stick and\n"
 	    "# trigger does, for all controllers without a mapping of their own below\n");

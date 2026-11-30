@@ -9,12 +9,14 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/resource.h>
+#include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
 #ifdef __APPLE__
 #include <sys/event.h>
 #endif
 
+#include "browser.h"
 #include "chooser.h"
 #include "density.h"
 #include "hostlib.h"
@@ -64,6 +66,11 @@
 #define SDL_WINDOWEVENT_DISPLAY_CHANGED 18u     /* (2.0.18) */
 #define SDL_KEYDOWN 0x300u
 #define SDL_KEYUP 0x301u
+#define SDL_TEXTINPUT 0x303u            /* (UTF-8 typed, by the host's keyboard layout and input methods) */
+#define KMOD_SHIFT 0x0003u
+#define KMOD_CTRL 0x00C0u
+#define KMOD_ALT 0x0300u
+#define KMOD_GUI 0x0C00u
 #define SDL_MOUSEMOTION 0x400u
 #define SDL_MOUSEBUTTONDOWN 0x401u
 #define SDL_MOUSEBUTTONUP 0x402u
@@ -84,12 +91,22 @@
 #define SDL_DROPFILE 0x1000u
 #define SDL_DROPTEXT 0x1001u
 #define SDL_USEREVENT 0x8000u           /* (ours: a wake-up from the machine's thread) */
+#define SDL_SCANCODE_A 4u
+#define SDL_SCANCODE_C 6u
+#define SDL_SCANCODE_V 25u
+#define SDL_SCANCODE_X 27u
 #define SDL_SCANCODE_RETURN 40u
 #define SDL_SCANCODE_ESCAPE 41u
+#define SDL_SCANCODE_BACKSPACE 42u
 #define SDL_SCANCODE_TAB 43u
 #define SDL_SCANCODE_SPACE 44u
 #define SDL_SCANCODE_CAPSLOCK 57u
 #define SDL_SCANCODE_F12 69u
+#define SDL_SCANCODE_HOME 74u
+#define SDL_SCANCODE_PAGEUP 75u
+#define SDL_SCANCODE_DELETE 76u
+#define SDL_SCANCODE_END 77u
+#define SDL_SCANCODE_PAGEDOWN 78u
 #define SDL_SCANCODE_RIGHT 79u
 #define SDL_SCANCODE_LEFT 80u
 #define SDL_SCANCODE_DOWN 81u
@@ -109,6 +126,10 @@ typedef union {
 		uint16_t mod;
 		uint32_t unused;
 	} key;
+	struct {
+		uint32_t type, timestamp, window;
+		char text[32];
+	} text;
 	struct {
 		uint32_t type, timestamp, window, which, state;
 		int32_t x, y, xrel, yrel;
@@ -273,6 +294,11 @@ struct handed {
 	bool modem_call;
 	bool has_usb;
 	struct ui_usb usb;
+	bool has_launcher;              /* the launcher is shown, in the place of the screen (display_launcher_state()) */
+	struct ui_launcher launcher;
+	bool launcher_changed;
+	bool has_settings;              /* the menu's Settings (display_settings_state()) */
+	struct ui_launcher settings;
 	struct display_pad_request {    /* virtual pads' changes (display_pad_virtual()), in order */
 		enum display_pad_op op;
 		unsigned n, which;
@@ -293,6 +319,9 @@ struct handed {
 	char *clipboard_text;
 	bool close;                     /* the window is to go (display_close()) */
 };
+
+/* What a file is chosen for: the browser opens where the last of its kind was */
+enum { BROWSE_DISK, BROWSE_CD, BROWSE_FLOPPY, BROWSE_FOLDER, BROWSE_NEW, BROWSE_FILE, BROWSE_CLASSES };
 
 struct display {
 	struct sdl sdl;
@@ -352,6 +381,10 @@ struct display {
 	bool modem_call;
 	bool has_usb;                   /* ... and USB (display_usb_state()) */
 	struct ui_usb usb;
+	bool has_launcher;              /* the launcher (display_launcher_state()): input goes to it */
+	struct ui_launcher launcher;
+	bool has_settings;              /* the menu's Settings */
+	struct ui_launcher settings;
 	/* game controllers (with SDL's support for them: `pads_on`), by Blue's number for them */
 	bool pads_on;
 	struct {
@@ -368,8 +401,13 @@ struct display {
 	bool captured;                  /* the pointer is captured (display_capture_mouse()) */
 	bool stale;                     /* the window is to be drawn again */
 	enum ui_action choice;          /* chosen in the menu or a prompt as it was drawn */
-	struct chooser *chooser;        /* the host's file chooser, open for a drive's Insert... */
+	struct chooser *chooser;        /* the host's file chooser (BLUE_CHOOSER=host), open for a drive's Insert... */
+	struct browser *browser;        /* ... or Blue's own file browser, which is what's used otherwise */
+	unsigned browse_class;          /* ... (the browser's) what for: BROWSE_DISK and the rest */
+	char browse_dir[BROWSE_CLASSES][BROWSER_PATH];  /* ... and where each kind was last chosen from */
 	unsigned chooser_drive;         /* ... the menu's drive k */
+	bool chooser_launch;            /* ... or for the launcher: */
+	struct ui_launch_event chooser_event;   /* ... what it's for */
 	struct queued out[OUT];         /* events for the machine, not yet queued */
 	unsigned nout;
 	struct display_times times;     /* (BLUE_WINDOW_PROFILE) */
@@ -559,6 +597,9 @@ static struct ui *open_menu(struct display *d)
 	struct ui_renderer r = { .renderer = d->renderer };
 #define SYM(field, name) (*(void **)&r.field = dlsym(d->sdl.lib, name))
 	SYM(SetTextureScaleMode, "SDL_SetTextureScaleMode");    /* (2.0.12; filtering by the hint otherwise) */
+	SYM(GetClipboardText, "SDL_GetClipboardText");          /* (the text fields' copy and paste: they have their own without) */
+	SYM(SetClipboardText, "SDL_SetClipboardText");
+	SYM(Free, "SDL_free");
 	if (!SYM(CreateTexture, "SDL_CreateTexture") || !SYM(DestroyTexture, "SDL_DestroyTexture") ||
 	    !SYM(UpdateTexture, "SDL_UpdateTexture") || !SYM(SetTextureBlendMode, "SDL_SetTextureBlendMode") ||
 	    !SYM(RenderSetScale, "SDL_RenderSetScale") || !SYM(RenderSetClipRect, "SDL_RenderSetClipRect") ||
@@ -1064,7 +1105,7 @@ static void draw(struct display *d)
 	if (d->texture)
 		d->sdl.RenderCopy(d->renderer, src ? src : d->texture, NULL, &dst);
 	draw_cursor(d, &v, k, src != NULL);
-	if (d->ui && (d->menu || d->status_bar || d->prompt)) {
+	if (d->ui && (d->menu || d->status_bar || d->prompt || d->has_launcher)) {
 		double now = (double)t * 1e-9;
 		struct ui_state s = {
 			.menu = d->menu,
@@ -1089,6 +1130,10 @@ static void draw(struct display *d)
 			.modem = d->modem[0] ? d->modem : NULL,
 			.modem_call = d->modem_call,
 			.usb = d->has_usb ? &d->usb : NULL,
+			.launcher = d->has_launcher ? &d->launcher : NULL,
+			.settings = d->has_settings ? &d->settings : NULL,
+			.integer = d->integer,
+			.browser = d->browser,
 		};
 		enum ui_action action = ui_draw(d->ui, &s, ww, wh, ww > 0 ? (float)pw / (float)ww : 1, now - d->menu_time);
 		d->menu_time = now;
@@ -1168,10 +1213,16 @@ static void set_title(struct display *d)
 				    d->captured ? "Blue (Control-Option releases the mouse)" : "Blue");
 }
 
+/* Whether input goes to the menu, a prompt or the launcher, rather than the guest */
+static bool ui_input(const struct display *d)
+{
+	return d->menu || d->prompt || d->has_launcher;
+}
+
 /* The host's pointer is shown for the menu and prompts (the guest's doesn't move meanwhile) */
 static void show_pointer(struct display *d)
 {
-	d->sdl.ShowCursor((d->menu || d->prompt) && d->ui ? 1 : 0);
+	d->sdl.ShowCursor((d->menu || d->prompt || d->has_launcher) && d->ui ? 1 : 0);
 }
 
 /*
@@ -1211,29 +1262,195 @@ static void chooser_wake(void *arg)
 	wake(arg);
 }
 
+/* Whether the host's own file chooser is used, as BLUE_CHOOSER=host says, and not Blue's browser */
+static bool host_chooser(void)
+{
+	const char *which = getenv("BLUE_CHOOSER");
+	return which && !strcmp(which, "host");
+}
+
+/* The launcher's info the window shows: the launcher's, or the menu's Settings' */
+static const struct ui_launcher *launcher_info(const struct display *d)
+{
+	return d->has_launcher ? &d->launcher : d->has_settings ? &d->settings : NULL;
+}
+
 /*
- * A drive's Insert...: the host's file chooser (one at a time), whose file
- * the machine puts in that drive as if dropped (insert_chosen()). Without
- * one, the machine's told so (no path): it says to drop an image instead.
+ * A file, folder or place to be chosen, with Blue's browser (or the host's chooser): one at a time. False if there's
+ * none to open; `kind` is what it's for, which decides where the browser opens.
+ */
+static bool choose(struct display *d, const struct chooser_request *rq, unsigned kind)
+{
+	if (d->chooser || d->browser)
+		return true;
+	if (host_chooser()) {
+		d->chooser = chooser_open(rq, chooser_wake, d);
+		return d->chooser != NULL;
+	}
+	const struct ui_launcher *info = launcher_info(d);
+	struct browser_request br = {
+		.kind = rq->kind == CHOOSER_FILE ? BROWSER_FILE : rq->kind == CHOOSER_FOLDER ? BROWSER_FOLDER : BROWSER_SAVE,
+		.message = rq->message, .button = rq->button, .name = rq->name, .existing_ok = rq->existing_ok,
+		.start = d->browse_dir[kind][0] ? d->browse_dir[kind] : NULL,
+	};
+	char folder[BROWSER_PATH];
+	if (kind == BROWSE_FILE && info && d->chooser_launch && d->chooser_event.index >= 0 &&
+	    d->chooser_event.index < UI_FILES && info->file[d->chooser_event.index][0]) {
+		/* (a file of the machine's already: where it is) */
+		snprintf(folder, sizeof folder, "%s", info->file[d->chooser_event.index]);
+		char *slash = strrchr(folder, '/');
+		if (slash && slash != folder) {
+			*slash = '\0';
+			br.start = folder;
+		}
+	} else if (kind == BROWSE_FILE && info && info->disks[0] && d->chooser_event.index == UI_FILE_NVRAM) {
+		/* (else beside the settings, where Mac OS's own settings are kept by default) */
+		snprintf(folder, sizeof folder, "%s", info->disks);
+		char *slash = strrchr(folder, '/');
+		if (slash && slash != folder) {
+			*slash = '\0';
+			br.start = folder;
+		}
+	}
+	if (kind == BROWSE_NEW && info && info->disks[0]) {
+		mkdir(info->disks, 0777);       /* (where Blue keeps its disks: the folder beside the settings' is made as it's needed) */
+		br.place_name = "Blue's disks";
+		br.place_path = info->disks;
+		if (!br.start)
+			br.start = info->disks;
+	}
+	/* what was used lately for this (settings.h's kinds are the first four), and the folder the newest is in */
+	const char *recent[UI_RECENTS];
+	char recent_folder[BROWSER_PATH];
+	if (info && kind < UI_RECENT_KINDS) {
+		for (unsigned k = 0; k < info->recents[kind] && br.recents < UI_RECENTS; k++)
+			recent[br.recents++] = info->recent[kind][k];
+		br.recent = recent;
+		if (!br.start && br.recents) {
+			snprintf(recent_folder, sizeof recent_folder, "%s", recent[0]);
+			char *slash = strrchr(recent_folder, '/');
+			if (slash && slash != recent_folder) {
+				*slash = '\0';
+				br.start = recent_folder;
+			}
+		}
+	}
+	d->browser = browser_open(&br);
+	d->browse_class = kind;
+	d->stale = true;
+	return d->browser != NULL;
+}
+
+/*
+ * A drive's Insert...: a file to choose (one at a time), which the machine puts in that drive as if
+ * dropped (browse_chosen()). If none can be, the machine's told so (no path).
  */
 static void insert(struct display *d, unsigned k)
 {
 	char name[24], message[80];
-	if (d->chooser)
+	if (d->chooser || d->browser)
 		return;
 	snprintf(name, sizeof name, "%s", k < d->drives.count ? d->drives.drive[k].name : "drive");
+	const bool floppy = !strncmp(name, "Floppy", 6);
 	if (name[0] >= 'A' && name[0] <= 'Z' && name[1] >= 'a' && name[1] <= 'z')
 		name[0] = (char)(name[0] - 'A' + 'a');          /* ("floppy drive"; "CD-ROM drive" stays) */
 	snprintf(message, sizeof message, "Choose a disk image to put in the %s", name);
-	d->chooser = chooser_open(message, chooser_wake, d);
+	struct chooser_request rq = { .kind = CHOOSER_FILE, .message = message, .button = "Insert" };
 	d->chooser_drive = k;
-	if (!d->chooser) {
+	d->chooser_launch = false;
+	if (!choose(d, &rq, floppy ? BROWSE_FLOPPY : BROWSE_CD)) {
 		struct display_event ev = { .type = DISPLAY_EVENT_MENU_ACTION, .action = (enum ui_action)(UI_INSERT + k) };
 		emit(d, &ev, NULL, 0);
 	}
 }
 
-/* ... and the file chosen (or that it went wrong), once the chooser's done */
+/* What the launcher did, for the machine: its numbers in the event, and a file chosen (to free) with it */
+static void launched(struct display *d, const struct ui_launch_event *e, char *path)
+{
+	struct display_event ev = { .type = DISPLAY_EVENT_MENU_ACTION, .action = UI_LAUNCH, .button = (int)e->what,
+				    .x = e->index, .value = e->value };
+	emit(d, &ev, path, 0);
+}
+
+/*
+ * What was done in the launcher: told to the machine, but for what needs a file, folder or place to be
+ * chosen, which is done first (the machine's told so, with no path, if it can't be)
+ */
+static void launch(struct display *d, const struct ui_launch_event *e)
+{
+	struct chooser_request rq = { .kind = CHOOSER_FILE, .button = "Choose" };
+	const struct ui_launcher *info = launcher_info(d);
+	unsigned kind = BROWSE_DISK;
+	switch (e->what) {
+	case UI_LAUNCH_ADD_DISK:
+		rq.message = "Choose a disk image to add to the Mac";
+		break;
+	case UI_LAUNCH_ADD_CDROM:
+		rq.message = "Choose a CD image to add to the Mac";
+		kind = BROWSE_CD;
+		break;
+	case UI_LAUNCH_CHANGE:
+		rq.message = "Choose another image for this drive";
+		if (info && e->index >= 0 && (unsigned)e->index < info->drives && info->drive[e->index].cdrom)
+			kind = BROWSE_CD;
+		break;
+	case UI_LAUNCH_ADD_FLOPPY:
+		rq.message = "Choose a floppy image to add to the Mac";
+		kind = BROWSE_FLOPPY;
+		break;
+	case UI_LAUNCH_SHARE:
+		rq = (struct chooser_request){ .kind = CHOOSER_FOLDER, .message = "Choose a folder to show Mac OS as a disk",
+					       .button = "Share" };
+		kind = BROWSE_FOLDER;
+		break;
+	case UI_LAUNCH_NEW_DISK:
+		rq = (struct chooser_request){ .kind = CHOOSER_SAVE, .message = "Where to put the new disk image",
+					       .button = "Create", .name = "Macintosh HD.img" };
+		kind = BROWSE_NEW;
+		break;
+	case UI_LAUNCH_CHOOSE_FILE:
+		kind = BROWSE_FILE;
+		if (e->index == UI_FILE_NVRAM)  /* (a file that may be there already, which is used as it is) */
+			rq = (struct chooser_request){ .kind = CHOOSER_SAVE, .message = "Choose a file to keep Mac OS's settings in",
+						       .button = "Choose", .name = "blue.nvram", .existing_ok = true };
+		else
+			rq.message = e->index == UI_FILE_ROM ? "Choose a ROM file to start the Mac from" :
+								 "Choose the file of numbers the modem dials";
+		break;
+	case UI_LAUNCH_SET_FILE:                /* (typed: its text goes with the event) */
+	case UI_LAUNCH_MACHINE_SWITCH:
+	case UI_LAUNCH_MACHINE_NEW:
+	case UI_LAUNCH_MACHINE_DUPLICATE:
+	case UI_LAUNCH_MACHINE_RENAME:
+	case UI_LAUNCH_FORWARD_ADD:
+	case UI_LAUNCH_MODEM_LISTEN:
+	case UI_LAUNCH_USB_SET:
+		launched(d, e, strdup(e->text));
+		return;
+	default:
+		launched(d, e, NULL);
+		return;
+	}
+	if (d->chooser || d->browser)
+		return;
+	d->chooser_launch = true;
+	d->chooser_event = *e;
+	if (!choose(d, &rq, kind))
+		launched(d, e, NULL);
+}
+
+/* What was chosen: for the launcher's event, or the drive's Insert..., with the path (to free) */
+static void chose(struct display *d, char *path)
+{
+	if (d->chooser_launch) {
+		launched(d, &d->chooser_event, path);
+		return;
+	}
+	struct display_event ev = { .type = DISPLAY_EVENT_MENU_ACTION, .action = (enum ui_action)(UI_INSERT + d->chooser_drive) };
+	emit(d, &ev, path, 0);
+}
+
+/* ... the host's chooser's file (or that it went wrong), once it's done */
 static void insert_chosen(struct display *d)
 {
 	char *path;
@@ -1241,11 +1458,26 @@ static void insert_chosen(struct display *d)
 	if (state == CHOOSER_WAITING)
 		return;
 	d->chooser = NULL;
-	if (state != CHOOSER_CANCELLED) {
-		struct display_event ev = { .type = DISPLAY_EVENT_MENU_ACTION,
-					    .action = (enum ui_action)(UI_INSERT + d->chooser_drive) };
-		emit(d, &ev, path, 0);
-	}
+	if (state != CHOOSER_CANCELLED)
+		chose(d, path);
+}
+
+/* ... and the browser's, once it's closed; its folder is where the next of the kind opens */
+static void browse_chosen(struct display *d)
+{
+	struct browser *b = d->browser;
+	if (b->state == BROWSER_OPEN)
+		return;
+	char *path = browser_take(b);
+	d->browser = NULL;
+	browser_free(b);
+	d->stale = true;
+	if (!path)
+		return;
+	char *slash = strrchr(path, '/');
+	if (slash && slash != path && (size_t)(slash - path) < sizeof d->browse_dir[0])
+		snprintf(d->browse_dir[d->browse_class], sizeof d->browse_dir[0], "%.*s", (int)(slash - path), path);
+	chose(d, path);
 }
 
 /*
@@ -1258,6 +1490,12 @@ static void chosen(struct display *d, enum ui_action action)
 	unsigned prompt = 0;
 	if (action >= UI_INSERT && action <= UI_INSERT_LAST) {
 		insert(d, (unsigned)(action - UI_INSERT));
+		return;
+	}
+	if (action == UI_LAUNCH && d->ui) {
+		struct ui_launch_event e;
+		ui_launch_event(d->ui, &e);
+		launch(d, &e);
 		return;
 	}
 	if (action == UI_PAD_EDIT && d->ui) {
@@ -1279,6 +1517,7 @@ static void chosen(struct display *d, enum ui_action action)
 			rescale(d);
 		}
 		d->stale = true;
+		emit(d, &ev, NULL, 0);          /* (the machine keeps it with the rest of the settings) */
 		return;
 	}
 	switch (action) {
@@ -1289,6 +1528,12 @@ static void chosen(struct display *d, enum ui_action action)
 		return;
 	case UI_STATUS_BAR:
 		show_status_bar(d, !d->status_bar);
+		emit(d, &ev, NULL, 0);
+		return;
+	case UI_INTEGER_SCALE:
+		d->integer = !d->integer;
+		d->stale = true;
+		emit(d, &ev, NULL, 0);
 		return;
 	case UI_RESUME:
 		ev.type = DISPLAY_EVENT_MENU;
@@ -1405,6 +1650,12 @@ static void menu_key(struct display *d, unsigned scancode, bool down)
 		{ SDL_SCANCODE_TAB, UI_KEY_TAB }, { SDL_SCANCODE_LEFT, UI_KEY_LEFT }, { SDL_SCANCODE_RIGHT, UI_KEY_RIGHT },
 		{ SDL_SCANCODE_UP, UI_KEY_UP }, { SDL_SCANCODE_DOWN, UI_KEY_DOWN }, { SDL_SCANCODE_SPACE, UI_KEY_SPACE },
 		{ SDL_SCANCODE_RETURN, UI_KEY_ENTER }, { SDL_SCANCODE_KP_ENTER, UI_KEY_ENTER },
+		/* (for text fields and the file browser) */
+		{ SDL_SCANCODE_ESCAPE, UI_KEY_ESCAPE }, { SDL_SCANCODE_BACKSPACE, UI_KEY_BACKSPACE },
+		{ SDL_SCANCODE_DELETE, UI_KEY_DELETE }, { SDL_SCANCODE_HOME, UI_KEY_HOME }, { SDL_SCANCODE_END, UI_KEY_END },
+		{ SDL_SCANCODE_PAGEUP, UI_KEY_PAGE_UP }, { SDL_SCANCODE_PAGEDOWN, UI_KEY_PAGE_DOWN },
+		{ SDL_SCANCODE_A, UI_KEY_A }, { SDL_SCANCODE_C, UI_KEY_C }, { SDL_SCANCODE_V, UI_KEY_V },
+		{ SDL_SCANCODE_X, UI_KEY_X },
 	};
 	for (size_t k = 0; d->ui && k < sizeof keys / sizeof keys[0]; k++)
 		if (keys[k].scancode == scancode)
@@ -1426,6 +1677,15 @@ static void handle(struct display *d, SDL_Event *e)
 	case SDL_CLIPBOARDUPDATE:
 		ev.type = DISPLAY_EVENT_CLIPBOARD;
 		break;
+	case SDL_TEXTINPUT:             /* (for a text field: the guest has the keys' scancodes) */
+		if (d->ui && (d->menu || d->has_launcher)) {
+			char text[sizeof e->text.text + 1];
+			memcpy(text, e->text.text, sizeof e->text.text);
+			text[sizeof e->text.text] = '\0';
+			ui_text(d->ui, text);
+			d->stale = true;
+		}
+		return;
 	case SDL_WINDOWEVENT:
 		if (e->window.event == SDL_WINDOWEVENT_FOCUS_GAINED) {
 			ev.type = DISPLAY_EVENT_CLIPBOARD;
@@ -1459,9 +1719,18 @@ static void handle(struct display *d, SDL_Event *e)
 		if (e->key.repeat)
 			return;
 		unsigned sc = (unsigned)e->key.scancode;
+		if (d->ui && ui_input(d))       /* (what's held, for a text field's shortcuts and selecting with Shift) */
+			ui_modifiers(d->ui, e->key.mod & KMOD_SHIFT, e->key.mod & KMOD_CTRL, e->key.mod & KMOD_ALT,
+				     e->key.mod & KMOD_GUI);
 		/* (a key for a game controller's button, chosen in the menu: Esc too) */
 		if (d->menu && d->ui && ui_capturing(d->ui) && sc != SDL_SCANCODE_F12) {
 			ui_capture_key(d->ui, display_hid_to_adb(sc), down);
+			d->stale = true;
+			return;
+		}
+		/* a text field being edited, or the file browser: Esc is theirs, not the menu's */
+		if (sc == SDL_SCANCODE_ESCAPE && d->ui && ui_input(d) && ui_wants_keys(d->ui)) {
+			menu_key(d, sc, down);
 			d->stale = true;
 			return;
 		}
@@ -1471,7 +1740,7 @@ static void handle(struct display *d, SDL_Event *e)
 				ev.type = DISPLAY_EVENT_MENU;
 			break;
 		}
-		if (d->menu) {
+		if (d->menu || (d->has_launcher && !d->prompt)) {
 			menu_key(d, sc, down);
 			d->stale = true;
 			return;
@@ -1511,7 +1780,7 @@ static void handle(struct display *d, SDL_Event *e)
 		break;
 	}
 	case SDL_MOUSEMOTION:
-		if (d->menu || d->prompt) {
+		if (ui_input(d)) {
 			if (d->ui)
 				ui_mouse_move(d->ui, (float)e->motion.x, (float)e->motion.y);
 			d->stale = true;
@@ -1524,7 +1793,7 @@ static void handle(struct display *d, SDL_Event *e)
 		break;
 	case SDL_MOUSEBUTTONDOWN:
 	case SDL_MOUSEBUTTONUP:
-		if (d->menu || d->prompt) {
+		if (ui_input(d)) {
 			/* (SDL's buttons are left, middle, right; Dear ImGui's left, right, middle) */
 			static const int buttons[4] = { -1, 0, 2, 1 };
 			if (d->ui && e->button.button < 4)
@@ -1541,13 +1810,13 @@ static void handle(struct display *d, SDL_Event *e)
 		to_screen(d, e->button.x, e->button.y, &ev.x, &ev.y);
 		break;
 	case SDL_MOUSEWHEEL:
-		if ((d->menu || d->prompt) && d->ui) {
+		if (ui_input(d) && d->ui) {
 			float flip = e->wheel.direction == SDL_MOUSEWHEEL_FLIPPED ? -1.0f : 1.0f;
 			ui_mouse_wheel(d->ui, flip * (float)e->wheel.x, flip * (float)e->wheel.y);
 			d->stale = true;
 			return;
 		}
-		if (d->menu || d->prompt)
+		if (ui_input(d))
 			return;
 		/* (in parts of a line: a trackpad's small movements too, where SDL has them) */
 		ev.type = DISPLAY_EVENT_WHEEL;
@@ -1607,6 +1876,7 @@ struct taken {
 	struct video_rows bands[BANDS]; /* the rows converted, to upload */
 	unsigned nbands;
 	bool menu, prompt;              /* opened or closed */
+	bool launcher;                  /* shown, changed or taken away */
 	int capture, status_bar, shortcuts;
 	char *clipboard;
 	bool clipboard_asked;
@@ -1697,6 +1967,13 @@ static void take(struct display *d, struct taken *t)
 		d->menu = in->menu;
 		in->menu_changed = false;
 	}
+	if (in->launcher_changed) {
+		d->has_launcher = in->has_launcher;
+		if (in->has_launcher)
+			d->launcher = in->launcher;
+		in->launcher_changed = false;
+		t->launcher = true;
+	}
 	if (in->info_changed) {
 		d->menu_mouse = in->mouse;
 		memcpy(d->menu_status, in->status, sizeof d->menu_status);
@@ -1712,6 +1989,9 @@ static void take(struct display *d, struct taken *t)
 		d->modem_call = in->modem_call;
 		d->has_usb = in->has_usb;
 		d->usb = in->usb;
+		d->has_settings = in->has_settings;
+		if (in->has_settings)
+			d->settings = in->settings;
 		d->stale |= d->menu;
 		in->info_changed = false;
 	}
@@ -1761,6 +2041,10 @@ static void act(struct display *d, struct taken *t)
 	}
 	if (t->nbands)
 		timed(d, DISPLAY_TIME_UPLOAD, t0, &cpu);
+	if (t->launcher) {
+		show_pointer(d);
+		d->stale = true;
+	}
 	if (t->menu || t->prompt) {
 		d->ctrl[0] = d->ctrl[1] = d->alt[0] = d->alt[1] = false;
 		show_pointer(d);
@@ -1816,7 +2100,7 @@ static void run(struct display *d)
 {
 	uint64_t drawn = 0;
 	for (;;) {
-		bool animated = d->menu;
+		bool animated = d->menu || d->has_launcher;
 		uint64_t now = clock_ns(CLOCK_MONOTONIC);
 		int timeout = animated ? (drawn + REDRAW_NS > now ? (int)((drawn + REDRAW_NS - now) / 1000000u) : 0) :
 				IDLE_MS;
@@ -1860,6 +2144,13 @@ static void run(struct display *d)
 			handle(d, &e);
 		if (d->chooser)
 			insert_chosen(d);
+		if (d->browser && !d->menu && !d->has_launcher) {       /* (what it was for is gone) */
+			browser_free(d->browser);
+			d->browser = NULL;
+			d->stale = true;
+		}
+		if (d->browser)
+			browse_chosen(d);
 		/* (the display the window is on and its density: when they may have changed, and every second) */
 		if ((d->recheck || t0 - d->checked_ns >= CHECK_NS) && check_display(d))
 			rescale(d);
@@ -1868,7 +2159,7 @@ static void run(struct display *d)
 		timed(d, DISPLAY_TIME_EVENTS, t0, &c0);
 
 		now = clock_ns(CLOCK_MONOTONIC);
-		if ((d->menu && now - drawn >= REDRAW_NS - 1000000u) || (d->prompt && t.frame))
+		if (((d->menu || d->has_launcher) && now - drawn >= REDRAW_NS - 1000000u) || (d->prompt && t.frame))
 			d->stale = true;
 		if (d->stale) {
 			draw(d);
@@ -2000,6 +2291,7 @@ static void destroy_window(struct display *d)
 {
 	if (d->chooser)
 		chooser_close(d->chooser);
+	browser_free(d->browser);
 	for (unsigned k = 0; k < d->count; k++)
 		free(d->queue[(d->head + k) % QUEUE].path);
 	for (unsigned k = 0; k < d->nout; k++)
@@ -2301,6 +2593,32 @@ void display_usb_state(struct display *d, const struct ui_usb *usb)
 		d->in.info_changed = true;
 	}
 	pthread_mutex_unlock(&host.lock);
+}
+
+bool display_has_menu(const struct display *d)
+{
+	return d && d->ui;
+}
+
+void display_settings_state(struct display *d, const struct ui_launcher *settings)
+{
+	pthread_mutex_lock(&host.lock);
+	d->in.has_settings = settings != NULL;
+	if (settings)
+		d->in.settings = *settings;
+	d->in.info_changed = true;
+	pthread_mutex_unlock(&host.lock);
+}
+
+void display_launcher_state(struct display *d, const struct ui_launcher *launcher)
+{
+	pthread_mutex_lock(&host.lock);
+	d->in.has_launcher = launcher != NULL;
+	if (launcher)
+		d->in.launcher = *launcher;
+	d->in.launcher_changed = true;
+	pthread_mutex_unlock(&host.lock);
+	wake(d);
 }
 
 void display_modem_state(struct display *d, const char *text, bool call)

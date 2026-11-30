@@ -33,7 +33,8 @@ enum usbremote_state {
  * Starts the helper (blue-usb-helper, beside Blue's executable), asking for
  * an administrator's password: it's asked for on a thread of its own, so
  * this returns at once (NULL, with `err`, only if it can't even ask).
- * BLUE_USB_HELPER_TEST runs it as the user instead, without asking (tests).
+ * BLUE_USB_HELPER_TEST runs it as the user instead, without asking (tests); a number in it is
+ * how many milliseconds it takes to be ready, for a test of waiting for it.
  */
 struct usbremote *usbremote_start(char *err, size_t size);
 
@@ -42,6 +43,13 @@ struct usbremote *usbremote_connect(int fd, char *err, size_t size);
 
 /* Where it is; why it failed, in a sentence, into `why` */
 enum usbremote_state usbremote_state(struct usbremote *r, char *why, size_t size);
+
+/*
+ * Waits while it's asking (up to `ms` milliseconds; 0: as long as it takes, which is as long as the
+ * password's dialog is up) and says where it is then, as usbremote_state() does. For a start that has
+ * to have the devices there before the Mac begins, which can't wait for the helper in the background.
+ */
+enum usbremote_state usbremote_wait(struct usbremote *r, unsigned ms, char *why, size_t size);
 
 /* Stops the helper (its devices destroyed first), which gives back what it had to macOS */
 void usbremote_stop(struct usbremote *r);
@@ -66,6 +74,12 @@ static inline struct usbremote *usbremote_start(char *err, size_t size)
 static inline enum usbremote_state usbremote_state(struct usbremote *r, char *why, size_t size)
 {
 	(void)r, (void)why, (void)size;
+	return USBREMOTE_FAILED;
+}
+
+static inline enum usbremote_state usbremote_wait(struct usbremote *r, unsigned ms, char *why, size_t size)
+{
+	(void)r, (void)ms, (void)why, (void)size;
 	return USBREMOTE_FAILED;
 }
 

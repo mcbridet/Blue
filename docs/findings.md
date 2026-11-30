@@ -2645,15 +2645,193 @@ made to start up.
     would reach the host's zenity and kdialog too).
   - **Opened from the desktop**: a Finder launch has launchd (pid 1) as
     its parent and no terminal on stdin, stdout or stderr; an AppImage
-    has `APPIMAGE` set. Only then does Blue without a command show its
-    window: a script or tool running `blue` with its output redirected
-    still gets the usage. A prompt is drawn as the machine hands frames
-    over, and Dear ImGui sizes a box in its first frame without showing
-    it, so the window hands over the same frame a few times after each
-    change. Its box is in the window's units, so the window opens at
-    `DISPLAY_SCALE_OWN` (the display's own scale: a screen pixel to a
-    unit, the window 600 x 360 units on any display) rather than Auto, and
-    follows the window's size with a desktop of that size.
+    has `APPIMAGE` set. Only then does Blue without a command open its
+    launcher (before it, a window saying to use the command line): a
+    script or tool running `blue` with its output redirected still gets
+    the usage. The window has no Mac, so Blue draws a desktop for it as
+    the frame a screen would be. Its boxes are in the window's units, so
+    the window opens at `DISPLAY_SCALE_OWN` (the display's own scale: a
+    screen pixel to a unit, the launcher's window 660 x 580 units on any
+    display) rather than Auto, and follows the window's size with a
+    desktop of that size. Dear ImGui sizes a box in its first frames
+    without showing it right; the window draws the launcher as it does
+    the menu, every 16 ms while it's up.
+  - **The launcher's window, then the machine's, in one `display_main()`**:
+    the launcher runs on the machine's thread (`display_open()`, its
+    loop, `display_close()`) and Start goes on to `start_machine()` there,
+    whose machine opens its own window. A window closed destroys its SDL
+    (`SDL_Quit()`) and the next one starts it again: opened, closed and
+    opened three times over with SDL on macOS, with no trouble. (The
+    machine's window is a new one so that `nk_boot()` is as it was, opening
+    its own at the screen's size.) A drop on the window reaches the launcher as any event does,
+    so it needs no chooser, and Return presses Start (the default
+    button) where a click at a place would miss as the box changes its
+    size: the status line is one line, or two, or three.
+  - **Testing the window without one**: SDL's software renderer draws
+    into a plain surface (`SDL_CreateSoftwareRenderer()`: no video
+    driver), which is enough to run `ui_draw()` and read what it drew; the
+    whole window, with the machine's thread and the window's, runs under
+    `SDL_VIDEODRIVER=dummy`, where events pushed with `SDL_PushEvent()`
+    reach it as the host's do (a click is a move, a press and a release,
+    each a frame apart: Dear ImGui takes them one to a frame). Where the
+    window isn't up yet, or a click lands before the page is drawn, the
+    test clicks again until it's had its effect, not after a guess of how
+    long that takes.
+  - **Settings in a run, and applying them** (F12's menu: see
+    [window.md](window.md#settings-in-a-run)): the launcher's box and
+    machine serve a running Mac too, which is compared with what it was
+    started with.
+    - **What the run was started with** is the file's machine when the run
+      is the saved one, not the options made into a machine again: a path as
+      it was typed, or the empty CD-ROM drive a window adds if there's none
+      (`auto_cdrom`), would show as changes that aren't, and Apply would be on
+      for nothing. A run started with options keeps no file: a private copy
+      is changed, says so ("This run only"), and the saved machine is as it was
+      after any number of applies.
+    - **Applying is the end of a run, and a new one**: `nk_boot()` returns
+      `NK_APPLY` after it has let go of the window, drives and shared folder (a
+      shared folder's volume is written back by `share_close()` then, as at any
+      end), and `main.c` runs it again in the same `display_main()`, as the
+      launcher's Start does. The options are taken back to what a run without
+      any has (`machinecfg_reset()`, tested) before the new machine goes in. A
+      field forgotten was found by reading the second start, not by the first
+      run: `rom_from_disk` stayed true from a machine whose ROM came from its
+      startup disk, so one that names a ROM file would have been restarted
+      from the disk's (a restart takes the Startup Disk control panel's
+      choice, "not with `--rom`").
+    - **Windows that appear are in front**: a prompt that was waiting (the guest
+      tools' offer comes as soon as Mac OS is up), then the menu, then Settings.
+      The launcher's box is dimmed while a prompt is up, because there the
+      prompt is in front of it. In a run the box is in front of the prompt, so
+      the same dimming left Settings greyed and dead with the prompt hidden under
+      it (found with the real window, a few seconds after Mac OS came up); a
+      prompt dims the box only before there's a Mac. A scene that opens the
+      prompt and the menu in one frame puts the prompt on top, which a user's F12
+      never does: the test opens them in the order a user would.
+    - **The status under a pending change** ("Starts up from..."), which says
+      the Mac can start again, was empty until something asked: the startup
+      disk is looked at (it opens the images) when the drives change, so a
+      change of memory alone had none. A run asks when something is pending and
+      it has nothing to say.
+    - **Shutting down to apply is a request**: the power key asks Mac OS, which
+      can be answered Cancel. The run still waits to apply, until what's chosen
+      is what's running (then it is as if it was never asked, and shutting down
+      ends the run as it does).
+    - **Running the real thing without a screen**: the whole of `main()`
+      (renamed) runs under `SDL_VIDEODRIVER=dummy` with a thread that pushes
+      events and reads the window back (`SDL_RenderReadPixels()`). The dummy
+      driver's pixels per inch change from run to run on this Mac (109, 299), and
+      with them the window of Auto's scale: a settings file with `scale = 1` gives
+      800 x 624 windows each time, where F12 at 2.5 s, as Mac OS is changing its
+      screen, gave another. What's read back is torn: it comes from another thread
+      while the window draws (ghosts of a tooltip, half a button), as the renderer
+      isn't thread-safe, so the pictures are for finding where things are, and what
+      was done is read from what the run prints and keeps (the log's boot lines say
+      the memory each time, the file says what was kept). The scenes in `test_ui.c`
+      are what shows the pixels: drawn on one thread, with the tooltip's hover time
+      passed, they leave nothing of it over the box that opens. Closing the window
+      with Mac OS up asks to shut down first (see Quitting): SIGTERM ends a run
+      at once.
+  - **The file browser, text fields, Files, machines and About** (see
+    [window.md](window.md#the-file-browser)), in Blue's own window rather than the host's:
+    - **A box over another takes the clicks, if the one under it is told not to come up.** Dear
+      ImGui brings a window to the front when it's clicked, even a dimmed one, so a click on
+      the launcher behind About, or the browser, put it over the box that was asked of
+      the user, and hid that, leaving only Esc. The window under a box is drawn with
+      `NoBringToFrontOnFocus` while the box is there (and not otherwise: the menu's, the
+      launcher's and a prompt's own order is by which appeared last). Found by clicking about
+      in a real window after a test had clicked a dimmed button and then couldn't find
+      the box.
+    - **A line that comes and goes moves the box.** The browser's boxes are centered, so an error
+      line that appeared (a path that isn't there) moved every row up and the next click
+      missed; the line is always there, and one long (a path is), with its middle cut out
+      (`fit()` keeps a name's end) and the whole of it in a tooltip.
+    - **Return is the field's, then the button's.** A text field being edited takes it (and
+      ends the editing, as in a Go to Folder box), and the default button gets it
+      otherwise: the key is told to Dear ImGui only while `io.WantTextInput`, and its release always,
+      so that a press that went to a field is let go of when the field goes. `WantTextInput` is a frame behind
+      (it's what the last frame's field said), so Esc, which ends a field and closes a box,
+      is told apart by the value before `NewFrame()`: the first Esc is the field's, the
+      second the box's.
+    - **Lists are contiguous and take a double click on the press.** Dear ImGui puts
+      `ItemSpacing` between rows, which leaves gaps in a selection's shade (none in the lists);
+      and a double click on a folder is acted on when the second press is seen, because the
+      release comes after the folder's contents have changed and would have clicked a
+      row of the new list.
+    - **A path made by its text.** `..` and `.` are taken out without looking at links,
+      so that a link's name stays, and `~` expands; the tests resolve the temporary folder
+      (macOS's `/var` is `/private/var`, which `getcwd()` gives) before they compare.
+    - **A machine's section needs a name that isn't empty.** `[machine ]` is read with its
+      trailing space trimmed, which is `[machine]`, the first machine's own section, so the
+      machine that had no name and was chosen out of became that, and was lost to the
+      first in the file. A machine is "Mac" when it has no name, and is given that name as it
+      becomes a spare. Found by making a machine in a real window and reading the file.
+    - **The reading of a file's own faults** (two of a name, none, too many) leaves what
+      is right: a section Blue can't keep is read into a place that's thrown away, with
+      the first fault said, as the rest of the file is.
+    - **Typing into the window in a test.** Text events pushed with `SDL_PushEvent()`
+      (SDL_TEXTINPUT) crash sdl2-compat on SDL3: it gives SDL3 a null event for them (a
+      fault at an address 8 in `SDL_PushEvent`: the event's timestamp). Keys, the mouse and
+      the quit event are fine. The real window is typed into by putting the text on the host's
+      clipboard and pushing Command-V (SDL keys with `KMOD_GUI`), which also tests the
+      clipboard's way into a field; `ui_text()`, which the text events call, is tested
+      without a window.
+    - **`fit()` gives back its own text if it fits.** Callers that printed the buffer they gave
+      it got what was left on the stack (the machine's name, in a run: "##launchpage2");
+      they use what it returns.
+  - **Forwarded ports, the modem's address and USB devices, in the launcher and in Settings** (see
+    [window.md](window.md#the-launcher), "The Devices page"):
+    - **libslirp says no, and not why.** `slirp_add_hostfwd()` returns -1 for a port that's in use,
+      one that needs rights, or an address the host doesn't have, with nothing in `errno` worth
+      having by then, so `net_forward_check()` binds the port itself first (with `SO_REUSEADDR` for
+      tcp, as libslirp does, so a port just let go of is free) and the sentence comes from that:
+      "something is using it already", "it takes an administrator". macOS lets any program listen on
+      a port below 1024 on every address (0.0.0.0) but not on 127.0.0.1 (`EACCES`, as a non-root user
+      on macOS 27 finds), and Linux lets neither, so the same forward may be fine on one and
+      refused on the other: the check says which, as it's added, and says to use a port from 1024 up
+      (8080 to the Mac's 80). Nothing else in Blue's network needs rights: libslirp is user-mode
+      (ordinary sockets, an unprivileged ICMP datagram socket for the guest's pings), so there's no admin
+      dialog for the network as there is for USB; a root helper would have to proxy a low port, since
+      libslirp binds its forwards itself and can't be given a socket.
+    - **Taking forwards away takes the same address and port.** `slirp_remove_hostfwd()` finds the
+      listener by the address and host port it was added with, so `net_forwards_set()` keeps what it
+      has put in place and takes exactly those away before it adds the new set. A forward that
+      didn't take isn't in the list, and isn't asked to be removed. A guest address of 0 would be
+      libslirp's DHCP one (10.0.2.15); the address is said anyway.
+    - **The machine's thread already is slirp's.** Settings' events are handled where `net_poll()`
+      runs, so adding and removing forwards as the Mac runs needs no lock; the window's thread
+      never touches libslirp. The launcher before a Mac has no network, so a forward is only
+      checked and kept there.
+    - **Two libusbs in a row, not at once.** Before a Mac the Devices page needs the host's devices
+      (the F12 menu's list is the machine's, which isn't there yet), so the launcher starts a libusb of
+      its own when the page is first shown, and `launcher_run()` lets go of it before it returns for
+      Start: the machine starts its own, and the host's hot-plug callbacks and the macOS helper's
+      claim would meet a second context's. In a run the page uses the machine's (`launcher_usb_source()`).
+    - **`--usb`, `--forward` and `--modem-listen` say what the Mac is.** They became parts of the
+      machine, so a run given one is a "this run only" run (as one given `--disk` is), and `--save`
+      keeps them. An invalid `--usb` or `--modem-listen` is refused as the options are read: if the
+      options couldn't be made into a machine, the saved machine would have been left out of the
+      run silently.
+    - **The password is asked for before the Mac starts, and waited for.** The dialog was on a thread
+      of its own and the device queued behind it, so with a Mac already running a device was plugged
+      in when the password was given, which is too late for a startup disk (and for Mac OS's own look at
+      what's on the bus as it starts). `usb_startup()` now runs before `m.start_ns` (the Mac's clock, so
+      that the wait isn't time the guest sees) and passes `wait` down to `usb_take_held()`, which blocks
+      in `usbremote_wait()`. The decision is made by `usbhost_open()` saying the device is held, not by
+      the listing's `held` flag (the I/O Registry's: the test stand-in isn't in it, and a device could
+      change between the two). A refused or cancelled dialog is `usb_declined`, so that the next device
+      doesn't ask again; a keyboard isn't asked about at all (`usbhost_keyboard_refused()`: the helper
+      would refuse it after the password), and a helper from a run that's applying settings is kept for
+      the next (`kept_usb_helper`) so that Apply Now doesn't ask again. The wait's tested with
+      `BLUE_USB_HELPER_TEST=<ms>` (a slow helper) and `/usr/bin/false` as the helper (a refused dialog).
+    - **Two devices with the same IDs are one tick.** A device is kept by VID:PID, so two identical
+      ones (two of the same mouse) are both ticked by either, and the Mac gets the first two that are
+      there. Where it's plugged in (`--usb 1-2`) tells them apart, and the file keeps that as it was.
+    - **A test that clicks a button it can't see hits nothing.** The Settings' introduction grew a
+      line (the ports and devices change at once), which moved every button of the box below it by
+      half a line, and the test's click on Done missed and went unnoticed, since a click that does
+      nothing gives the same answer as one that was never made. The click's now followed by one
+      that only the menu, with Settings closed, answers (Resume).
 - **Quitting, and SDL's menu bar on macOS** (the window; macOS 27, SDL
   2.32.10 as the app carries it, and Homebrew's sdl2-compat 2.32.74 on
   SDL 3.4.18): SDL makes a menu bar whenever it makes the application

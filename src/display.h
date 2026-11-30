@@ -46,8 +46,8 @@ enum display_event_type {
 	DISPLAY_EVENT_RELEASE_MOUSE,    /* the user pressed Control and Option (Ctrl and Alt) together */
 	DISPLAY_EVENT_MENU,             /* the menu's to open or close (F12; or Esc or Resume, open) */
 	DISPLAY_EVENT_MENU_ACTION,      /* something chosen in the menu: action (but Resume, Fullscreen, Status bar);
-					 * a drive's Insert...: path, the image chosen (NULL: the host has no file
-					 * chooser), until the next event */
+					 * a drive's Insert...: path, the image chosen in the file browser (NULL: it
+					 * couldn't be opened), until the next event */
 	DISPLAY_EVENT_DROP_FILE,        /* a file was dropped on the window: path (until the next event) */
 	DISPLAY_EVENT_CLIPBOARD,        /* the host's clipboard may have changed (or the window got the focus) */
 	DISPLAY_EVENT_WHEEL,            /* the scroll wheel: dx, dy (right and up, as the host has it), in
@@ -218,6 +218,29 @@ void display_modem_state(struct display *d, const char *text, bool call);
 
 /* The menu's USB section: the Mac's ports and the host's devices (NULL: not shown) */
 void display_usb_state(struct display *d, const struct ui_usb *usb);
+
+/* Whether this SDL can draw the menu, prompts and launcher (2.0.18 and later); without, there's only the screen */
+bool display_has_menu(const struct display *d);
+
+/*
+ * The menu's Settings (copied; NULL: there are none): the machine the run is of, which the menu shows to
+ * change. What's done in it comes back as the launcher's does (see display_launcher_state()); the
+ * window's scale, whole-number scaling and status bar it changes itself, and says so with
+ * DISPLAY_EVENT_MENU_ACTION, UI_SCALE + the scale, UI_INTEGER_SCALE or UI_STATUS_BAR, as it does in
+ * the menu, so that they can be kept.
+ */
+void display_settings_state(struct display *d, const struct ui_launcher *settings);
+
+/*
+ * The launcher, in the window's whole (there's no screen to show): what it
+ * shows (copied; NULL takes it away). What's done in it comes back as
+ * DISPLAY_EVENT_MENU_ACTION with UI_LAUNCH: button is the ui_launch_what,
+ * x the index and value the number it comes with; a file, folder or place
+ * for a new file chosen in the file browser, for what needs one, is in path
+ * (NULL if it couldn't be asked for), and nothing comes if it was cancelled;
+ * so is the text of what was typed (a file's path, a machine's name).
+ */
+void display_launcher_state(struct display *d, const struct ui_launcher *launcher);
 
 /*
  * Game controllers: SDL's (2.0.14 and later) virtual ones, for scripted

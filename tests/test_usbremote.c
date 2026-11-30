@@ -15,6 +15,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
+#include <time.h>
 #include <unistd.h>
 
 #include "../src/usbhelper.h"
@@ -142,7 +143,7 @@ static void protocol(void)
 	CHECK(usbproto_check_answer(&a));
 
 	/* a device's description, its strings made printable */
-	struct usbhost_info info = { "1-3.1", 0x05AC, 0x0201, USB_SPEED_LOW, "Apple\001Keyboard", true }, got;
+	struct usbhost_info info = { "1-3.1", 0x05AC, 0x0201, USB_SPEED_LOW, "Apple\001Keyboard", true, false }, got;
 	uint8_t data[USBPROTO_INFO];
 	char name[96];
 	unsigned speed;
@@ -226,7 +227,7 @@ static void *fake_helper(void *arg)
 		case USBPROTO_OPEN:
 			a.type = USBPROTO_OPENED;
 			if (m.data == 9 && !memcmp(data, "05ac:0201", 9)) {
-				struct usbhost_info info = { "1-2", 0x05AC, 0x0201, USB_SPEED_FULL, "Fake", true };
+				struct usbhost_info info = { "1-2", 0x05AC, 0x0201, USB_SPEED_FULL, "Fake", true, false };
 				uint8_t d[USBPROTO_INFO];
 				usbproto_put_info(d, &info, USB_SPEED_FULL, "Fake (05ac:0201)");
 				a.dev = 2;
@@ -487,8 +488,32 @@ static void helper_program(void)
 	if (!usbhost_test_mock())
 		return;
 	setenv("BLUE_LIBUSB_MOCK_HELD", "1", 1);
-	setenv("BLUE_USB_HELPER_TEST", "1", 1);
 	char err[400];
+
+	/*
+	 * A helper that's slow to be ready, as one waiting for a password is (BLUE_USB_HELPER_TEST's number is its
+	 * milliseconds): asking until it is, a wait with a limit ends at it, and one without waits for it
+	 */
+	setenv("BLUE_USB_HELPER_TEST", "400", 1);
+	struct timespec t0, t1;
+	clock_gettime(CLOCK_MONOTONIC, &t0);
+	struct usbremote *slow = usbremote_start(err, sizeof err);
+	CHECK(slow != NULL);
+	if (slow) {
+		CHECK_EQ(usbremote_state(slow, NULL, 0), USBREMOTE_ASKING);
+		CHECK_EQ(usbremote_wait(slow, 60, err, sizeof err), USBREMOTE_ASKING);
+		clock_gettime(CLOCK_MONOTONIC, &t1);
+		long limited = (t1.tv_sec - t0.tv_sec) * 1000 + (t1.tv_nsec - t0.tv_nsec) / 1000000;
+		CHECK(limited >= 55 && limited < 350);                  /* (it gave up at its limit, not the helper's time) */
+		CHECK_EQ(usbremote_wait(slow, 0, err, sizeof err), USBREMOTE_READY);
+		clock_gettime(CLOCK_MONOTONIC, &t1);
+		long waited = (t1.tv_sec - t0.tv_sec) * 1000 + (t1.tv_nsec - t0.tv_nsec) / 1000000;
+		CHECK(waited >= 380);                                   /* (and this one waited for it) */
+		CHECK_EQ(usbremote_wait(slow, 0, err, sizeof err), USBREMOTE_READY);        /* (once it's ready, no wait) */
+		usbremote_stop(slow);
+	}
+
+	setenv("BLUE_USB_HELPER_TEST", "1", 1);
 	struct usbhost *h = usbhost_start(err, sizeof err);
 	CHECK(h != NULL);
 	bool held = false;

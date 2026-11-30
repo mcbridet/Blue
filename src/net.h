@@ -14,7 +14,8 @@
  *
  * Our lanLib is generated like the drivers (ndrv.h): its routines are host
  * calls. Frames go to and come from libslirp (loaded at run time), which
- * gives the guest NAT, DHCP and DNS on 10.0.2.0/24. Received frames wait in
+ * gives the guest NAT, DHCP and DNS on 10.0.2.0/24, and ports of the host's
+ * forwarded to it, so that it can serve (net_forwards_set()). Received frames wait in
  * a queue; each pulses the receive DMA channel's interrupt, whose handler in
  * lanLib (or else a timer) hands them to the driver's receive routine.
  */
@@ -27,6 +28,20 @@
 
 #include "mem.h"
 #include "ndrv.h"
+
+/* The guest's network, as libslirp makes it (for what the window says of it) */
+#define NET_GUEST_ADDRESS "10.0.2.15"
+#define NET_GATEWAY_ADDRESS "10.0.2.2"          /* ... which is also the host, to the guest */
+#define NET_DNS_ADDRESS "10.0.2.3"
+
+#define NET_MAX_FORWARDS 16             /* (SETTINGS_FORWARDS) */
+
+/* A port of the host's that goes to the same kind of port of the guest's */
+struct net_forward {
+	bool udp;
+	uint32_t address;               /* where the host listens (host order: 0x7F000001 is 127.0.0.1, 0 is every address) */
+	uint16_t host_port, guest_port;
+};
 
 #define HOSTCALL_LANLIB 0x110u
 #define NET_QUEUE 64u
@@ -65,6 +80,20 @@ size_t net_build_lanlib(struct net *n, uint8_t *out, size_t size);
 
 /* Connects the guest to the host's network; false (with a message) if libslirp can't be loaded */
 bool net_start(struct net *n);
+
+/* Whether libslirp can be loaded (what net_start() needs); else why not */
+bool net_available(char *why, size_t size);
+
+/*
+ * The host's ports forwarded to the guest are `f`'s `count`: the ones that were (by an earlier call) are taken
+ * away first, so it can be called as they change, with the guest running. Returns how many are in place;
+ * if not all, `err` (if not NULL) says why the first that isn't, isn't (a port that's used, or that needs
+ * more rights, or libslirp can't), else is "". Without the host network (net_start() didn't) none is.
+ */
+unsigned net_forwards_set(struct net *n, const struct net_forward *f, unsigned count, char *err, size_t size);
+
+/* Whether the host's port is free to be listened on (tried: bound and let go of); else why not */
+bool net_forward_check(const struct net_forward *f, char *why, size_t size);
 
 /* Runs a call into lanLib (see ndrv.h) */
 void net_call(struct net *n, struct ndrv_call *c);

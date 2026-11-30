@@ -13,6 +13,7 @@
 
 #include "disk.h"
 #include "mem.h"
+#include "net.h"
 #include "ppc.h"
 #include "rom.h"
 
@@ -84,6 +85,8 @@ void nk_config_dump(const struct rom *rom, const struct nk_config *ci, FILE *f);
 /* NanoKernel calls: the emulator executes `twi 31,r31,N` from its trap table. */
 const char *nk_kcall_name(unsigned n);
 
+struct settings_machine;
+
 struct nk_boot_options {
 	uint32_t ram_size;
 	uint64_t max_insns;
@@ -130,14 +133,37 @@ struct nk_boot_options {
 	const char *usb[NK_MAX_USB];    /* the host's USB devices to pass through (real time): VID:PID or BUS-PORT */
 	unsigned usbs;
 	const char *modem_listen;       /* calls come in on this "[ADDRESS:]PORT" (real time), or NULL */
+	struct net_forward forward[NET_MAX_FORWARDS];   /* host ports forwarded to the guest (real time) */
+	unsigned forwards;
 	const char *modem_phonebook;    /* numbers the modem dials: lines of "NUMBER HOST:PORT", or NULL */
 	bool no_gpu;            /* the 3D engine never draws with the host's GPU (real time does, if it can) */
 	double max_seconds;     /* stop after this much host time (0: no limit) */
 	int64_t fixed_time;     /* real-time clock starts here (Unix time) instead of the host's */
 	const char *input_script;       /* scripted input: "<insns> <command> [args]" lines */
 	const char *settings;           /* the settings file (settings.h): "none", or NULL for a window's own rule */
+	/*
+	 * What the menu's Settings (a run in a window) needs to know of how the machine was made: the ROM
+	 * file given (--rom), whether the empty CD-ROM drive a window has without one was added (it isn't
+	 * the machine's own), and whether the machine is the saved one, in the settings file, which what's
+	 * chosen there then changes (else it's the run's only)
+	 */
+	const char *rom_file;
+	bool auto_cdrom;
+	bool saved_machine;
+	/*
+	 * Where the machine to start again with is put if Settings are applied (the run's drives, memory and
+	 * so on changed: see nk_boot()); NULL: they can't be
+	 */
+	struct settings_machine *apply;
 };
 
+/*
+ * Runs the machine. Returns 0, or 1 if it couldn't be, or NK_APPLY if the run was ended to start
+ * again with the machine in `opt->apply` (what the menu's Settings chose, applied at once or once
+ * Mac OS has shut down): the window, drives and the rest are let go of by then, and it's to be run
+ * again from options made of it (machinecfg_apply()).
+ */
+#define NK_APPLY 100
 int nk_boot(const struct rom *rom, const struct nk_boot_options *opt);
 
 #endif

@@ -6,7 +6,12 @@
  * to the driver's receive routine, padded to the minimum frame with room
  * for a frame check sequence.
  */
+#include <arpa/inet.h>
+#include <netinet/in.h>
+#include <stdio.h>
 #include <string.h>
+#include <sys/socket.h>
+#include <unistd.h>
 
 #include "../src/be.h"
 #include "../src/mem.h"
@@ -62,6 +67,80 @@ static bool export_of(const uint8_t *pef, const char *name, unsigned *cls, uint3
 		}
 	}
 	return false;
+}
+
+/* A port of the host's forwarded to the guest, with libslirp (the test skips without it): in place as set, a connection to it
+ * asks the guest's address for the guest (an ARP request comes out), a port that's used or taken away says so */
+static void test_forwards(void)
+{
+	static struct net f;
+	static const uint8_t mac[6] = { 0x52, 0x54, 0x00, 0x12, 0x34, 0x57 };
+	char why[200];
+	if (!net_available(why, sizeof why)) {
+		printf("net: forwards not tried: %s\n", why);
+		return;
+	}
+	net_init(&f, &mem, mac, TIMEBASE);
+	struct net_forward one = { .udp = false, .address = 0x7F000001, .guest_port = 80 };
+	/* (no host network: none is in place, and it says so) */
+	CHECK_EQ(net_forwards_set(&f, &one, 1, why, sizeof why), 0);
+	CHECK(strstr(why, "no network"));
+	CHECK_EQ(net_forwards_set(&f, NULL, 0, why, sizeof why), 0);
+	CHECK(!why[0]);
+	if (!net_start(&f)) {
+		net_free(&f);
+		return;
+	}
+	/* a free port: bound, and let go of */
+	int probe = socket(AF_INET, SOCK_STREAM, 0);
+	struct sockaddr_in sin = { .sin_family = AF_INET, .sin_addr = { htonl(0x7F000001) } };
+	socklen_t len = sizeof sin;
+	CHECK(probe >= 0 && bind(probe, (struct sockaddr *)&sin, sizeof sin) == 0 && getsockname(probe, (struct sockaddr *)&sin, &len) == 0);
+	one.host_port = ntohs(sin.sin_port);
+	close(probe);
+	CHECK(net_forward_check(&one, why, sizeof why));
+	CHECK_EQ(net_forwards_set(&f, &one, 1, why, sizeof why), 1);
+	CHECK(!why[0]);
+	/* (it's listened on now) */
+	CHECK(!net_forward_check(&one, why, sizeof why) && strstr(why, "using it already") && strstr(why, "Port"));
+	int client = socket(AF_INET, SOCK_STREAM, 0);
+	sin.sin_port = htons(one.host_port);
+	CHECK(connect(client, (struct sockaddr *)&sin, sizeof sin) == 0);
+	for (unsigned k = 0; k < 20 && !f.count; k++)
+		net_poll(&f, 20);
+	/* slirp asks who has 10.0.2.15, the guest, to send the connection on: ARP, who-has, for 10.0.2.15 */
+	bool asked = false;
+	for (unsigned k = 0; k < f.count; k++) {
+		const uint8_t *fr = f.queue[(f.head + k) % NET_QUEUE].data;
+		asked |= fr[12] == 0x08 && fr[13] == 0x06 && fr[21] == 1 && fr[38] == 10 && fr[39] == 0 && fr[40] == 2 && fr[41] == 15;
+	}
+	CHECK(asked);
+	close(client);
+	/* a port below 1024: fine, or (for an ordinary user, on 127.0.0.1) refused with advice to use one from 1024 up */
+	struct net_forward low = one;
+	low.host_port = 80;
+	low.guest_port = 8080;
+	if (!net_forward_check(&low, why, sizeof why))
+		CHECK(strstr(why, "below 1024") && strstr(why, "from 1024 up") && strstr(why, "8080"));
+	/* the same port again is in place still (taken away, then put in place: it isn't "used" by itself) */
+	CHECK_EQ(net_forwards_set(&f, &one, 1, why, sizeof why), 1);
+	CHECK(!why[0]);
+	/* more than one, and one that can't be: the rest are in place, and the first that isn't is said */
+	int held = socket(AF_INET, SOCK_STREAM, 0);
+	sin.sin_port = 0;
+	len = sizeof sin;
+	CHECK(held >= 0 && bind(held, (struct sockaddr *)&sin, sizeof sin) == 0 && listen(held, 1) == 0 &&
+	      getsockname(held, (struct sockaddr *)&sin, &len) == 0);
+	struct net_forward two[2] = { one, one };
+	two[0].udp = true;                                              /* (udp: its own port, the same number as the tcp one) */
+	two[1].host_port = ntohs(sin.sin_port);
+	CHECK_EQ(net_forwards_set(&f, two, 2, why, sizeof why), 1);
+	CHECK(strstr(why, "using it already") && strstr(why, "Port"));
+	close(held);
+	/* taken away: the port can be used again */
+	CHECK_EQ(net_forwards_set(&f, NULL, 0, why, sizeof why), 0);
+	CHECK(!why[0] && net_forward_check(&one, why, sizeof why));
+	net_free(&f);
 }
 
 void test_net(void)
@@ -223,5 +302,6 @@ void test_net(void)
 	CHECK(!n.queued);
 
 	net_free(&n);
+	test_forwards();
 	mem_free(&mem);
 }

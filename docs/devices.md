@@ -294,7 +294,10 @@ uses (Blue.app and the AppImages carry it; a build of your own loads it
 at run time if it's installed, so it isn't a build dependency;
 `--no-net` leaves the Ethernet unconnected). DHCP gives the guest
 10.0.2.15, with the gateway at 10.0.2.2 and DNS at 10.0.2.3. The guest can
-open connections out; nothing outside can connect in. Only IP gets through,
+open connections out; nothing outside can connect in unless a port is forwarded to it
+(`--forward`, or the launcher's and Settings' Devices page: see
+[window.md](window.md#the-launcher), and `net_forwards_set()` in `net.c`, which asks
+libslirp's `slirp_add_hostfwd()` for it, the guest's side 10.0.2.15). Only IP gets through,
 so AppleTalk over Ethernet finds nobody (and makes startup wait, though
 fast start mostly hides that; see [Mac OS 9](bring-up.md#mac-os-9)).
 
@@ -552,7 +555,8 @@ macOS's drivers attach again. Blue checks its messages too. The helper
 is as trustworthy as Blue.app's own files: like `sudo`, the dialog runs
 whatever is at the helper's path. `BLUE_USB_HELPER_TEST` runs it as the
 user, without the dialog, for the tests (with `BLUE_LIBUSB` and
-`BLUE_LIBUSB_MOCK_HELD`, whose stand-in disk only the helper can take).
+`BLUE_LIBUSB_MOCK_HELD`, whose stand-in disk only the helper can take); a number in it
+is how long, in milliseconds, the helper is to be slow to start, as a password is.
 
 **High speed:** the iMac's OHCI is USB 1.1, and a device the host has
 connected at high speed (or faster) isn't taken, as QEMU's OHCI doesn't

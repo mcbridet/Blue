@@ -88,13 +88,14 @@ pads: all controllers: the left stick is the mouse
 
 Blue's own settings, those the user chooses in its menu, are kept in a
 file of their own (`src/settings.c`), apart from the Mac's NVRAM
-(`--nvram`): for now, the mappings. It's where each platform keeps such
+(`--nvram`): the mappings, sound input, and the machine to start (below).
+It's where each platform keeps such
 things: `~/Library/Application Support/Blue/settings.ini` on macOS,
 `$XDG_CONFIG_HOME/blue/settings.ini` on Linux (`~/.config/blue/` without
 it). It's text, as INI files are: `name = value` lines under a
 `[section]`, names and sections in any case, `#` starting a comment line.
-The launcher on the [roadmap](roadmap.md) can keep its settings there
-too; sections and lines Blue doesn't know are kept as they are when it
+The [launcher](window.md#the-launcher) keeps its settings there too;
+sections and lines Blue doesn't know are kept as they are when it
 writes the file. The mappings:
 
 ```
@@ -136,6 +137,75 @@ file, so that reproducible runs and tests don't depend on (or change) the
 user's: `--settings FILE` uses that file in any run, and `--settings none`
 none. Blue's menu says where the mappings are kept, or that they're for
 the run only.
+
+### The machine
+
+The file also keeps the machine `blue boot` starts (`--save`, see the
+[README](../README.md#starting-the-same-machine-each-time)), in sections
+of their own, which the launcher keeps as well as `--save` does, and the
+menu's Settings (F12) for a run that is the saved machine (see
+[Settings in a run](window.md#settings-in-a-run)):
+
+```
+[machine]    ram (MB), rom, nvram, gpu (on or off)
+[drives]     disk, cdrom (empty: an empty CD-ROM drive) and floppy, one to a
+             line, in order; share (a folder)
+[display]    scale (auto, 1 to 4), integer-scale, status-bar
+[network]    net, modem (on or off), modem-phonebook, modem-listen ([ADDRESS:]PORT),
+             forward (one to a line: "tcp 8080 80", "udp 0.0.0.0:5000 5000")
+[usb]        device (one to a line, two at most: "046d:c077 Logitech USB Receiver":
+             VID:PID in hex, or BUS-PORT, then a name, which is only for the
+             window, to say which it is when it isn't plugged in)
+[sound]      output (on or off), beside microphone
+```
+
+A `forward` is `tcp` or `udp`, the host's port, the guest's, with an IPv4 address
+before the host's port and a colon if it isn't to be this computer's alone
+(`settings_forward_parse()` also takes `--forward`'s `tcp:8080:80`: colons and
+spaces part the words alike). It's 127.0.0.1 without one, so that only your computer
+can connect; 0.0.0.0 is every address. Two on the same kind of host port (and an address
+that's the other's, or all of them) is a fault, as is a seventeenth. `modem-listen`
+is `--modem-listen`'s, as it has it, so a bare port is every address (the
+launcher's Devices page writes what you type). `device` keeps what `--usb` has,
+canonicalized (`46D:C077` is `046d:c077`); a name is dropped of what a line
+can't hold. A Mac's USB devices are connected, in order, to its ports as
+it starts (`--usb` does so too), and the ports forwarded are put in place once its
+network is up; both are real-time only, as the network and the host's USB are.
+Of these, only `modem-listen` needs a restart to change in a run (`machinecfg_restart_needed()`):
+the ports forwarded and the devices are changed as it runs.
+
+More machines follow, each in a section `[machine NAME]` with all of these lines (the
+sections' names don't matter there: `sound` is `[sound]`'s `output`), and `name` in `[machine]` is the
+chosen one's. `[recent]` has the images and folders used lately (`disk`, `cdrom`, `floppy` and
+`folder` lines, the newest of each first: at most 8 a kind), which aren't a machine's. The
+machine that's chosen is swapped with a spare when another is (`settings_machine_choose()`, `blue boot
+--machine NAME`, the launcher), so what runs and `--save` write is always the first; see
+[window.md](window.md#the-launcher) for the launcher's part. Names are not case-sensitive; one
+without a name is "Mac"; a spare always has one. A file with two of one name, or more than 16, is
+read as far as it can be and says so.
+
+A line that isn't there leaves the option as it is without the file, so
+a saved machine has only what was given. It's a `struct settings_machine`
+(`src/settings.h`): a number that's 0, a switch that's -1 and an empty
+path or list aren't given (the `--usb`, `--forward` and `--modem-listen` options say
+what the Mac is, as `--disk` does, so a run given them is its own, not the saved
+machine's: "This run only"). `blue boot` makes one of its own options
+(`machinecfg_from_options()`, `src/machinecfg.c`), puts it over the file's
+(`settings_machine_overlay()`: each given number, switch and path takes
+the file's place, and the options' drives, or floppies, replace all of the
+file's) and puts the whole back into the options (`machinecfg_apply()`).
+Only the options that say something about the Mac or its window are in it;
+those for debugging, scripts and the USB devices passed through aren't.
+The options can turn a switch off but not on (`--no-net` is a setting of
+its own, with no `--net`), which is why `--settings none` exists.
+
+A drive, floppy, shared folder or ROM file that the file names and isn't
+there stops the run with a message (said before anything starts), as the
+other disk would start otherwise. Paths are kept whole by `--save`
+(`settings_machine_absolute()`), but are otherwise as written: a relative
+one is from the folder Blue is started in, and `~` isn't expanded. A file
+read again over the same struct replaces its drives and floppies rather
+than adding to them, so the order is the file's.
 
 ## A Pippin title's AppleJacks
 

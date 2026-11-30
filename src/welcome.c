@@ -12,9 +12,6 @@
 #include "hostlib.h"
 #include "version.h"
 
-#define WIDTH 600u
-#define HEIGHT 360u
-#define EXAMPLE " boot --cdrom \"Mac OS 9.iso\""
 
 void welcome_quote(const char *word, char *out, size_t size)
 {
@@ -102,6 +99,11 @@ static void background(struct display *d, unsigned w, unsigned h, bool black)
 	display_frame_end(d);
 }
 
+void welcome_background(struct display *d, unsigned width, unsigned height)
+{
+	background(d, width, height, false);
+}
+
 /* The same frame again: the window draws a prompt as frames come (Dear ImGui sizes a box in its first) */
 static void again(struct display *d, unsigned w, unsigned h)
 {
@@ -164,31 +166,6 @@ static int window(void *arg)
 	}
 	display_close(d);
 	return 0;
-}
-
-int welcome(void)
-{
-	static char text[1024], example[PATH_MAX + 64];
-	char command[PATH_MAX + 8];
-	bool moved;
-	if (!welcome_command(command, sizeof command, &moved))
-		snprintf(command, sizeof command, "blue");
-	snprintf(example, sizeof example, "%s" EXAMPLE, command);
-#ifdef __APPLE__
-	const char *terminal = moved ? "copy Blue to Applications, then in Terminal" : "in Terminal";
-#else
-	const char *terminal = "in a terminal";
-#endif
-	snprintf(text, sizeof text,
-		 "Blue is started from the command line for now; a launcher is coming. To start up "
-		 "from a Mac OS CD image (8.5 to 9.2.2), %s:\n\n"
-		 "%.500s\n\n"
-		 "Without a command, it lists them all. The README tells how to install Mac OS on a "
-		 "disk image.\n\n"
-		 BLUE_ABOUT,
-		 terminal, example);
-	static struct notice n = { text, example, false, WIDTH, HEIGHT };
-	return display_main(window, &n);
 }
 
 /* Appends a word to a command line, quoted for the shell if need be (`raw`: as it is) */

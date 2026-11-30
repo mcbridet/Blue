@@ -153,14 +153,27 @@ static void *watch(void *arg)
 	return NULL;
 }
 
-struct chooser *chooser_spawn(const char *message, void (*wake)(void *), void *arg)
+struct chooser *chooser_spawn(const struct chooser_request *rq, void (*wake)(void *), void *arg)
 {
 	char prog[1024], title[256], start[1024];
 	const char *home = getenv("HOME");
-	snprintf(title, sizeof title, "%s", message);
+	snprintf(title, sizeof title, "%s", rq->message);
 	snprintf(start, sizeof start, "%s/", home ? home : ".");
-	char *zenity[] = { prog, "--file-selection", "--title", title, NULL };
+	if (rq->kind == CHOOSER_SAVE && rq->name)
+		snprintf(start + strlen(start), sizeof start - strlen(start), "%s", rq->name);
+	/* (the file chooser's arguments are the first; the others add to them) */
+	char *zenity[9] = { prog, "--file-selection", "--title", title };
 	char *kdialog[] = { prog, "--title", title, "--getopenfilename", start, NULL };
+	if (rq->kind == CHOOSER_FOLDER) {
+		zenity[4] = "--directory";
+		kdialog[3] = "--getexistingdirectory";
+	} else if (rq->kind == CHOOSER_SAVE) {
+		zenity[4] = "--save";
+		zenity[5] = "--confirm-overwrite";
+		zenity[6] = "--filename";
+		zenity[7] = start;
+		kdialog[3] = "--getsavefilename";
+	}
 	char **argv = on_path("zenity", prog, sizeof prog) ? zenity : on_path("kdialog", prog, sizeof prog) ? kdialog : NULL;
 	int fds[2];
 	if (!argv || pipe(fds))
@@ -197,8 +210,8 @@ struct chooser *chooser_spawn(const char *message, void (*wake)(void *), void *a
 }
 
 #ifndef __APPLE__
-struct chooser *chooser_open(const char *message, void (*wake)(void *), void *arg)
+struct chooser *chooser_open(const struct chooser_request *rq, void (*wake)(void *), void *arg)
 {
-	return chooser_spawn(message, wake, arg);
+	return chooser_spawn(rq, wake, arg);
 }
 #endif

@@ -162,6 +162,289 @@ their events as real ones would, the host's own pads being ignored in a
 scripted run; without a window, or virtual controllers, they're put in
 directly.
 
+## The launcher
+
+Opened from the desktop (Blue.app or an AppImage double-clicked: no terminal
+to say anything in), or with `blue launch`, Blue has no Mac to show yet:
+its window is the launcher, where the machine to start is chosen (see the
+[README](../README.md#opening-blue-from-the-desktop)). It's drawn by
+`src/ui.cpp` as the menu and prompts are (the Platinum look is described
+below), in four pages chosen by radio buttons (Drives, Settings, Files and
+Devices), over Blue's desktop, with the machine's name, a menu, at the right of the
+buttons (it takes what room they leave, up to 220 units), and About Blue... between
+Quit and Start.
+
+<p align="center">
+  <img src="images/launcher-settings.png" width="420" alt="The launcher's Settings page: memory, the window's scale, the status bar, the network and modem, sound, 3D and Mac OS's settings">
+</p>
+
+The window's thread draws it and takes its input; `src/launcher.c` runs on
+the machine's thread, as the machine does, and keeps the machine chosen
+(`struct settings_machine`, settings.h) in the settings file, the file read
+and written whole as it's for the menu's settings, after each change.
+What's done in the window comes back as a `DISPLAY_EVENT_MENU_ACTION` with
+`UI_LAUNCH` (`ui_launch_event()` says what: a button, a radio, a switch),
+and the launcher hands the window what to show (`display_launcher_state()`,
+a `struct ui_launcher`) when it changes. A file, folder or place for a new
+disk is chosen in [Blue's file browser](#the-file-browser) (on the window's thread),
+and comes with the event; a path or a name typed (the Files page's, a machine's)
+comes with it as its `text`. A dropped file is a shared
+folder if it's a folder, a floppy if `floppy_check()` takes it, a CD if its
+name says so (`.iso`, `.toast`, `.cue`, `.dmg` and the like) or it has ISO
+9660's mark in its sixteenth sector, else a disk.
+
+Whether the Mac can start (`machinecfg_check()` in `src/machinecfg.c`) is whether
+`startup_rom()` finds a Mac OS ROM file on the drives, as `boot` does,
+with the NVRAM file's boot-device if there is one: it opens the images,
+so it's asked again only when the drives or the NVRAM switch change. An
+image that isn't there says so, in red, and stops Start (the saved machine
+isn't started from another disk). The shared folder takes one of the Mac's
+four drives.
+
+<p align="center">
+  <img src="images/launcher-files.png" width="420" alt="The launcher's Files page: the ROM file, the file Mac OS's settings are kept in and the modem's phone book, each with Choose and Clear">
+</p>
+
+**The Files page** (`launch_files()`): the ROM file, the file Mac OS's settings
+(NVRAM) are kept in, and the modem's phone book, each a text field and Choose...
+and Clear. `UI_LAUNCH_SET_FILE` comes with the text typed and
+`UI_LAUNCH_CHOOSE_FILE` with the path chosen, and both go through `set_file()`
+in `src/launcher.c`: a ROM file or phone book must be there and be a file, the NVRAM
+file only needs its folder to be, and a path is made whole (`~` is the home
+folder; one that doesn't start with a slash is from where Blue is). What's wrong
+is said and the machine's left as it was. The window keeps what's typed apart
+from what the machine has, and has the field follow the machine only when
+that changes. A ROM file or phone book that's gone stops Start, as an image does,
+and says to choose another or clear it in Files.
+
+<p align="center">
+  <img src="images/launcher-devices.png" width="420" alt="The launcher's Devices page: the ports forwarded to the Mac, the port its modem answers calls on, the computer's USB devices with some ticked, and the network in words">
+</p>
+
+<p align="center">
+  <img src="images/forward-dialog.png" width="360" alt="The box that asks for a port to forward: TCP or UDP, the port of your computer and the Mac's, and whether other computers may connect">
+</p>
+
+**The Devices page** (`launch_devices()`, and `forward_dialog()` for a port to
+forward): what the Mac meets of your computer, three things kept with the machine
+(`struct settings_machine`: `forward`, `modem_listen` and `usb`), and the network's
+state in words.
+- *Ports forwarded to the Mac* (`UI_LAUNCH_FORWARD_ADD` with the text `tcp 8080 80`,
+  `UI_LAUNCH_FORWARD_REMOVE` with the row). The box asks for TCP or UDP, the two
+  ports and whether other computers may connect; the launcher parses the text
+  (`settings_forward_parse()`, the same as `--forward`'s and the file's), asks
+  the host whether it can have the port (`net_forward_check()`: it binds it and lets go, so
+  that "in use" and "needs more rights" are said as they're added, and not kept
+  if they are), and keeps it. 16 at most; the same host port, kind and address (or
+  all addresses) twice isn't kept.
+- *Modem answers calls on* (`UI_LAUNCH_MODEM_LISTEN`): `[ADDRESS:]PORT` as
+  `--modem-listen` has it (`settings_listen_ok()`), or none. Like the other things
+  the modem is made with, a change is for the Mac's next start (`machinecfg_restart_needed()`).
+- *USB devices* (`UI_LAUNCH_USB_SET` with a row's spec, `UI_LAUNCH_USB_REFRESH`): the
+  rows are your computer's devices (listed by a source: the launcher's own libusb before a
+  Mac, started when the page is first shown and let go of before the Mac starts; in a
+  run, the machine's, `launcher_usb_source()`, which also says which are on the Mac's ports)
+  and, after them, the devices the machine has that aren't plugged in, by the name
+  they had when they were ticked. A tick keeps `device = VID:PID NAME` (the
+  device's IDs, so that it's found again wherever it's plugged in; a spec that
+  was given as `BUS-PORT`, by `--usb`, stays as it was). A device the Mac couldn't take for its
+  speed (`usbhost_too_fast()`, as the menu says) can't be ticked, nor can a third, and the
+  tooltip says why. The page lists the devices once as it comes up (`ui->devices_shown`)
+  and when Refresh is pressed, not on every frame, since listing is libusb's work.
+- *The network:* `net_info` says what the Mac sees (`net.h`'s addresses), or why there's
+  no network behind it (libslirp can't be loaded; it's off), shown in red then. In a run,
+  `nk.c` writes it (the packets so far) and says why the run has none.
+
+In a run, the machine's changes that need no restart are made at once
+(`settings_live()` in `src/nk.c`, after `launcher_do()` has changed the machine): a device
+ticked is taken (`usb_take()`: macOS's password for one its own driver has, as the
+menu's Connect asks) and one unticked goes from its port; and the ports forwarded are put in
+place again (`net_forwards_set()`, which takes the ones there are away first, then
+adds each: libslirp's `slirp_remove_hostfwd()` and `slirp_add_hostfwd()`, on the
+machine's own thread, which is also the one that services the network, so nothing
+needs a lock). A port that couldn't be is said in Settings' news line. At a Mac's start
+the same are made from the options (`machinecfg_apply()`): `forwards_set()` after the
+network starts, `usb_startup()` for the devices, which is before the Mac's clock starts and
+waits (`usb_take()`'s `wait`) for the password of a device macOS's own driver has: the helper is
+started with `usbremote_start()`, whose dialog is on a thread of its own, and `usbremote_wait()`
+blocks until it's ready or has failed. A refused password leaves the Mac to start without that
+device, and `usb_declined` keeps the next from asking again. A device ticked in a run is taken
+without waiting (the Mac is up already), and a helper a run that's applying settings had is kept
+for the next (`kept_usb_helper`), so the password's asked for once.
+
+**Several machines** (`machine_control()` and `machine_dialog()`, with
+`machine_op()` in `src/launcher.c`): the settings file has a machine chosen, which is
+what everything else here changes, and the others as spares (settings.h); the
+button at the right of the pages is a pop-up of their names, the one chosen
+first, then the rest by name, with a tick, and New Machine..., Duplicate...,
+Rename... and Delete... below. Going to another is `settings_machine_choose()`,
+a swap, so the machine chosen is always `machine`; the one that was is a spare, and a
+machine with no name becomes "Mac" as it goes (a spare's name is its section's,
+`[machine NAME]`, and a section `[machine ]` would be read as the first
+machine's). New makes one with nothing in it, and Duplicate a copy, each with an NVRAM
+file of its own named for it, beside the settings (a copy of the first's, if there was
+one), and either is then the one chosen; Delete makes the first of the others by name the
+one chosen, and takes the machine away from the file, not its images or NVRAM file. A
+name is asked for in a box (`machine_dialog()`), which only
+the launcher has: Settings in a run says which machine it's of, and the launcher
+refuses a change of machine for a run (it would be a restart into another), as it does
+for one started with options.
+
+**About Blue** (`about_box()`): the version (`BLUE_VERSION`, version.h), what Blue
+is, its licence, and where it's from.
+
+Start closes the launcher's window and starts the machine on the same
+thread (`start_machine()`, which `boot` runs too), in the same
+`display_main()`: the machine opens a window of its own, SDL having been shut
+down and started again in between (a window opened, closed and opened
+again three times over with macOS's own driver did it without trouble). What the machine is, is what `boot` with no options
+would start.
+
+### Testing it
+
+`build/blue-tests ui` draws the menu, a prompt and the launcher (each page,
+a missing image, no room, no way to start, the New Disk box, the Files page, the
+Devices page and its box, the machine menu and its boxes, About, a prompt over it) and the file browser, with
+SDL's software renderer into a surface, with no window or display,
+and clicks and types at them: the places are from the pictures, which
+`BLUE_TEST_UI_SHOTS=DIR` saves as PNGs (and `BLUE_TEST_UI_PIXELS=2` draws
+for a high-density display, as the README's is). `build/blue-tests launcher`
+makes what's done in the launcher into the machine (the limits, what's
+kept, images dropped, new disks, the files, what was used lately, the machines,
+the ports forwarded, the modem's address and the USB devices (from a source of the test's),
+when the startup disk is looked at again,
+and the machine of a run: see below) and runs the whole in a window of SDL's
+dummy video driver, clicked with mouse events pushed to SDL. `build/blue-tests
+browser` is the file browser's model, in a folder of its own making.
+
+## The file browser
+
+The launcher's Add Disk... and the rest, Settings' Files, and the menu's Insert...
+(drives, in a run) all ask for a file, a folder or a place for one in Blue's
+own browser (`src/browser.c` is its model, `browser_box()` in `src/ui.cpp` its
+window), so that it's the same on every host and needs no other program. It
+replaced the host's own chooser (`src/chooser.c` and `chooser_mac.m`: NSOpenPanel,
+zenity or kdialog), which `BLUE_CHOOSER=host` in the environment has `display.c`
+use instead; the browser is the only one on a host without one, and the launcher
+and Settings can't tell which gave a path.
+
+<p align="center">
+  <img src="images/browser.png" width="560" alt="The file browser: places, a folder's contents with their sizes, and its buttons">
+</p>
+
+It's `struct browser`, kept by the window's thread (`display.c`'s `d->browser`, in
+`ui_state.browser`, so that `ui_draw()` shows and changes it): a file (`BROWSER_FILE`),
+a folder (`BROWSER_FOLDER`) or a file to be made (`BROWSER_SAVE`, whose name goes in a
+field), the folder shown with its entries (folders first, then by name, not by case; hidden
+ones with the checkbox; at most 5000), the selected one, the places (Home, Desktop, Documents
+and Downloads where there are such folders, a place of the request's own, Computer, and
+the volumes mounted: `/Volumes` on macOS; `/media/USER`, `/run/media/USER` and `/mnt` on
+Linux), and what was used lately, shown as Recent. A path is made by its text alone
+(`normalize()`: `.` and `..` are taken out without looking at links, so a link's name stays; `~` is the
+home folder), and a path typed that's a file goes to its folder with it selected, and
+for a save puts its name in the field. The button chooses what's selected (for a folder: that
+one, or the one shown if none); it opens a folder that's selected in a file's browser (and says Open);
+a save of a file that's there asks first (the button says Replace the second time), unless the
+request says it may be (`existing_ok`: Mac OS's settings file is used as it is). Where a
+folder can't be read it says why and stays where it was. `display.c` opens it where the last
+of that kind was chosen (`browse_dir`) or, with none, where the newest of those used lately is.
+
+Esc closes it, and a New Folder box over it first (`ui_wants_keys()` says the window's boxes
+want Esc and the editing keys: the menu's Esc, which closes the menu, isn't theirs then).
+Return is the default button's. Up and Down, Page Up and Page Down, Home and End move the selection,
+typing finds a name by its start (a second of it, kept), and Backspace is the folder above, when no
+field is being edited. A box that's over another is the one that gets clicks: the one under it is
+dimmed, and `NoBringToFrontOnFocus` keeps a click on it from bringing it up over the box.
+
+## Text fields
+
+`text_field()` in `src/ui.cpp` is Mac OS 8's: white in a black frame, shadowed along its
+top and left, drawn over Dear ImGui's `InputText`, which does the editing (the caret,
+selecting with the mouse and Shift, Home and End, copy, cut and paste, undo). The window
+gives it what it needs: SDL's `SDL_TEXTINPUT` events (text typed by the layout and input
+methods, UTF-8, not the guest's keys) as `ui_text()` while the menu or launcher is up,
+the editing keys (Backspace, Delete, Home, End, Page Up and Down, Esc, A, C, V and X,
+for the shortcuts) as `ui_key()`, and the modifiers held as `ui_modifiers()` (Command on
+a Mac, Control elsewhere is what Dear ImGui takes: it knows which). Copy and paste go to the
+host's clipboard (`SDL_SetClipboardText()`, loaded as the rest of SDL is), where Blue's
+clipboard sharing shows the text to Mac OS as it does any other.
+A field gives a result when Return is pressed in it (which ends the editing) or it's left after it
+was changed; Return is otherwise the default button's.
+
+## Settings in a run
+
+The menu's **Settings…** (F12) shows the launcher's four pages in the
+menu's place, for the machine that's running (`ui_state.settings`; `struct
+ui_launcher` has `running`, `pending`, `armed` and `news` for it). It is the
+launcher's box (`launcher_box()` in `src/ui.cpp`), with Done where the
+launcher has Quit and Start, and Apply Now and Shut Down and Apply beside it. It
+has its own place in the menu's layering: Dear ImGui puts a window that
+appears in front, so the box is in front of the menu, which was opened in
+front of a prompt that was waiting (the guest tools' offer, say), and is
+usable over it, where the launcher's box, which a prompt is in front of, is
+dimmed while one is up.
+
+The machine is the same model as the launcher's (`src/launcher.c`), started
+by `launcher_attach()` in `settings_start()` (`src/nk.c`) and kept on the
+machine's thread; it differs in what it's compared with. `running` is
+the machine the run was started with, and `pending` is
+`machinecfg_restart_needed()`: whether what's chosen differs from it in what only a
+restart changes (memory, drives, floppies, shared folder, ROM file, NVRAM,
+the network, modem, sound and GPU switches; a switch not given is what it is
+without the file, and 128 MB is memory not given). The window's scale,
+whole-number scaling and status bar aren't compared: they're the window's
+own, which `display.c` changes as they're chosen (`UI_SCALE`,
+`UI_STATUS_BAR` and `UI_INTEGER_SCALE`), and tells the machine of with
+`DISPLAY_EVENT_MENU_ACTION` so that they're kept like the rest. When the run
+is the saved machine (`nk_boot_options.saved_machine`: the launcher's Start, `boot`
+with no options that say what the Mac is, or `--save`), `running` is the
+file's machine, made absolute, rather than made again from the options (which
+would call a path as it was typed or the empty CD-ROM drive a window adds a
+change), and what's chosen is kept in the file. Otherwise the run is a
+session: the model has a private copy, `keep()` doesn't write it, and the box
+says "This run only".
+
+Apply ends the run and starts the machine again from what was chosen.
+`nk_boot()` returns `NK_APPLY` with the machine in `nk_boot_options.apply` (with
+`apply` NULL, as in a run without a window or in instruction time, there's
+no Settings), the window and the drives having been let go of, and
+`run_applied()` (`src/main.c`) takes the options back
+(`machinecfg_reset()`: everything `machinecfg_apply()` sets, and where the
+ROM came from, which a machine with a ROM file of its own would otherwise
+find a startup disk's) and puts the machine in them, then `start_machine()`
+runs it as the launcher's Start does: on the same thread, in the same
+`display_main()`, a window of its own. It is a loop, as often as Settings
+are applied. Apply Now does it straight away, as Restart's reset does (Mac OS isn't
+shut down). Shut Down and Apply presses the power key as Shut down… does and
+waits (`apply_on_off`): the run ends as it always does when the guest powers
+off (`rtas.power_off` or `cuda.power_off`), and is applied then, not if it
+ended otherwise (Turn off, closing the window). The guest's own question can be
+cancelled; the run is then still waiting to apply, until what's chosen is what's
+running again (`settings_state()` takes it back).
+
+Where `restart_machine()` starts the same machine again (Restart in the
+menu, Mac OS restarting), it keeps `conf`, `running` and `apply_on_off` as
+it keeps the rest of what the menu changed.
+
+### Testing it
+
+The same tests as the launcher's: `build/blue-tests ui` has the menu with and
+without Settings, the box as a run's (the pages, the live controls, Apply
+off or on, a startup disk that can't start, the machine waiting for Mac OS
+to shut down), a tooltip that was showing as the box opened (nothing is
+left of it), and Settings over a waiting prompt; `build/blue-tests settings`
+has `machinecfg_restart_needed()` and `machinecfg_reset()`, and `launcher`
+the machine attached to a run (a saved one and a session's).
+
+The whole of it has been run on a clone of a Mac OS 9 disk, under
+`SDL_VIDEODRIVER=dummy` and `SDL_AUDIODRIVER=dummy` with `main()` renamed and
+a thread pushing SDL's events (F12, clicks) from a script: memory
+changed and applied now, applied after Mac OS shut down (the guest's own
+question answered), applied twice over in a session run (64, 256, 512 MB,
+the settings file left as it was), and from the launcher's Start. See
+[findings.md](findings.md) (Settings in a run, and applying them) for what
+the runs showed.
+
 ## The menu
 
 F12 opens the menu (Dear ImGui's, from `third_party/imgui`, drawn over
@@ -174,7 +457,9 @@ shuts down properly if told to (applications ask to save, NVRAM and a
 shared folder are written, and the run ends when the Mac turns itself
 off); Turn off, the power switch, for a Mac that doesn't answer (straight
 away; it keeps NVRAM); Install Guest
-Tools... (the offer, see [guest-tools.md](guest-tools.md)); a screenshot of the Mac's screen
+Tools... (the offer, see [guest-tools.md](guest-tools.md)); Settings... (the
+launcher's pages for the Mac that's running, to change and apply with a restart, see
+[Settings in a run](#settings-in-a-run)); a screenshot of the Mac's screen
 (a PNG on the Desktop, or in the current directory without one, named
 for when it was taken); fullscreen (at the desktop's resolution); the
 window's scale (radio buttons: Auto, saying what it chose, and 1x to 4x;
@@ -185,7 +470,8 @@ checkbox that turns it off, and Mappings..., which shows Blue's mappings
 in the menu's place, to change: see [input.md](input.md#mappings-of-ones-own)); what's in the floppy and CD-ROM drives, each with Eject and
 Insert... (see [drives.md](drives.md#removable-drives)); and Refresh for the shared folder
 (see [shared-folder.md](shared-folder.md#put-away-and-offered-again)); and, in real time, whether sound input is
-on and whether Mac OS is using the microphone (see [devices.md](devices.md#sound)). In real time guest time doesn't count
+on and whether Mac OS is using the microphone (see [devices.md](devices.md#sound)); About Blue... is with Settings...,
+near the top, where a menu taller than a small window still has it. In real time guest time doesn't count
 the pause, so the Mac's clock is that much behind afterwards.
 
 ## Quitting

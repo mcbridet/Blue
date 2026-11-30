@@ -11,12 +11,15 @@
 #include "env.h"
 #include "hfsread.h"
 #include "hostlib.h"
+#include "launcher.h"
 #include "usbhost.h"
+#include "machinecfg.h"
 #include "mem.h"
 #include "nk.h"
 #include "ppc.h"
 #include "rom.h"
 #include "rtas.h"
+#include "settings.h"
 #include "share.h"
 #include "startup.h"
 #include "tools.h"
@@ -39,6 +42,9 @@ static int usage(void)
 		"                               (the file may be a disk or CD image: then the Mac OS\n"
 		"                               ROM file in its System Folder, as boot would use it)\n"
 		"  usb                          list the host's USB devices (for boot's --usb)\n"
+		"  launch [--settings <file>]   a window to choose the Mac's disks, CDs and settings,\n"
+		"                               kept in the settings file, then start it (what a\n"
+		"                               double-click on Blue.app or the AppImage opens)\n"
 		"  boot [options]               start Mac OS under the native kernel, in a window\n"
 		"                               (keyboard and mouse go to the guest), in real time\n"
 		"                               until Mac OS shuts down or Blue quits, from the Mac\n"
@@ -49,6 +55,8 @@ static int usage(void)
 		"                               on the startup disk if they're missing or from\n"
 		"                               another version of Blue (then Mac OS restarts, as\n"
 		"                               Special > Restart does)\n"
+		"                               With no options, it starts the machine saved in the\n"
+		"                               settings file (--save), if there is one\n"
 		"      --rom <file>             use this Mac OS ROM file or 4 MB ROM image instead\n"
 		"      --ram <MB>               RAM size (default 128)\n"
 		"      --headless               no window: guest time counts instructions (runs are\n"
@@ -89,13 +97,19 @@ static int usage(void)
 		"                               and debugging; in instruction time too)\n"
 		"      --no-net                 in real time, no network behind the guest's Ethernet\n"
 		"                               (with: NAT to the host's, DHCP on 10.0.2.0/24)\n"
+		"      --forward <tcp|udp>:[<address>:]<port>:<guest port>\n"
+		"                               in real time, send connections to this port of the\n"
+		"                               host's to the guest's, so that Mac OS can serve\n"
+		"                               (address 127.0.0.1, this computer only, without one;\n"
+		"                               0.0.0.0 is all of them; repeatable, up to 16)\n"
 		"      --no-modem               no internal modem (a window or real time has one,\n"
 		"                               whose calls go over TCP: ATDT host:port)\n"
 		"      --modem-listen [<address>:]<port>\n"
 		"                               in real time, a connection to this port is a call\n"
 		"                               to the modem: it rings (ATA, or S0 answers)\n"
 		"      --modem-phonebook <file> numbers the modem dials: lines of\n"
-		"                               \"NUMBER HOST:PORT [telnet|raw]\"\n"
+		"                               \"NUMBER HOST:PORT [telnet|raw]\"\n");
+	fprintf(stderr,
 		"      --no-gpu                 the guest tools' 3D engine draws in software (in real\n"
 		"                               time it draws with the GPU, if there's OpenGL 3.3)\n"
 		"      --interp                 interpret PowerPC code instead of translating it\n"
@@ -124,7 +138,8 @@ static int usage(void)
 		"      --trace-insn <hex>       ... and only this instruction word\n"
 		"      --watch <hex addr>       log every write to the page holding addr\n"
 		"      --traps <n>              log the first n 68k A-line traps\n"
-		"      --traps-after <n>        ... starting after n instructions\n"
+		"      --traps-after <n>        ... starting after n instructions\n");
+	fprintf(stderr,
 		"      --disk <image>           attach a disk image (writable if the file is; a\n"
 		"                               compressed one, .dmg or Disk Copy 6, read-only);\n"
 		"                               drives are numbered, and tried for startup, in\n"
@@ -144,9 +159,21 @@ static int usage(void)
 		"                               changes on it is written back when it shuts down\n"
 		"      --nvram <file>           keep NVRAM (PRAM, settings) in this file; Mac OS 9.1\n"
 		"                               and later's Startup Disk choice is kept there too\n"
-		"      --settings <file>|none   Blue's own settings (game controllers' mappings) in\n"
-		"                               this file, or none; without, a window in real time\n"
-		"                               (without --input) keeps them in the platform's place\n"
+		"      --settings <file>|none   Blue's own settings (game controllers' mappings, and\n"
+		"                               the machine --save keeps) in this file, or none;\n"
+		"                               without, a window in real time (without --input)\n"
+		"                               keeps them in the platform's place\n"
+		"      --machine <name>         start the saved machine of this name (they are made in\n"
+		"                               the launcher, or the settings file): it's the one\n"
+		"                               started without the option from then on\n"
+		"      --save                   keep the machine these options describe (the drives,\n"
+		"                               RAM, ROM, NVRAM, shared folder, floppies, scale,\n"
+		"                               status bar, network, forwarded ports, modem, USB,\n"
+		"                               sound and GPU options, with\n"
+		"                               the saved machine's for what isn't given) in the\n"
+		"                               settings file, then start it; options given when it's\n"
+		"                               started come before the saved ones (--disk, --cdrom or\n"
+		"                               --cdrom-drive replace all its drives)\n"
 		"      --screenshot <file.png>  save the screen when the run ends\n"
 		"      --dump-ram <file>        save guest RAM when the run ends\n"
 		"      --log-hostcalls          log driver requests handled natively\n"
@@ -345,15 +372,57 @@ static int cmd_run_raw(int argc, char **argv)
 	return 0;
 }
 
+/*
+ * The machine to start again with, when a run ends to apply what its Settings chose (nk_boot() puts it
+ * here, and gives NK_APPLY): the run's drives and the rest are let go of by then
+ */
+static struct settings_machine applied;
+
+static int start_machine(struct nk_boot_options *opt, const char *rom_path, const char *share_dir, bool headless,
+			 bool in_window, int argc, char **argv);
+
+/*
+ * A run that ended to apply Settings, run again with them: as many times as they're applied. It's the
+ * thread of a window that's running already, whose window the machine opens its own in.
+ */
+static int run_applied(struct nk_boot_options *opt, int argc, char **argv)
+{
+	static struct settings_machine now;
+	int rc = NK_APPLY;
+	while (rc == NK_APPLY) {
+		now = applied;
+		machinecfg_reset(opt);
+		const char *rom_path = NULL, *share_dir = NULL;
+		machinecfg_apply(&now, opt, &rom_path, &share_dir);
+		rc = start_machine(opt, rom_path, share_dir, false, true, argc, argv);
+	}
+	return rc;
+}
+
+/* The machine, then its ROM and shared folder let go of (what Mac OS changed in the folder is written back) */
+static int run_once(struct nk_boot_options *opt, struct rom *rom, struct share *share)
+{
+	int rc = nk_boot(rom, opt);
+	rom_free(rom);
+	if (share_close(share))
+		rc = 1;
+	return rc;
+}
+
 struct boot {
-	const struct rom *rom;
-	const struct nk_boot_options *opt;
+	struct rom *rom;
+	struct nk_boot_options *opt;
+	struct share *share;
+	int argc;
+	char **argv;
 };
 
+/* The body of the window's thread: the machine, and again with Settings that were applied */
 static int boot_machine(void *arg)
 {
-	const struct boot *b = arg;
-	return nk_boot(b->rom, b->opt);
+	struct boot *b = arg;
+	int rc = run_once(b->opt, b->rom, b->share);
+	return rc == NK_APPLY ? run_applied(b->opt, b->argc, b->argv) : rc;
 }
 
 /*
@@ -382,17 +451,209 @@ static int no_startup_disk(const struct nk_boot_options *opt, bool images, bool 
 	return 1;
 }
 
+/* `path` of the saved machine isn't there: 0 if it is, else why, with what it was for and where it was saved */
+static int saved_file_missing(const char *path, const char *what, const char *settings)
+{
+	if (!path[0] || access(path, R_OK) == 0)
+		return 0;
+	fprintf(stderr, "%s: %s\n  (the saved machine's %s, in %s: put it back, change the file, or leave the saved "
+		"machine out with --settings none)\n", path, strerror(errno), what, settings);
+	return 1;
+}
+
+/*
+ * The machine the settings file saves (settings.h), under the options given:
+ * what they say comes first, field by field, and their drives (or their
+ * floppies) replace all of the saved machine's. With --save, the whole is
+ * kept in the file. Like the rest of the file, it's for a window in real
+ * time without a script, or --settings FILE. 0, or the exit status.
+ */
+static int saved_machine(struct nk_boot_options *opt, const char **rom, const char **share, bool ram_given,
+			 bool scale_given, bool save, const char *machine)
+{
+	static struct settings file;
+	static struct settings_machine given, whole;     /* (what the options point into stays) */
+	char path[SETTINGS_PATH], why[1200];
+
+	settings_run_path(opt->settings, opt->window, opt->realtime, opt->input_script != NULL, path, sizeof path);
+	if (!path[0]) {
+		if (save || machine)
+			fprintf(stderr, "%s: this run keeps no settings file (it isn't a window in real time, or "
+				"has --settings none): --settings FILE names one\n", save ? "--save" : "--machine");
+		return save || machine ? 2 : 0;
+	}
+	bool fits = machinecfg_from_options(&given, opt, *rom, *share, ram_given, scale_given);
+	/* (a file that can't be read is said by the run: it goes by its options and Blue's own settings) */
+	bool unread = settings_load(&file, path, why, sizeof why) != 0;
+	if (save && (unread || !fits)) {
+		fprintf(stderr, "--save: %s\n", unread ? why : "a path is too long for the settings file");
+		return 1;
+	}
+	if (machine) {
+		/* (the machine of that name is the one chosen from then on, kept as it's chosen: bare `boot` starts it next) */
+		int k = unread ? -1 : settings_machine_find(&file, machine);
+		if (unread || k < 0) {
+			if (unread) {
+				fprintf(stderr, "--machine: %s\n", why);
+				return 1;
+			}
+			fprintf(stderr, "--machine: no machine called \"%s\" in %s (", machine, path);
+			for (unsigned j = 0; j < settings_machine_count(&file); j++)
+				fprintf(stderr, "%s\"%s\"", j ? ", " : "", settings_machine_label(settings_machine_nth(&file, j)));
+			fprintf(stderr, ")\n");
+			return 2;
+		}
+		if (k > 0) {
+			settings_machine_choose(&file, (unsigned)k);
+			if (settings_save(&file, path, why, sizeof why))
+				fprintf(stderr, "settings: %s\n", why);
+		}
+	}
+	if (unread || !fits)
+		return 0;
+	whole = file.machine;
+	settings_machine_overlay(&whole, &given);
+	if (settings_machine_given(&file.machine)) {
+		opt->saved_machine = !settings_machine_given(&given);
+		machinecfg_apply(&whole, opt, rom, share);
+		if (!given.drives && file.machine.drives) {
+			if (file.machine.name[0])
+				printf("settings: starting the machine \"%s\" saved in %s\n", file.machine.name, path);
+			else
+				printf("settings: starting the machine saved in %s\n", path);
+		}
+		/* (a drive or a folder of the file's that has gone: said, not left out, which would start another disk) */
+		for (unsigned k = 0; !given.drives && k < file.machine.drives; k++)
+			if (saved_file_missing(file.machine.drive[k].path, "drive", path))
+				return 1;
+		for (unsigned k = 0; !given.floppies && k < file.machine.floppies; k++)
+			if (saved_file_missing(file.machine.floppy[k], "floppy", path))
+				return 1;
+		if ((!given.share[0] && saved_file_missing(file.machine.share, "shared folder", path)) ||
+		    (!given.rom[0] && saved_file_missing(file.machine.rom, "ROM file", path)))
+			return 1;
+	}
+	if (save) {
+		char err[1200];
+		file.machine = whole;
+		if (!settings_machine_absolute(&file.machine)) {
+			fprintf(stderr, "--save: a path is too long for the settings file\n");
+			return 1;
+		}
+		if (settings_save(&file, path, err, sizeof err)) {
+			fprintf(stderr, "--save: %s\n", err);
+			return 1;
+		}
+		printf("settings: saved the machine in %s\n", path);
+		opt->saved_machine = true;
+	}
+	return 0;
+}
+
+/*
+ * Starts the machine the options describe, once they're all given: the empty
+ * drives a window has, the ROM file (the startup disk's, or --rom's) and the
+ * shared folder, then the machine. `in_window`: this is the thread of a
+ * window that's running already (the launcher's), so there's no window to run
+ * (and no window for a missing startup disk to be said in: it's said here).
+ */
+static int start_machine(struct nk_boot_options *opt, const char *rom_path, const char *share_dir, bool headless,
+			 bool in_window, int argc, char **argv)
+{
+	/*
+	 * Where someone can put discs in as Mac OS runs (a window, real time), an
+	 * empty CD-ROM drive and floppy drive if none was given, as with
+	 * --cdrom-drive and --floppy-drive. (Not in instruction-time runs without
+	 * a window: they stay as they were, the same instruction for instruction.)
+	 */
+	if (opt->window || opt->realtime) {
+		bool cd = false;
+		for (unsigned k = 0; k < opt->disks; k++)
+			cd |= opt->cdrom[k];
+		if (!cd && opt->disks + (share_dir != NULL) < NK_MAX_DISKS) {
+			opt->cdrom[opt->disks] = true;
+			opt->disk[opt->disks++] = NULL;
+			opt->auto_cdrom = true;
+		} else if (!cd) {
+			printf("drives: no CD-ROM drive: all %d drives are taken%s\n", NK_MAX_DISKS,
+			       share_dir ? " (the shared folder's included)" : "");
+		}
+		opt->floppy_drive = true;
+	}
+
+	struct rom rom;
+	char err[256], version[64];
+	int found = 0;
+	if (rom_path) {
+		found = rom_load(rom_path, &rom, err, sizeof err);
+		if (found)
+			fprintf(stderr, "%s\n", err);
+	} else {
+		/* (Open Firmware's boot-device, in NVRAM, may choose it: see startup.h) */
+		static uint8_t nvram[RTAS_NVRAM_SIZE];
+		FILE *f = opt->nvram ? fopen(opt->nvram, "rb") : NULL;
+		bool have_nvram = f && fread(nvram, 1, sizeof nvram, f) == sizeof nvram;
+		if (f)
+			fclose(f);
+		struct startup start;
+		char note[HFSREAD_PATH_MAX + 512];
+		found = startup_rom(opt->disk, opt->disks, have_nvram ? nvram : NULL, sizeof nvram, &rom, &start, note,
+				    sizeof note);
+		opt->rom_from_disk = !found;
+		opt->rom_disk = start.drive;
+		opt->rom_part = start.part;
+		opt->rom_chosen = start.chosen;
+		if (note[0])
+			printf("rom: %s: starting up from the first drive with one\n", note);
+		bool images = false;
+		for (unsigned k = 0; k < opt->disks; k++)
+			images |= opt->disk[k] != NULL;
+		if (found > 0)
+			return no_startup_disk(opt, images, headless || in_window, argc, argv);
+		if (!found && rom_file_version(&rom, version, sizeof version))
+			printf("rom: %s (Mac OS ROM %s, %zu bytes)%s\n", start.from, version, rom.file_size,
+			       start.chosen ? ", which boot-device names" : "");
+		else if (!found)
+			printf("rom: %s (Toolbox release 0x%04X, %zu bytes)%s\n", start.from, rom_release(&rom),
+			       rom.file_size, start.chosen ? ", which boot-device names" : "");
+	}
+	struct share *share = NULL;
+	if (!found && share_dir) {
+		if (opt->disks >= NK_MAX_DISKS)
+			fprintf(stderr, "at most %d disks, the shared folder's included\n", NK_MAX_DISKS);
+		else
+			share = share_open(share_dir, opt->fixed_time);
+		if (!share) {
+			rom_free(&rom);
+			found = 1;
+		}
+	}
+	if (found)
+		return 1;
+	opt->share = share;
+	opt->rom_file = rom_path;
+	opt->apply = opt->window && opt->realtime ? &applied : NULL;    /* (Settings can start the machine again) */
+	/*
+	 * (with a window, the machine runs on a thread of its own, and this one runs the window: unless this is
+	 * that thread already, the launcher's, or a run's again after Settings)
+	 */
+	if (opt->window && !in_window) {
+		struct boot boot = { &rom, opt, share, argc, argv };
+		return display_main(boot_machine, &boot);
+	}
+	return run_once(opt, &rom, share);
+}
+
 static int cmd_boot(int argc, char **argv)
 {
-	if (argc < 1)
-		return usage();
-
 	struct nk_boot_options opt = {
 		.ram_size = 128u << 20,
 		.max_insns = 500000000ull,
 		.trace_reg = -1,
 	};
-	bool max_given = false, instruction_time = false, headless = false;
+	bool max_given = false, instruction_time = false, headless = false, ram_given = false, scale_given = false;
+	bool save = false;
+	const char *machine = NULL;
 	const char *rom_path = NULL, *share_dir = NULL;
 	for (int k = 0; k < argc; k++) {
 		if (strcmp(argv[k], "--rom") == 0 && k + 1 < argc) {
@@ -404,6 +665,7 @@ static int cmd_boot(int argc, char **argv)
 				return 2;
 			}
 			opt.ram_size = (uint32_t)mb << 20;
+			ram_given = true;
 		} else if (strcmp(argv[k], "--max") == 0 && k + 1 < argc) {
 			opt.max_insns = strtoull(argv[++k], NULL, 0);
 			max_given = true;
@@ -422,6 +684,10 @@ static int cmd_boot(int argc, char **argv)
 			opt.input_script = argv[++k];
 		} else if (strcmp(argv[k], "--settings") == 0 && k + 1 < argc) {
 			opt.settings = argv[++k];
+		} else if (strcmp(argv[k], "--machine") == 0 && k + 1 < argc) {
+			machine = argv[++k];
+		} else if (strcmp(argv[k], "--save") == 0) {
+			save = true;
 		} else if (strcmp(argv[k], "--fixed-time") == 0 && k + 1 < argc) {
 			opt.fixed_time = strtoll(argv[++k], NULL, 0);
 		} else if (strcmp(argv[k], "--interp") == 0) {
@@ -440,6 +706,7 @@ static int cmd_boot(int argc, char **argv)
 			opt.integer_scale = true;
 		} else if (strcmp(argv[k], "--scale") == 0 && k + 1 < argc) {
 			const char *s = argv[++k];
+			scale_given = true;
 			if (strcmp(s, "auto") == 0) {
 				opt.scale = DISPLAY_SCALE_AUTO;
 			} else if (s[0] >= '1' && s[0] <= '0' + DISPLAY_SCALE_MAX && !s[1]) {
@@ -455,14 +722,47 @@ static int cmd_boot(int argc, char **argv)
 				fprintf(stderr, "at most %d USB devices (the Mac has %d ports)\n", NK_MAX_USB, NK_MAX_USB);
 				return 2;
 			}
+			char spec[SETTINGS_USB_SPEC];
+			if (!settings_usb_spec(argv[k + 1], spec, sizeof spec)) {
+				fprintf(stderr, "--usb %s: it's VID:PID in hex (as lsusb says), or where the device is plugged in "
+					"(1-2.3)\n", argv[k + 1]);
+				return 2;
+			}
 			opt.usb[opt.usbs++] = argv[++k];
 		} else if (strcmp(argv[k], "--usb-test-disk") == 0 && k + 1 < argc) {
 			opt.usb_disk = argv[++k];
+		} else if (strcmp(argv[k], "--forward") == 0 && k + 1 < argc) {
+			struct settings_forward f;
+			char why[200];
+			if (opt.forwards >= NET_MAX_FORWARDS) {
+				fprintf(stderr, "--forward: at most %d forwarded ports\n", NET_MAX_FORWARDS);
+				return 2;
+			}
+			if (!settings_forward_parse(argv[k + 1], &f, why, sizeof why) ||
+			    !machinecfg_forward_net(&f, &opt.forward[opt.forwards])) {
+				fprintf(stderr, "--forward %s: %s\n", argv[k + 1], why);
+				return 2;
+			}
+			for (unsigned j = 0; j < opt.forwards; j++) {
+				struct settings_forward other;
+				machinecfg_forward_settings(&opt.forward[j], &other);
+				if (settings_forward_conflict(&other, &f)) {
+					fprintf(stderr, "--forward %s: port %u of the host is forwarded already\n", argv[k + 1], f.host_port);
+					return 2;
+				}
+			}
+			opt.forwards++;
+			k++;
 		} else if (strcmp(argv[k], "--no-net") == 0) {
 			opt.no_net = true;
 		} else if (strcmp(argv[k], "--no-modem") == 0) {
 			opt.no_modem = true;
 		} else if (strcmp(argv[k], "--modem-listen") == 0 && k + 1 < argc) {
+			char why[200];
+			if (!settings_listen_ok(argv[k + 1], why, sizeof why)) {
+				fprintf(stderr, "--modem-listen %s: %s\n", argv[k + 1], why);
+				return 2;
+			}
 			opt.modem_listen = argv[++k];
 		} else if (strcmp(argv[k], "--modem-phonebook") == 0 && k + 1 < argc) {
 			opt.modem_phonebook = argv[++k];
@@ -542,83 +842,80 @@ static int cmd_boot(int argc, char **argv)
 		opt.realtime = false;
 	if (opt.window && !max_given)
 		opt.max_insns = UINT64_MAX;     /* run until the window is closed */
-	/*
-	 * Where someone can put discs in as Mac OS runs (a window, real time), an
-	 * empty CD-ROM drive and floppy drive if none was given, as with
-	 * --cdrom-drive and --floppy-drive. (Not in instruction-time runs without
-	 * a window: they stay as they were, the same instruction for instruction.)
-	 */
-	if (opt.window || opt.realtime) {
-		bool cd = false;
-		for (unsigned k = 0; k < opt.disks; k++)
-			cd |= opt.cdrom[k];
-		if (!cd && opt.disks + (share_dir != NULL) < NK_MAX_DISKS) {
-			opt.cdrom[opt.disks] = true;
-			opt.disk[opt.disks++] = NULL;
-		} else if (!cd) {
-			printf("drives: no CD-ROM drive: all %d drives are taken%s\n", NK_MAX_DISKS,
-			       share_dir ? " (the shared folder's included)" : "");
-		}
-		opt.floppy_drive = true;
-	}
+	int saved = saved_machine(&opt, &rom_path, &share_dir, ram_given, scale_given, save, machine);
+	if (saved)
+		return saved;
+	if (argc < 1 && !opt.disks)             /* (nothing saved to start) */
+		return usage();
+	return start_machine(&opt, rom_path, share_dir, headless, false, argc, argv);
+}
 
-	struct rom rom;
-	char err[256], version[64];
-	int found = 0;
-	if (rom_path) {
-		found = rom_load(rom_path, &rom, err, sizeof err);
-		if (found)
-			fprintf(stderr, "%s\n", err);
-	} else {
-		/* (Open Firmware's boot-device, in NVRAM, may choose it: see startup.h) */
-		static uint8_t nvram[RTAS_NVRAM_SIZE];
-		FILE *f = opt.nvram ? fopen(opt.nvram, "rb") : NULL;
-		bool have_nvram = f && fread(nvram, 1, sizeof nvram, f) == sizeof nvram;
-		if (f)
-			fclose(f);
-		struct startup start;
-		char note[HFSREAD_PATH_MAX + 512];
-		found = startup_rom(opt.disk, opt.disks, have_nvram ? nvram : NULL, sizeof nvram, &rom, &start, note,
-				    sizeof note);
-		opt.rom_from_disk = !found;
-		opt.rom_disk = start.drive;
-		opt.rom_part = start.part;
-		opt.rom_chosen = start.chosen;
-		if (note[0])
-			printf("rom: %s: starting up from the first drive with one\n", note);
-		bool images = false;
-		for (unsigned k = 0; k < opt.disks; k++)
-			images |= opt.disk[k] != NULL;
-		if (found > 0)
-			return no_startup_disk(&opt, images, headless, argc, argv);
-		if (!found && rom_file_version(&rom, version, sizeof version))
-			printf("rom: %s (Mac OS ROM %s, %zu bytes)%s\n", start.from, version, rom.file_size,
-			       start.chosen ? ", which boot-device names" : "");
-		else if (!found)
-			printf("rom: %s (Toolbox release 0x%04X, %zu bytes)%s\n", start.from, rom_release(&rom),
-			       rom.file_size, start.chosen ? ", which boot-device names" : "");
+#define LAUNCHER_WIDTH 660u
+#define LAUNCHER_HEIGHT 580u
+
+struct launch {
+	const char *settings;           /* --settings's */
+	struct launcher launcher;
+};
+
+/*
+ * The launcher's window, then (with Start) the machine, on this thread,
+ * which is the window's machine thread already: the machine saved in the
+ * settings file, as `boot` with no options would start it. -1 if there's no
+ * window to show it in.
+ */
+static int launch_body(void *arg)
+{
+	struct launch *a = arg;
+	struct display *d = display_open("Blue", LAUNCHER_WIDTH, LAUNCHER_HEIGHT, false, DISPLAY_SCALE_OWN);
+	if (!d) {
+		fprintf(stderr, "launcher: no window (%s)\n", display_failure());
+		return -1;
 	}
-	struct share *share = NULL;
-	if (!found && share_dir) {
-		if (opt.disks >= NK_MAX_DISKS)
-			fprintf(stderr, "at most %d disks, the shared folder's included\n", NK_MAX_DISKS);
-		else
-			share = share_open(share_dir, opt.fixed_time);
-		if (!share) {
-			rom_free(&rom);
-			found = 1;
-		}
+	if (!display_has_menu(d)) {
+		fprintf(stderr, "launcher: it needs SDL 2.0.18 or later to draw with\n");
+		display_close(d);
+		return -1;
 	}
-	if (found)
-		return 1;
-	opt.share = share;
-	/* (with a window, the machine runs on a thread of its own, and this one runs the window) */
-	struct boot boot = { &rom, &opt };
-	int rc = opt.window ? display_main(boot_machine, &boot) : nk_boot(&rom, &opt);
-	rom_free(&rom);
-	if (share_close(share))
-		rc = 1;
+	if (!launcher_init(&a->launcher, a->settings, machinecfg_check, NULL)) {
+		fprintf(stderr, "launcher: no memory\n");
+		display_close(d);
+		return -1;
+	}
+	enum launcher_result result = launcher_run(&a->launcher, d, LAUNCHER_WIDTH, LAUNCHER_HEIGHT);
+	display_close(d);
+	if (result == LAUNCHER_QUIT) {
+		launcher_free(&a->launcher);
+		return 0;
+	}
+	struct nk_boot_options opt = {
+		.ram_size = 128u << 20,
+		.max_insns = UINT64_MAX,
+		.trace_reg = -1,
+		.window = true,
+		.realtime = true,
+		.settings = a->settings,
+		.saved_machine = true,          /* (what's chosen in Settings is kept as it's chosen in the launcher) */
+	};
+	const char *rom_path = NULL, *share_dir = NULL;
+	machinecfg_apply(&a->launcher.file->machine, &opt, &rom_path, &share_dir);
+	int rc = start_machine(&opt, rom_path, share_dir, false, true, 0, NULL);
+	if (rc == NK_APPLY)
+		rc = run_applied(&opt, 0, NULL);
+	launcher_free(&a->launcher);
 	return rc;
+}
+
+static int cmd_launch(int argc, char **argv)
+{
+	static struct launch launch;
+	for (int k = 0; k < argc; k++) {
+		if (strcmp(argv[k], "--settings") == 0 && k + 1 < argc)
+			launch.settings = argv[++k];
+		else
+			return usage();
+	}
+	return display_main(launch_body, &launch);
 }
 
 static int cmd_tools(int argc, char **argv)
@@ -746,7 +1043,7 @@ int main(int argc, char **argv)
 #endif
 	if (argc < 2) {
 		if (from_desktop()) {
-			int rc = welcome();
+			int rc = cmd_launch(0, NULL);
 			if (rc >= 0)
 				return rc;
 		}
@@ -762,6 +1059,8 @@ int main(int argc, char **argv)
 		return cmd_tools(argc - 2, argv + 2);
 	if (strcmp(argv[1], "usb") == 0)
 		return usb_devices();
+	if (strcmp(argv[1], "launch") == 0)
+		return cmd_launch(argc - 2, argv + 2);
 	if (strcmp(argv[1], "boot") == 0)
 		return cmd_boot(argc - 2, argv + 2);
 	if (strcmp(argv[1], "run-raw") == 0)
