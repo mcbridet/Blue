@@ -187,7 +187,7 @@ app() {
 	done < "$list"
 	rm -f "$list"
 	echo >> "$about"
-	echo "Blue's own licence is ../LICENSE (GPL-2.0-only); what's built into it, ../THIRD-PARTY-NOTICES.md." >> "$about"
+	echo "Blue's own licence is ../LICENSE (AGPL-3.0-only); what's built into it, ../THIRD-PARTY-NOTICES.md." >> "$about"
 	cp "$root/LICENSE" "$root/THIRD-PARTY-NOTICES.md" "$out/Contents/Resources/"
 
 	need=$(set_minimum "$out")

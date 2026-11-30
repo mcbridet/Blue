@@ -82,7 +82,7 @@ here, of the versions bundled (dpkg-source -x NAME.dsc unpacks one, with
 Ubuntu's changes; dpkg-buildpackage builds it). SDL2 is built from its
 tarball here by package-linux.sh.
 
-Blue itself is under the GPL, version 2 only; its source is
+Blue itself is under the GNU AGPL, version 3 only; its source is
 https://github.com/mcbridet/Blue (the tag v$version).
 
 EOF

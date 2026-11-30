@@ -1,8 +1,9 @@
 # Third-party notices
 
 Blue is Copyright (C) 2026 the Blue authors, and free software under the
-GNU General Public License, version 2 only (GPL-2.0-only): see
-[LICENSE](LICENSE). It comes with no warranty.
+GNU Affero General Public License, version 3 only (AGPL-3.0-only): see
+[LICENSE](LICENSE). It comes with no warranty. (Versions up to v2026.11.4 were
+released under the GNU General Public License, version 2 only.)
 
 Blue includes no Apple software. Mac OS, Macintosh, Power Mac, QuickDraw
 and Pippin are trademarks of Apple Inc.; Blue is not affiliated with Apple.

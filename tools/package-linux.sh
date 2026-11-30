@@ -288,7 +288,7 @@ while read -r name from; do
 	[ -z "${SOURCES:-}" ] || debian_sources "$name" "$pkg" "$srcpkg" "$srcver"
 done < "$list"
 echo >> "$doc/Licenses/README.txt"
-echo "Blue's own licence is ../LICENSE (GPL-2.0-only); what's built into it, ../THIRD-PARTY-NOTICES.md." \
+echo "Blue's own licence is ../LICENSE (AGPL-3.0-only); what's built into it, ../THIRD-PARTY-NOTICES.md." \
 	>> "$doc/Licenses/README.txt"
 
 # The oldest glibc it all needs

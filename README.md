@@ -23,7 +23,7 @@
   <a href="https://github.com/mcbridet/Blue/releases/latest"><img src="https://img.shields.io/github/v/release/mcbridet/Blue?color=0095b6&label=release" alt="Latest release"></a>
   <img src="https://img.shields.io/badge/runs_on-macOS_%7C_Linux-0095b6" alt="Runs on macOS and Linux">
   <img src="https://img.shields.io/badge/CPU-AArch64_%7C_x86--64-0095b6" alt="AArch64 and x86-64">
-  <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPL--2.0--only-0095b6" alt="License: GPL-2.0-only"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-AGPL--3.0--only-0095b6" alt="License: AGPL-3.0-only"></a>
 </p>
 
 <p align="center">
@@ -1618,11 +1618,17 @@ The [docs](docs/README.md) folder goes further:
 ## License
 
 Blue is free software: you can redistribute it and/or modify it under the
-terms of the GNU General Public License, version 2 only (GPL-2.0-only), as
-published by the Free Software Foundation. It comes with no warranty: see
+terms of the GNU Affero General Public License, version 3 only (AGPL-3.0-only),
+as published by the Free Software Foundation. It comes with no warranty: see
 [LICENSE](LICENSE). The code it includes or bundles from others, and their
 licences, are listed in [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
 Blue includes no Apple software, and isn't affiliated with Apple.
+
+The AGPL asks that anyone who gives others a copy of Blue, or lets them use a
+modified Blue over a network, also gives them its source. Blue's own is at
+<https://github.com/mcbridet/Blue>, at the tag of each release. Versions of
+Blue up to v2026.11.4 were released under the GPL, version 2 only, and stay so
+for whoever has them.
 
 ## Acknowledgements
 
