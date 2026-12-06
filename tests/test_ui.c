@@ -148,6 +148,21 @@ static unsigned drawn_pixels(const struct scene *c)
 	return n;
 }
 
+/* A pixel of what was drawn (its red: Platinum's greys are all it needs), at 1x */
+static int grey(const struct scene *c, int x, int y)
+{
+	return c->rgb[3 * ((size_t)y * (size_t)c->w + (size_t)x)];
+}
+
+/* The right frame of the box in the window's middle: the last pure black pixel of a row (the shadow's not black) */
+static int box_right(const struct scene *c)
+{
+	int x = c->w - 1;
+	while (x > 0 && grey(c, x, 150) != 0)
+		x--;
+	return x;
+}
+
 /* BLUE_TEST_UI_SHOTS=DIR: the scene as DIR/name.png */
 static void shot(const struct scene *c, const char *name)
 {
@@ -167,6 +182,8 @@ static void test_menu(struct scene *c)
 	scene_draw(c, &s, 4);
 	CHECK(drawn_pixels(c) > 5000);          /* (the menu's box, and the status bar) */
 	shot(c, "menu");
+	const int right = box_right(c);
+	CHECK(right > 400 && right < 639 && grey(c, right - 8, 150) == 0xDD);   /* (it fits: there's no scroll bar) */
 	s = (struct ui_state){ .prompt = "Mac OS is still running. Shut it down before Blue quits?", .prompt_yes = "Shut Down",
 			       .prompt_no = "Cancel", .prompt_alt = "Turn Off" };
 	scene_draw(c, &s, 4);
@@ -1263,6 +1280,153 @@ static void test_browser_box(struct scene *c)
 	rmdir_tree();
 }
 
+/*
+ * Where the scroll bar's thumb is, in a menu in a 640 x 300 window, which is too short for it: the box is 112 to
+ * 528 across and the window's height (3 to 297); the bar is the 15 columns from 512, with an arrow at each end (rows
+ * 24 to 37, and 283 to 296) and the trough between. The thumb's top is the row after its black line (or the first below
+ * the arrow, where it's at the top), read in a column clear of its grip. -1: no thumb, so no bar
+ */
+#define TROUGH 0xBB
+static int bar_thumb(const struct scene *c)
+{
+	const int x = box_right(c) - 12;
+	for (int y = 38; y < 282; y++)
+		if (grey(c, x, y) != TROUGH)
+			return grey(c, x, y) == 0 ? y + 1 : y;
+	return -1;
+}
+
+/* A click that's held for `frames` frames (an arrow repeats), and let go */
+static void hold(struct scene *c, const struct ui_state *s, int x, int y, unsigned frames)
+{
+	ui_mouse_move(c->ui, (float)x, (float)y);
+	scene_draw(c, s, 2);
+	ui_mouse_button(c->ui, 0, true);
+	scene_draw(c, s, frames);
+	ui_mouse_button(c->ui, 0, false);
+	scene_draw(c, s, 3);
+}
+
+/*
+ * The menu in a window too short for it: it scrolls (the wheel, the keyboard, the scroll bar), and has a
+ * scroll bar to say so, which a menu that fits hasn't
+ */
+static void test_menu_scroll(struct scene *c)
+{
+	struct ui_state s = { .menu = true, .status_bar = UI_STATUS_BAR_HEIGHT, .scale_auto = 2, .has_right_click = true,
+			      .right_click = true };
+	scene_draw(c, &s, 4);
+	shot(c, "menu-scroll");
+	const int start = bar_thumb(c);
+	CHECK_EQ(start, 38);                                    /* (at the top of what's in the box) */
+	CHECK(grey(c, 512, 30) == 0 && grey(c, 512, 100) == 0 && grey(c, 527, 100) == 0);       /* (its lines) */
+
+	/* an arrow scrolls a line, and its opposite undoes that; at the top, the up arrow does nothing */
+	CHECK(click(c, &s, 520, 30) == UI_NONE);
+	CHECK_EQ(bar_thumb(c), start);
+	CHECK(click(c, &s, 520, 289) == UI_NONE);
+	const int line = bar_thumb(c);
+	CHECK(line > start + 8 && line < start + 18);
+	shot(c, "menu-scroll-line");
+	CHECK(click(c, &s, 520, 30) == UI_NONE);
+	CHECK_EQ(bar_thumb(c), start);
+
+	/* held, an arrow goes on (one line, then after a pause a line each time the key repeats) */
+	hold(c, &s, 520, 289, 40);
+	CHECK(bar_thumb(c) > line + 20);
+	hold(c, &s, 520, 289, 120);
+	const int end = bar_thumb(c);
+	CHECK(end > 100);                                       /* (the end: the thumb's against the arrow) */
+	shot(c, "menu-scroll-end");
+	CHECK(click(c, &s, 520, 289) == UI_NONE);
+	CHECK_EQ(bar_thumb(c), end);                            /* (no further) */
+
+	/* the trough above the thumb is a page up, and below it a page down; both go as far as they can here */
+	CHECK(click(c, &s, 520, 60) == UI_NONE);
+	CHECK_EQ(bar_thumb(c), start);
+	CHECK(click(c, &s, 520, 270) == UI_NONE);
+	CHECK_EQ(bar_thumb(c), end);
+
+	/* the thumb follows the pointer, and goes with it as far as it's moved */
+	const int grab = end + 20;
+	ui_mouse_move(c->ui, 520, (float)grab);
+	scene_draw(c, &s, 2);
+	ui_mouse_button(c->ui, 0, true);
+	scene_draw(c, &s, 2);
+	ui_mouse_move(c->ui, 520, (float)(grab - 40));
+	scene_draw(c, &s, 3);
+	CHECK_EQ(bar_thumb(c), end - 40);
+	ui_mouse_move(c->ui, 200, (float)(grab - 40));          /* (off the bar, it's still held) */
+	scene_draw(c, &s, 3);
+	CHECK_EQ(bar_thumb(c), end - 40);
+	ui_mouse_move(c->ui, 520, (float)(grab - 1000));        /* (and no further than the top) */
+	scene_draw(c, &s, 3);
+	CHECK_EQ(bar_thumb(c), start);
+	ui_mouse_button(c->ui, 0, false);
+	scene_draw(c, &s, 3);
+	shot(c, "menu-scroll-top");
+
+	/* the wheel, over the box, scrolls it, and the thumb says so */
+	ui_mouse_move(c->ui, 320, 150);
+	ui_mouse_wheel(c->ui, 0, -30);
+	scene_draw(c, &s, 6);
+	CHECK_EQ(bar_thumb(c), end);
+	ui_mouse_wheel(c->ui, 0, 30);
+	scene_draw(c, &s, 6);
+	CHECK_EQ(bar_thumb(c), start);
+
+	/* the About box, over the menu, is a box like it: taller than this window, it has a bar of its own (the menu's isn't used) */
+	CHECK(click(c, &s, 277, 170) == UI_NONE);               /* About Blue... */
+	scene_draw(c, &s, 4);
+	CHECK(ui_wants_keys(c->ui));
+	CHECK_EQ(bar_thumb(c), start);
+	shot(c, "menu-scroll-about");
+	CHECK(click(c, &s, 520, 289) == UI_NONE);
+	CHECK(bar_thumb(c) > start + 8);
+	press(c, &s, UI_KEY_ESCAPE);
+	CHECK(!ui_wants_keys(c->ui));
+	CHECK_EQ(bar_thumb(c), start);                          /* (the menu, as it was) */
+
+	/* the keyboard goes down the menu, which scrolls to keep what it's on in sight (under the title bar and above the frame) */
+	for (unsigned k = 0; k < 14; k++)
+		press(c, &s, UI_KEY_DOWN);
+	scene_draw(c, &s, 4);
+	CHECK(bar_thumb(c) > start + 20);
+	shot(c, "menu-scroll-keys");
+	for (unsigned k = 0; k < 8; k++)
+		press(c, &s, UI_KEY_UP);
+	scene_draw(c, &s, 4);
+	shot(c, "menu-scroll-keys-up");
+	for (unsigned k = 0; k < 8; k++)
+		press(c, &s, UI_KEY_UP);
+	scene_draw(c, &s, 4);
+	CHECK(bar_thumb(c) < start + 8);                        /* (the first button's ring in sight: not all the way) */
+	shot(c, "menu-scroll-keys-top");
+}
+
+/* The Settings box is taller than the window too: it has a bar, and the buttons below it are reached by scrolling */
+static void test_settings_scroll(struct scene *c)
+{
+	struct ui_launcher l;
+	sample_launcher(&l);
+	l.running = true;
+	struct ui_state s = { .menu = true, .settings = &l, .scale_auto = 2 };
+	scene_draw(c, &s, 4);
+	CHECK(click(c, &s, 277, 166) == UI_NONE);               /* Settings... */
+	scene_draw(c, &s, 4);
+	shot(c, "settings-scroll");
+	const int start = bar_thumb(c);
+	CHECK_EQ(start, 38);
+	ui_mouse_move(c->ui, 320, 150);
+	ui_mouse_wheel(c->ui, 0, -60);
+	scene_draw(c, &s, 6);
+	shot(c, "settings-scroll-end");
+	CHECK(bar_thumb(c) > 100);
+	CHECK(click(c, &s, 96, 274) == UI_NONE);                /* Done, below what the window shows: back to the menu */
+	scene_draw(c, &s, 4);
+	CHECK_EQ(box_right(c), 527);
+}
+
 void test_ui(void)
 {
 	struct scene c;
@@ -1273,6 +1437,11 @@ void test_ui(void)
 	}
 	test_menu(&c);
 	test_menu_right_click(&c);
+	scene_close(&c);
+	if (scene_open(&c, 640, 300, 1)) {
+		test_menu_scroll(&c);
+		test_settings_scroll(&c);
+	}
 	scene_close(&c);
 	/* (BLUE_TEST_UI_PIXELS=2: the launcher's pictures for high-density displays, as the README's) */
 	const char *density = getenv("BLUE_TEST_UI_PIXELS");

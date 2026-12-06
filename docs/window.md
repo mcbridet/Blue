@@ -499,6 +499,26 @@ on and whether Mac OS is using the microphone (see [devices.md](devices.md#sound
 near the top, where a menu taller than a small window still has it. In real time guest time doesn't count
 the pause, so the Mac's clock is that much behind afterwards.
 
+A box taller than the window (the menu in a small one, Settings) scrolls, with the
+wheel, the keyboard and a scroll bar down its right edge, which is drawn only when
+there's more than the box shows (`scroll_bar()`, from `end_box()`). It's Platinum's: an
+arrow at each end of a trough, and in it the thumb, bevelled and gripped, which shows
+where the box is in its contents and how much of them it shows. An arrow scrolls a line
+(and again, while it's held), the trough a page, and the thumb follows the pointer. Dear
+ImGui's own bar has no arrows and not that look, so `ui.cpp` draws and handles this one,
+setting the box's scroll with `SetScrollY()` (applied with the next frame); the wheel and
+the keyboard are Dear ImGui's.
+
+The title bar mustn't scroll away, or be scrolled under (the keyboard would take a
+focused button to where the bar hides it). So a box has a menu bar in Dear ImGui's eyes:
+empty, and as high as the title bar (a frame, as a button is: `ui.cpp` checks that),
+which `begin_box()` paints. The contents are cut under it and short of the box's frame
+(`box_draw_list()` too, for what a widget draws outside itself, as a focus ring). The bar
+goes where the box's margin is (16 units at the right, which a bar and the frame's inside
+fill), so a box that doesn't scroll is as it was. `tests/test_ui.c` draws and uses it in a
+window 300 high (`BLUE_TEST_UI_SHOTS`: `menu-scroll*.png`, `settings-scroll*.png`):
+arrows, trough, thumb, wheel and keyboard.
+
 ## Quitting
 
 SDL turns the window's close button (or the window manager's Close, on

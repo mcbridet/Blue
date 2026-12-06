@@ -545,6 +545,12 @@ in its terminal (Control-C) still stops it at once.
 Press **F12** to open Blue's menu. The Mac pauses while the menu is open;
 F12 or Esc closes it again.
 
+In a window too short for the whole menu, it scrolls: a scroll bar, as Mac OS
+8's, appears down its right edge (its arrows scroll a line, the trough a page,
+and you can drag the thumb), and the mouse wheel and the keyboard's arrows
+scroll it too. A menu that fits has no scroll bar, and the same goes for
+every other box of Blue's that is taller than the window, such as Settings.
+
 - **Resume** closes the menu.
 - **Restart** restarts the Mac at once, like its reset button: anything
   unsaved in Mac OS is lost.

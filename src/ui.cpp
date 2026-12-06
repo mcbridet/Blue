@@ -43,6 +43,9 @@ extern "C" {
 #define TITLE_BAR 20.0f                 /* a box's title bar */
 #define BUTTON_PAD 14.0f                /* a button's text from its sides ... */
 #define BUTTON_HEIGHT 20.0f             /* ... and its height */
+static_assert(TITLE_BAR == BUTTON_HEIGHT, "a box's title bar is the height of Dear ImGui's menu bar, a frame");
+#define BAR 15.0f                       /* a box's scroll bar: its width, and its arrows' height */
+#define BAR_LINE 20.0f                  /* what an arrow scrolls: a button's height, about a line */
 #define BUTTON_ROUNDING 4.0f
 #define RING 4.0f                       /* the default button's ring, around it */
 #define BOX 12.0f                       /* a checkbox */
@@ -267,6 +270,7 @@ struct ui *ui_open(const struct ui_renderer *r)
 	c[ImGuiCol_TextSelectedBg] = ImGui::ColorConvertU32ToFloat4(ACCENT_LIGHT);
 	c[ImGuiCol_Separator] = ImGui::ColorConvertU32ToFloat4(PLATINUM_DARK);
 	c[ImGuiCol_NavCursor] = ImVec4(0, 0, 0, 0);     /* (the widgets below draw their own, in Bondi Blue) */
+	c[ImGuiCol_MenuBarBg] = ImVec4(0, 0, 0, 0);     /* (a box's, which is only its title bar's place: see begin_box()) */
 	c[ImGuiCol_ScrollbarBg] = ImGui::ColorConvertU32ToFloat4(PLATINUM_LIGHT);
 	c[ImGuiCol_ScrollbarGrab] = ImGui::ColorConvertU32ToFloat4(PLATINUM_DARK);
 	c[ImGuiCol_ScrollbarGrabHovered] = ImGui::ColorConvertU32ToFloat4(PLATINUM_DARKER);
@@ -532,10 +536,24 @@ static void whole_size(ImGuiSizeCallbackData *data)
 	data->DesiredSize = ImVec2(ceilf(data->DesiredSize.x), ceilf(data->DesiredSize.y));
 }
 
+/* The thickness of a box's frame: its black line, and the bevel inside it */
+static float box_frame(void)
+{
+	return ImGui::GetStyle().WindowBorderSize + hair();
+}
+
+static ImVec2 box_at;                   /* where the box being drawn is (its lists, which are windows in it, aren't there) */
+
 /*
  * A box in the middle of the window, as a Mac OS 8 dialog: Platinum,
  * bevelled inside a black frame, with a shadow, and its title centred in
  * a striped title bar. Its contents follow, below the bar.
+ *
+ * A box that's taller than the window scrolls (with the wheel, the keyboard, and a scroll bar at its
+ * right edge: see scroll_bar()), under its title bar and short of its frame. The title bar is
+ * painted here, as a menu bar's place is kept (empty, a frame tall as the bar is), so that Dear ImGui
+ * knows that's not part of what scrolls: where the contents are cut, and what keyboard navigation
+ * scrolls to.
  */
 static void begin_box(const char *name, const char *title, ImGuiWindowFlags extra = 0)
 {
@@ -545,11 +563,12 @@ static void begin_box(const char *name, const char *title, ImGuiWindowFlags extr
 	ImGui::Begin(name, nullptr,
 		     ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoMove |
 			     ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoSavedSettings |
-			     ImGuiWindowFlags_NoScrollbar | extra);
+			     ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_MenuBar | extra);
 	ImDrawList *dl = ImGui::GetWindowDrawList();
 	const ImVec2 a = ImGui::GetWindowPos(), size = ImGui::GetWindowSize();
 	const ImVec2 b(a.x + size.x, a.y + size.y);
 	const float h = hair();
+	box_at = a;
 	dl->PushClipRect(ImVec2(a.x - 4, a.y - 4), ImVec2(b.x + 4, b.y + 4), false);
 	dl->AddRectFilled(ImVec2(a.x + 2, b.y), ImVec2(b.x + 2, b.y + 2), SHADOW);
 	dl->AddRectFilled(ImVec2(b.x, a.y + 2), ImVec2(b.x + 2, b.y), SHADOW);
@@ -564,20 +583,149 @@ static void begin_box(const char *name, const char *title, ImGuiWindowFlags extr
 	dl->AddRectFilled(ImVec2(x - 8, top), ImVec2(x + t.x + 8, top + 11), PLATINUM);
 	dl->AddText(ImVec2(x, snap(a.y + (TITLE_BAR - ImGui::GetFontSize()) / 2)), INK, title);
 	dl->PopClipRect();
+	ImGui::PushClipRect(ImVec2(a.x, a.y + TITLE_BAR), ImVec2(b.x, b.y - box_frame()), true);
 	ImGui::SetCursorPosY(TITLE_BAR + 6);
 }
 
-static void end_box(void)
+/* A position at the nearest whole unit: its rows and columns are of whole units, as Mac OS 8's pixels were */
+static float whole(float v)
 {
+	return floorf(v + 0.5f);
+}
+
+/* A scroll bar's arrow in `a`..`b`, pointing up or down, bevelled as a button is (dark while it's pressed) */
+static void bar_arrow(ImDrawList *dl, const ImVec2 &a, const ImVec2 &b, bool up, bool pressed)
+{
+	if (pressed) {
+		dl->AddRectFilled(a, b, col(PLATINUM_DARK));
+		bevel(dl, a, b, col(PLATINUM_DARKER), col(PLATINUM_MID), 0);
+	} else {
+		gradient(dl, a, b, IM_COL32(0xF6, 0xF6, 0xF6, 0xFF), IM_COL32(0xD2, 0xD2, 0xD2, 0xFF), 0);
+		bevel(dl, a, b, col(WHITE), col(PLATINUM_DARK), 0);
+	}
+	const float x = whole((a.x + b.x) / 2), y = whole((a.y + b.y) / 2) - 2;
+	for (int k = 0; k < 4; k++)             /* (a triangle, a pixel wider each side with each row) */
+		dl->AddRectFilled(ImVec2(x - 1 - k, y + (up ? k : 3 - k)), ImVec2(x + 1 + k, y + (up ? k : 3 - k) + 1), col(INK));
+}
+
+enum bar_part { BAR_NONE, BAR_UP, BAR_DOWN, BAR_PAGE_UP, BAR_PAGE_DOWN, BAR_THUMB };
+
+/*
+ * A box's scroll bar, as Mac OS 8's: an arrow at each end of a trough, and in it the thumb, which shows where
+ * the box is in its contents and how much of them it shows. It's down the box's right edge, in the margin
+ * (nothing else is there) and over the frame's inside, from the title bar to the frame: drawn only when
+ * there's more than the box shows (end_box()). Dear ImGui's own has no arrows, and nothing of Platinum's
+ * look, so this is drawn here, and used here: an arrow scrolls a line (and again, while it's held), the
+ * trough a page (until the thumb's where it was pressed), and the thumb follows the pointer. `live`: the
+ * box can be used (it isn't under another), not just seen.
+ *
+ * What's chosen is Dear ImGui's scroll, which it applies with the next frame. The wheel and the keyboard
+ * scroll as they do anywhere.
+ */
+static void scroll_bar(bool live)
+{
+	const float h = hair(), border = ImGui::GetStyle().WindowBorderSize;
+	const ImVec2 a = ImGui::GetWindowPos(), size = ImGui::GetWindowSize();
+	const ImVec2 b(a.x + size.x, a.y + size.y);
+	const float x1 = b.x - border, x0 = x1 - BAR, y0 = a.y + TITLE_BAR, y1 = b.y - border;
+	const float trough = (y1 - y0) - 2 * BAR + 2 * h;       /* (the arrows' lines are its) */
+	const float max = ImGui::GetScrollMaxY(), view = y1 - y0;
+	if (trough < 8)
+		return;
+	float length = whole(trough * view / (view + max));
+	length = length > trough ? trough : length < BAR ? (BAR < trough ? BAR : trough) : length;
+	const float travel = trough - length, first = y0 + BAR - h;      /* (the thumb's: its range, and its top at the start) */
+
+	const ImGuiIO &io = ImGui::GetIO();
+	ImGuiStorage *state = ImGui::GetStateStorage();
+	const ImGuiID id = ImGui::GetID("##scroll"), id_grab = ImGui::GetID("##grab");
+	const ImVec2 m = io.MousePos;
+	float scroll = ImGui::GetScrollY();
+	scroll = scroll < 0 ? 0 : scroll > max ? max : scroll;
+	const float top = whole(first + (max > 0 ? travel * scroll / max : 0));
+	const bool on_bar = m.x >= x0 && m.x < x1 && m.y >= y0 && m.y < y1;
+	const bool on_up = on_bar && m.y < y0 + BAR, on_down = on_bar && m.y >= y1 - BAR;
+
+	int part = state->GetInt(id, BAR_NONE);
+	if (!io.MouseDown[0] || !live)
+		part = BAR_NONE;
+	if (part == BAR_NONE && live && ImGui::IsMouseClicked(ImGuiMouseButton_Left) && ImGui::IsWindowHovered() &&
+	    on_bar) {
+		part = on_up ? BAR_UP : on_down ? BAR_DOWN : m.y < top ? BAR_PAGE_UP : m.y >= top + length ? BAR_PAGE_DOWN :
+									   BAR_THUMB;
+		state->SetFloat(id_grab, m.y - top);
+	}
+	const bool step = ImGui::IsMouseClicked(ImGuiMouseButton_Left, true);
+	const float page = view - BAR_LINE;
+	float to = scroll;
+	if (part == BAR_UP && step && on_up)
+		to -= BAR_LINE;
+	else if (part == BAR_DOWN && step && on_down)
+		to += BAR_LINE;
+	else if (part == BAR_PAGE_UP && step && m.y < top)
+		to -= page;
+	else if (part == BAR_PAGE_DOWN && step && m.y >= top + length)
+		to += page;
+	else if (part == BAR_THUMB && travel > 0)
+		to = (m.y - state->GetFloat(id_grab, 0) - first) / travel * max;
+	to = to < 0 ? 0 : to > max ? max : to;
+	if (to != scroll) {
+		ImGui::SetScrollY(to);
+		scroll = to;
+	}
+	state->SetInt(id, part);
+
+	ImDrawList *dl = ImGui::GetWindowDrawList();
+	const float t0 = whole(first + (max > 0 ? travel * scroll / max : 0)), t1 = t0 + length;
+	dl->PushClipRect(a, b, false);
+	if (!live)
+		ImGui::BeginDisabled();
+	dl->AddRectFilled(ImVec2(x0, y0), ImVec2(x1, y1), col(BLACK));          /* (its lines: the faces are inside them) */
+	dl->AddRectFilled(ImVec2(x0 + h, y0 + BAR), ImVec2(x1, y1 - BAR), col(PLATINUM_MID));
+	dl->AddRectFilled(ImVec2(x0 + h, y0 + BAR), ImVec2(x0 + 2 * h, y1 - BAR), col(PLATINUM_DARK));
+	bar_arrow(dl, ImVec2(x0 + h, y0 + h), ImVec2(x1, y0 + BAR - h), true, part == BAR_UP && on_up);
+	bar_arrow(dl, ImVec2(x0 + h, y1 - BAR + h), ImVec2(x1, y1), false, part == BAR_DOWN && on_down);
+	const ImVec2 ta(x0 + h, t0 + h), tb(x1, t1 - h);
+	dl->AddRectFilled(ImVec2(x0, t0), ImVec2(x1, t1), col(BLACK));
+	if (part == BAR_THUMB) {
+		dl->AddRectFilled(ta, tb, col(PLATINUM_DARK));
+		bevel(dl, ta, tb, col(PLATINUM_DARKER), col(PLATINUM_MID), 0);
+	} else {
+		gradient(dl, ta, tb, IM_COL32(0xF6, 0xF6, 0xF6, 0xFF), IM_COL32(0xD2, 0xD2, 0xD2, 0xFF), 0);
+		bevel(dl, ta, tb, col(WHITE), col(PLATINUM_DARK), 0);
+	}
+	if (length >= 32) {             /* the grip: three ridges, each a dark line and a light one, in the middle */
+		const float gx = whole((ta.x + tb.x) / 2), gy = whole((t0 + t1) / 2) - 5;
+		for (int k = 0; k < 3; k++) {
+			dl->AddRectFilled(ImVec2(gx - 4, gy + 4 * k), ImVec2(gx + 4, gy + 4 * k + 1), col(PLATINUM_DARKER));
+			dl->AddRectFilled(ImVec2(gx - 4, gy + 4 * k + 1), ImVec2(gx + 4, gy + 4 * k + 2), col(WHITE));
+		}
+	}
+	if (!live)
+		ImGui::EndDisabled();
+	dl->PopClipRect();
+}
+
+/* The end of a box (`live`: it's the front one, so its scroll bar, if it has one, can be used) */
+static void end_box(bool live = true)
+{
+	ImGui::PopClipRect();
+	if (ImGui::GetScrollMaxY() > 0)
+		scroll_bar(live);
 	ImGui::End();
 }
 
-/* Draws into the whole box (a default button's ring and focus rings go outside its contents) */
+/*
+ * Draws into the whole box or list (a default button's ring and focus rings go outside its contents), but not over a
+ * box's title bar and frame, which what's scrolled is cut short of
+ */
 static ImDrawList *box_draw_list(void)
 {
 	ImDrawList *dl = ImGui::GetWindowDrawList();
 	const ImVec2 a = ImGui::GetWindowPos(), size = ImGui::GetWindowSize();
-	dl->PushClipRect(a, ImVec2(a.x + size.x, a.y + size.y), false);
+	const bool box = a.x == box_at.x && a.y == box_at.y;
+	dl->PushClipRect(ImVec2(a.x, a.y + (box ? TITLE_BAR : 0)), ImVec2(a.x + size.x, a.y + size.y - (box ? box_frame() : 0)),
+			 false);
 	return dl;
 }
 
@@ -1021,7 +1169,7 @@ static enum ui_action menu(struct ui *u, const struct ui_state *s, const struct 
 	ImGui::TextDisabled("F12 or Esc resumes");
 	ImGui::EndDisabled();
 	tips_off = false;
-	end_box();
+	end_box(!(browsing(s) || u->about));
 	return action;
 }
 
@@ -2690,7 +2838,7 @@ static void launcher_box(struct ui *u, const struct ui_state *s, const struct ui
 	}
 	ImGui::EndDisabled();
 	tips_off = false;
-	end_box();
+	end_box(!covered);
 	if (u->new_disk)
 		launch_new_disk(u, behind ? &none : keys);
 }
