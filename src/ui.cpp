@@ -1647,6 +1647,18 @@ static void launch_settings(struct ui *u, const struct ui_state *s, const struct
 					  "multiples (crisp pixels; there may be a border)";
 	static const char bar_why[] = "Lights for the disks, CD-ROMs, floppy drive and network, and the processor's "
 				      "speed, below the screen";
+	/*
+	 * Two switches are the same for every Mac (Blue's settings file's, not a machine's), each beside a row of its
+	 * kind, in a column of their own: the right button as a Control-click, by the window's, and the microphone, by
+	 * the sound. A Mac that's running has them as the menu does, changed as they're chosen.
+	 */
+	static const float every_mac = 290;
+	static const char right_why[] = "The Mac has a one-button mouse: your right button (or a trackpad's two-finger "
+					"click) is a Control-click, for contextual menus. Off, it does nothing. The same for "
+					"every Mac";
+	static const char mic_why[] = "Mac OS records from your computer's microphone, which Blue opens only while Mac OS "
+				      "records (your computer may ask first). Off, Mac OS records silence. The same for "
+				      "every Mac";
 	if (run) {
 		bool integer = s->integer, bar = s->status_bar > 0;
 		if (checkbox("Whole-number scaling only", &integer))
@@ -1655,9 +1667,18 @@ static void launch_settings(struct ui *u, const struct ui_state *s, const struct
 		if (checkbox("Status bar", &bar))
 			u->direct = UI_STATUS_BAR;
 		tip(bar_why);
+		if (s->has_right_click) {
+			bool right = s->right_click;
+			ImGui::SameLine(every_mac);
+			if (checkbox("Right button as a Control-click", &right))
+				u->direct = UI_RIGHT_CLICK;
+			tip(right_why);
+		}
 	} else {
 		launch_switch(u, l, UI_SWITCH_INTEGER_SCALE, "Whole-number scaling only", integer_why);
 		launch_switch(u, l, UI_SWITCH_STATUS_BAR, "Status bar", bar_why);
+		ImGui::SameLine(every_mac);
+		launch_switch(u, l, UI_SWITCH_RIGHT_CLICK, "Right button as a Control-click", right_why);
 	}
 	separator();
 	launch_switch(u, l, UI_SWITCH_NET, "Network",
@@ -1666,6 +1687,16 @@ static void launch_settings(struct ui *u, const struct ui_state *s, const struct
 		      "The iMac's modem: its calls go over the internet (ATDT host:port)");
 	separator();
 	launch_switch(u, l, UI_SWITCH_SOUND, "Sound", "Mac OS's sound, played on your computer");
+	if (!run) {
+		ImGui::SameLine(every_mac);
+		launch_switch(u, l, UI_SWITCH_MIC, "Sound input from the microphone", mic_why);
+	} else if (s->mic) {
+		bool mic = s->mic_on;
+		ImGui::SameLine(every_mac);
+		if (checkbox("Sound input from the microphone", &mic))
+			u->direct = UI_MIC;
+		tip(mic_why);
+	}
 	launch_switch(u, l, UI_SWITCH_GPU, "3D drawn by the graphics card",
 		      "Blue's 3D engine and OpenGL draw with your GPU, if it has OpenGL 3.3; without, or off, in software");
 	launch_switch(u, l, UI_SWITCH_NVRAM, "Keep Mac OS's settings between runs",
@@ -2560,7 +2591,7 @@ static void launcher_box(struct ui *u, const struct ui_state *s, const struct ui
 	if (run) {
 		ImGui::TextUnformatted("The Mac's drives and settings.");
 		ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + LAUNCH_WIDTH);
-		ImGui::TextDisabled("A change takes effect when the Mac restarts, but for the window's scale and status bar, "
+		ImGui::TextDisabled("A change takes effect when the Mac restarts, but for the window, mouse, microphone, "
 				    "forwarded ports and USB devices, which change now.");
 		ImGui::PopTextWrapPos();
 		ImGui::Dummy(ImVec2(LAUNCH_WIDTH, 0));

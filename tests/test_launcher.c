@@ -76,6 +76,8 @@ static void test_names(void)
 	      !launcher_is_cd_image("/a/b.iso.img"));
 }
 
+static bool file_says(const char *path, const char *text);
+
 static void test_machine(struct launcher *l)
 {
 	struct ui_launcher ui;
@@ -162,6 +164,24 @@ static void test_machine(struct launcher *l)
 	CHECK(!ui.on[UI_SWITCH_NVRAM] && checks == before + 1);              /* (boot-device may be in it: looked at again) */
 	CHECK(launcher_do(l, UI_LAUNCH_SWITCH, UI_SWITCH_NVRAM, 1, NULL) == NULL);
 	CHECK(!strcmp(m->nvram, l->nvram));
+
+	/* the microphone and the right button are the file's, the same for every machine: on unless turned off, and kept */
+	launcher_describe(l, &ui);
+	CHECK(ui.on[UI_SWITCH_MIC] && ui.on[UI_SWITCH_RIGHT_CLICK]);
+	CHECK(launcher_switch(l, UI_SWITCH_MIC) && launcher_switch(l, UI_SWITCH_RIGHT_CLICK));
+	CHECK(launcher_do(l, UI_LAUNCH_SWITCH, UI_SWITCH_MIC, 0, NULL) == NULL);
+	CHECK(launcher_do(l, UI_LAUNCH_SWITCH, UI_SWITCH_RIGHT_CLICK, 0, NULL) == NULL);
+	CHECK(l->file->mic_off && l->file->right_click_off);
+	CHECK(m->net == 0 && m->ram_mb == 256);                              /* (the machine's lines aren't touched) */
+	launcher_describe(l, &ui);
+	CHECK(!ui.on[UI_SWITCH_MIC] && !ui.on[UI_SWITCH_RIGHT_CLICK]);
+	CHECK(!launcher_switch(l, UI_SWITCH_MIC) && !launcher_switch(l, UI_SWITCH_RIGHT_CLICK));
+	CHECK(file_says(settings, "microphone = off") && file_says(settings, "right-click = off"));
+	CHECK(launcher_do(l, UI_LAUNCH_SWITCH, UI_SWITCH_MIC, 1, NULL) == NULL);
+	CHECK(!l->file->mic_off && l->file->right_click_off);                /* (each on its own) */
+	CHECK(launcher_do(l, UI_LAUNCH_SWITCH, UI_SWITCH_RIGHT_CLICK, 1, NULL) == NULL);
+	CHECK(!l->file->mic_off && !l->file->right_click_off);
+	CHECK(file_says(settings, "microphone = on") && file_says(settings, "right-click = on"));
 
 	/* kept: read from the file, it's the same machine */
 	struct settings *back = malloc(sizeof *back);

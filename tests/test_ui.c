@@ -339,6 +339,9 @@ static void test_launcher_window(struct scene *c)
 	CHECK(DID(click_launcher(c, &s, 86, 240), UI_LAUNCH_SWITCH, UI_SWITCH_INTEGER_SCALE, 1));    /* (was off) */
 	CHECK(DID(click_launcher(c, &s, 86, 304), UI_LAUNCH_SWITCH, UI_SWITCH_NET, 0));              /* (was on) */
 	CHECK(DID(click_launcher(c, &s, 86, 416), UI_LAUNCH_SWITCH, UI_SWITCH_NVRAM, 0));
+	/* the two that are the same for every Mac (the settings file's, not the machine's), each beside a row of its kind */
+	CHECK(DID(click_launcher(c, &s, 362, 263), UI_LAUNCH_SWITCH, UI_SWITCH_RIGHT_CLICK, 0));     /* (was on) */
+	CHECK(DID(click_launcher(c, &s, 362, 367), UI_LAUNCH_SWITCH, UI_SWITCH_MIC, 0));
 
 	/* the Files page: each file's path (the settings' one is filled in), to choose or clear */
 	CHECK(click_launcher(c, &s, 252, 145).action == UI_NONE);
@@ -432,8 +435,13 @@ static void test_settings_box(struct scene *c)
 	memcpy(said, l.news, sizeof said);
 	l.ram_mb = 256;
 	l.news[0] = '\0';
+	s.has_right_click = s.right_click = true;               /* (a Mac that's running has its microphone and button: shown) */
+	s.mic = "not in use";
+	s.mic_on = true;
 	scene_draw(c, &s, 3);
 	shot(c, "docs-settings");
+	s.has_right_click = s.right_click = false;
+	s.mic = NULL;
 	l.ram_mb = 128;
 	memcpy(l.news, said, sizeof said);
 	scene_draw(c, &s, 3);
@@ -445,6 +453,19 @@ static void test_settings_box(struct scene *c)
 	CHECK(DID(click_launcher(c, &s, 297, 172), UI_LAUNCH_RAM, 0, 256));
 	CHECK(DID(click_launcher(c, &s, 86, 300), UI_LAUNCH_SWITCH, UI_SWITCH_NET, 0));
 	CHECK(DID(click_launcher(c, &s, 86, 412), UI_LAUNCH_SWITCH, UI_SWITCH_NVRAM, 0));
+	/* ... except the two that are the same for every Mac: only where the Mac has them (a microphone, the button's), as
+	 * the menu's own actions, changed as chosen */
+	CHECK(click(c, &s, 362, 260) != UI_RIGHT_CLICK && click(c, &s, 362, 364) != UI_MIC);
+	s.has_right_click = s.right_click = true;
+	s.mic = "not in use";
+	s.mic_on = true;
+	scene_draw(c, &s, 3);
+	shot(c, "settings-every-mac");
+	CHECK(click(c, &s, 362, 260) == UI_RIGHT_CLICK);
+	CHECK(click(c, &s, 362, 364) == UI_MIC);
+	s.has_right_click = s.right_click = false;
+	s.mic = NULL;
+	scene_draw(c, &s, 3);
 
 	/* applying: now, or once Mac OS has shut down; not while nothing needs it, or it can't start */
 	CHECK(DID(click_launcher(c, &s, 378, 545), UI_LAUNCH_APPLY, 0, 0));
@@ -492,9 +513,10 @@ static void test_menu_docs(struct scene *c)
 	snprintf(drives.drive[1].name, sizeof drives.drive[1].name, "CD-ROM drive");
 	sample_launcher(&l);
 	l.running = true;
-	struct ui_state s = { .menu = true, .status_bar = UI_STATUS_BAR_HEIGHT, .settings = &l, .drives = &drives,
+	/* (the status bar is on but one pixel high: the picture is of the menu, which now reaches the bottom of the scene) */
+	struct ui_state s = { .menu = true, .status_bar = 1, .settings = &l, .drives = &drives,
 			      .tools = true, .tools_why_not = "Blue's guest tools are installed already", .scale = 2,
-			      .scale_auto = 1 };
+			      .scale_auto = 1, .has_right_click = true, .right_click = true };
 	s.menu = false;                                         /* (the menu closed, as it was left open to Settings) */
 	scene_draw(c, &s, 2);
 	s.menu = true;

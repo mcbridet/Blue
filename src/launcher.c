@@ -115,6 +115,10 @@ static bool switch_on(const struct settings_machine *m, enum ui_launch_switch wh
 
 bool launcher_switch(const struct launcher *l, enum ui_launch_switch which)
 {
+	if (which == UI_SWITCH_MIC)
+		return !l->file->mic_off;
+	if (which == UI_SWITCH_RIGHT_CLICK)
+		return !l->file->right_click_off;
 	return switch_on(&l->file->machine, which);
 }
 
@@ -199,6 +203,8 @@ void launcher_describe(struct launcher *l, struct ui_launcher *out)
 	out->scale = m->scale > 0 ? m->scale : 0;
 	for (unsigned k = 0; k < UI_SWITCHES; k++)
 		out->on[k] = switch_on(m, (enum ui_launch_switch)k);
+	out->on[UI_SWITCH_MIC] = !l->file->mic_off;
+	out->on[UI_SWITCH_RIGHT_CLICK] = !l->file->right_click_off;
 	out->running = l->running != NULL;
 	out->pending = l->running && machinecfg_restart_needed(l->running, m);
 	if (out->pending && !l->status[0])      /* (a run says what it would start from once it would be started again) */
@@ -916,6 +922,10 @@ const char *launcher_do(struct launcher *l, enum ui_launch_what what, int index,
 			else
 				m->nvram[0] = '\0';
 			l->check_due = true;    /* (boot-device, in it, may name another disk) */
+		} else if (index == UI_SWITCH_MIC) {
+			l->file->mic_off = value == 0;          /* (the file's own, for every machine) */
+		} else if (index == UI_SWITCH_RIGHT_CLICK) {
+			l->file->right_click_off = value == 0;
 		} else if (index >= 0 && index < UI_SWITCHES) {
 			switch_set(m, (enum ui_launch_switch)index, value != 0);
 		}

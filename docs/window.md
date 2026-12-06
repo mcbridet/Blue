@@ -182,7 +182,7 @@ buttons (it takes what room they leave, up to 220 units), and About Blue... betw
 Quit and Start.
 
 <p align="center">
-  <img src="images/launcher-settings.png" width="420" alt="The launcher's Settings page: memory, the window's scale, the status bar, the network and modem, sound, 3D and Mac OS's settings">
+  <img src="images/launcher-settings.png" width="420" alt="The launcher's Settings page: memory, the window's scale, the status bar and the right button as a Control-click, the network and modem, sound and sound input from the microphone, 3D and Mac OS's settings">
 </p>
 
 The window's thread draws it and takes its input; `src/launcher.c` runs on
@@ -409,7 +409,15 @@ without the file, and 128 MB is memory not given). The window's scale,
 whole-number scaling and status bar aren't compared: they're the window's
 own, which `display.c` changes as they're chosen (`UI_SCALE`,
 `UI_STATUS_BAR` and `UI_INTEGER_SCALE`), and tells the machine of with
-`DISPLAY_EVENT_MENU_ACTION` so that they're kept like the rest. When the run
+`DISPLAY_EVENT_MENU_ACTION` so that they're kept like the rest. So are the
+right button's Control-click and the microphone (`UI_RIGHT_CLICK`, `UI_MIC`, the
+menu's own actions, beside Status bar and Sound), which aren't a machine's at
+all but the settings file's own (`[mouse]` and `[sound]`), the same for every
+machine: in the launcher before a Mac they're switches of their own
+(`UI_SWITCH_RIGHT_CLICK`, `UI_SWITCH_MIC`) that `launcher_do()` changes in the
+file's settings and keeps, not in `settings_machine`; in a run they act on the
+running Mac, as the menu's do, since the launcher's copy of the file may not be
+the run's (a run started with options has a copy of its own). When the run
 is the saved machine (`nk_boot_options.saved_machine`: the launcher's Start, `boot`
 with no options that say what the Mac is, or `--save`), `running` is the
 file's machine, made absolute, rather than made again from the options (which

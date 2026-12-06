@@ -200,7 +200,10 @@ terminal.)
 - **Settings** is the Mac's memory, the window's scale and status bar, the
   network and the modem, sound, 3D drawn by your graphics card, and
   whether Mac OS's own settings are kept between runs (its NVRAM, in a
-  file beside Blue's settings).
+  file beside Blue's settings). Two are the same for every Mac, and not
+  the machine's: **Right button as a Control-click** (beside Status bar) and
+  **Sound input from the microphone** (beside Sound), which are also in Blue's
+  menu (F12).
 - **Files** is the three files a Mac can have besides its drives, each a
   path you can type or choose and clear: a ROM file to start from instead of
   the startup disk's, the file Mac OS's own settings are kept in, and the
@@ -536,7 +539,7 @@ in its terminal (Control-C) still stops it at once.
 ### Blue's menu (F12)
 
 <p align="center">
-  <img src="docs/images/menu.png" width="330" alt="Blue's menu: Resume, Restart, Shut down, Turn off, Settings, Install Guest Tools, the floppy and CD-ROM drives with Eject and Insert buttons, Screenshot, Fullscreen, Scale, Status bar and Capture the mouse">
+  <img src="docs/images/menu.png" width="330" alt="Blue's menu: Resume, Restart, Shut down, Turn off, Settings, Install Guest Tools, the floppy and CD-ROM drives with Eject and Insert buttons, Screenshot, Fullscreen, Scale, Status bar, Capture the mouse and Right button as a Control-click">
 </p>
 
 Press **F12** to open Blue's menu. The Mac pauses while the menu is open;
@@ -582,7 +585,8 @@ F12 or Esc closes it again.
   ends its call.
 - **Sound input from the microphone** says whether Mac OS is using your
   microphone, and turns sound input off and on (off, Mac OS records
-  silence; see [Sound](#sound)). Blue remembers the choice.
+  silence; see [Sound](#sound)). Blue remembers the choice; it's in the
+  launcher's Settings page too.
 
 While the menu is open, the Mac's clock stops, so it's behind by that
 much afterwards.
@@ -598,7 +602,9 @@ its files and its devices), for the Mac that's running.
 </p>
 
 The window's **Scale**, **Whole-number scaling only** and **Status bar**
-change as you choose them, and so do the **ports forwarded** to the Mac and the
+change as you choose them, and so do **Right button as a Control-click**,
+**Sound input from the microphone** (they're Blue's, the same for every Mac, and
+kept as you choose them), the **ports forwarded** to the Mac and the
 **USB devices** it connects (the Devices page). The rest are the Mac's own, and
 take effect when it starts again: its memory, disks, CDs, floppies and shared
 folder, its ROM file and the file Mac OS's settings are kept in (the Files page),
@@ -735,8 +741,8 @@ The Mac has a one-button mouse: the left button is its button, and the
 right button Control-clicks, for contextual menus. If you'd rather it did
 nothing (a mouse that's hard to hold without pressing it, say, or a program
 that does its own thing with Control-click), turn off **Right button as a
-Control-click** in Blue's menu: Blue remembers that, or start with
-`--no-right-click`. Mac OS 8 and 9 didn't
+Control-click** in Blue's menu (F12) or the launcher's Settings page: Blue
+remembers that, or start with `--no-right-click`. Mac OS 8 and 9 didn't
 know scroll wheels, so with Blue Enhancements (one of the
 [guest tools](#the-guest-tools)) the wheel, and a trackpad's two-finger
 scrolling, scroll as the tools of the time made them: the window under

@@ -213,6 +213,7 @@ enum ui_launch_file { UI_FILE_ROM, UI_FILE_NVRAM, UI_FILE_PHONEBOOK, UI_FILES };
 enum ui_launch_switch {
 	UI_SWITCH_INTEGER_SCALE, UI_SWITCH_STATUS_BAR, UI_SWITCH_NET, UI_SWITCH_MODEM, UI_SWITCH_SOUND, UI_SWITCH_GPU,
 	UI_SWITCH_NVRAM,
+	UI_SWITCH_MIC, UI_SWITCH_RIGHT_CLICK,   /* (the settings file's, for every machine: not a machine's lines) */
 	UI_SWITCHES
 };
 
