@@ -975,6 +975,13 @@ static enum ui_action menu(struct ui *u, const struct ui_state *s, const struct 
 	ImGui::EndDisabled();
 	ImGui::TextDisabled(s->mouse == UI_MOUSE_FOLLOWS ? "(the Mac shows its cursor: the mouse follows the pointer)" :
 			    "(while the Mac hides its cursor; Control-Option releases it)");
+	if (s->has_right_click) {
+		bool right_click = s->right_click;
+		if (checkbox("Right button as a Control-click", &right_click))
+			action = UI_RIGHT_CLICK;
+		tip("The Mac has a one-button mouse: your right button (or a trackpad's two-finger click) is a "
+		    "Control-click, for contextual menus. Off, it does nothing");
+	}
 	if (s->pads) {
 		separator();
 		if (button("Mappings" ELLIPSIS, 0))

@@ -82,6 +82,8 @@ static int usage(void)
 		"                               records from it; F12's menu turns it off and on)\n"
 		"      --mic-file <file.wav>    the microphone hears this WAV file, over and over,\n"
 		"                               instead (in instruction time too)\n"
+		"      --no-right-click         the right mouse button does nothing, instead of being a\n"
+		"                               Control-click (F12's menu turns it off and on too)\n"
 		"      --scale auto|1|2|3|4     the window's: the display's pixels to a screen pixel,\n"
 		"                               a whole number (auto, the default: Mac OS at about 80\n"
 		"                               pixels per inch, as on a 1999 Mac; F12's menu changes\n"
@@ -713,6 +715,8 @@ static int cmd_boot(int argc, char **argv)
 			opt.no_sound = true;
 		} else if (strcmp(argv[k], "--no-mic") == 0) {
 			opt.no_mic = true;
+		} else if (strcmp(argv[k], "--no-right-click") == 0) {
+			opt.no_right_click = true;
 		} else if (strcmp(argv[k], "--mic-file") == 0 && k + 1 < argc) {
 			opt.mic_file = argv[++k];
 		} else if (strcmp(argv[k], "--integer-scale") == 0) {

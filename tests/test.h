@@ -58,6 +58,7 @@ void test_pippin(void);
 void test_pad(void);
 void test_settings(void);
 void test_wheel(void);
+void test_rightclick(void);
 void test_isp(void);
 void test_clip(void);
 void test_raster(void);

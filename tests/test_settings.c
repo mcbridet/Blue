@@ -71,6 +71,7 @@ static void test_parse(void)
 	CHECK(strstr(out, "\n[controller 030000005e040000e002000003090000]\nname = Xbox Wireless Controller\n"));
 	CHECK(!strstr(out, "someone's comment"));
 	CHECK(strstr(out, "\n[sound]\n") && strstr(out, "\nmicrophone = on\n"));
+	CHECK(strstr(out, "\n[mouse]\n") && strstr(out, "\nright-click = on\n"));     /* (on unless it's said off) */
 	struct settings *again = malloc(sizeof *again);
 	settings_init(again);
 	settings_parse(again, out, warn, sizeof warn);
@@ -98,6 +99,23 @@ static void test_parse(void)
 	CHECK(again->mic_off && strstr(warn, "[sound]"));
 	settings_parse(again, "[Sound]\nmicrophone = on\n", warn, sizeof warn);
 	CHECK(!again->mic_off);
+
+	/* the right button as a Control-click: on unless the file says off (and kept, written, read again) */
+	CHECK(!again->right_click_off);
+	settings_parse(again, "[Mouse]\nRight-Click = off\n", warn, sizeof warn);
+	CHECK(again->right_click_off && !warn[0]);
+	size_t rlen = settings_format(again, NULL, 0);
+	char *right = malloc(rlen + 1);
+	settings_format(again, right, rlen + 1);
+	CHECK(strstr(right, "\n[mouse]\n") && strstr(right, "\nright-click = off\n"));
+	settings_init(again);
+	settings_parse(again, right, warn, sizeof warn);
+	CHECK(again->right_click_off && !warn[0]);
+	free(right);
+	settings_parse(again, "[mouse]\nright-click = maybe\n", warn, sizeof warn);
+	CHECK(again->right_click_off && strstr(warn, "[mouse]"));       /* (a bad value changes nothing) */
+	settings_parse(again, "[mouse]\nright-click = on\n", warn, sizeof warn);
+	CHECK(!again->right_click_off && !warn[0]);
 
 	/* a type's own set, changed, and taken away (by its GUID or its name) */
 	struct pad_map map = pad_default_map;

@@ -123,6 +123,7 @@ struct nk_boot_options {
 	bool interp;            /* interpret only (no JIT) */
 	bool no_sound;          /* don't play sound on the host (it plays to nowhere) */
 	bool no_mic;            /* sound input records silence (the host's microphone is never opened) */
+	bool no_right_click;    /* the host's right mouse button does nothing (else it's a Control-click) */
 	const char *mic_file;   /* a WAV file standing in for the microphone (over and over), or NULL */
 	bool integer_scale;     /* the window scales a screen not its own by whole numbers only */
 	unsigned scale;         /* the window's scale: display pixels to a screen pixel (0: Auto, display.h) */

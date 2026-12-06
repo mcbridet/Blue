@@ -48,6 +48,7 @@ int main(int argc, char **argv)
 		{ "pad", test_pad },
 		{ "settings", test_settings },
 		{ "wheel", test_wheel },
+		{ "rightclick", test_rightclick },
 		{ "isp", test_isp },
 		{ "clip", test_clip },
 		{ "raster", test_raster },

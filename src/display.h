@@ -213,6 +213,9 @@ void display_pads_state(struct display *d, const struct ui_pads *pads);
 /* ... and of the microphone: what it's doing (NULL: not shown), and whether sound input is on */
 void display_mic_state(struct display *d, const char *status, bool on);
 
+/* ... and the right mouse button's checkbox, shown from now on: on if it's a Control-click, off if it does nothing */
+void display_right_click_state(struct display *d, bool on);
+
 /* ... and the modem: what it's doing (copied; NULL: there's none), and whether it has a call to hang up */
 void display_modem_state(struct display *d, const char *text, bool call);
 

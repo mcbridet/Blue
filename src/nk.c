@@ -29,6 +29,7 @@
 #include "mmio.h"
 #include "modem.h"
 #include "modemnet.h"
+#include "mouse.h"
 #include "mp.h"
 #include "ndrv.h"
 #include "net.h"
@@ -584,6 +585,7 @@ struct machine {
 	uint64_t cursor_hidden_ns;      /* host time Mac OS's cursor was hidden (0: it's shown) */
 	bool scripted;                  /* input comes from a script (coordinates assume its screen) */
 	bool control_click;             /* the host's secondary button is down, as a Control-click */
+	bool right_click_off;           /* ... the secondary button does nothing (--no-right-click, the menu, [mouse] right-click) */
 	/* game controllers (see pads_ready()) */
 	struct pad pad;
 	bool pads_off;                  /* ... the menu turned them off */
@@ -3398,6 +3400,7 @@ static void menu_state(struct machine *m)
 	drives_state(m);
 	pads_state(m);
 	mic_state(m);
+	display_right_click_state(m->display, !m->right_click_off);
 	modem_state(m);
 	usb_state(m);
 	settings_state(m);
@@ -3583,6 +3586,16 @@ static void menu_action(struct machine *m, enum ui_action action, const char *pa
 		printf("pads: %s\n", m->pads_off ? "off (they do nothing in Mac OS)" : "on, as the keyboard and mouse");
 		fflush(stdout);
 		break;
+	case UI_RIGHT_CLICK: {
+		char err[1200];
+		m->right_click_off = !m->right_click_off;
+		m->settings->right_click_off = m->right_click_off;
+		printf("mouse: the right button %s\n", m->right_click_off ? "does nothing" : "is a Control-click");
+		if (m->settings_path[0] && settings_save(m->settings, m->settings_path, err, sizeof err))
+			printf("mouse: the setting can't be kept: %s\n", err);
+		fflush(stdout);
+		break;
+	}
 	case UI_MIC:
 		if (m->mic) {
 			char err[1200];
@@ -4009,8 +4022,9 @@ static void display_input(struct machine *m, uint64_t now)
 					break;
 			}
 			if (ev.button == 2) {
-				/* the secondary button: a Control-click (a contextual menu), unless a game has the mouse */
-				if (ev.down == m->control_click || (ev.down && m->mouse_captured))
+				/* the secondary button: a Control-click (a contextual menu), unless a game has the mouse, or it's
+				 * off (it does nothing; one pressed before it was turned off still comes up) */
+				if (!right_click_acts(m->right_click_off, m->control_click, ev.down, m->mouse_captured))
 					break;
 				m->control_click = ev.down;
 				if (!m->mouse_captured)
@@ -6503,6 +6517,7 @@ static int restart_machine(struct machine *m, struct nk_boot_options *opt)
 	m->mouse_released = old.mouse_released;
 	m->clip = old.clip;             /* (the host's side: start_machine() starts Mac OS's again) */
 	m->wheel.enabled = old.wheel.enabled;
+	m->right_click_off = old.right_click_off;
 	m->scripted = old.scripted;
 	m->pad = old.pad;               /* (the pads stay; what they held went with the keyboard and mouse) */
 	pad_forget(&m->pad);
@@ -6652,6 +6667,7 @@ int nk_boot(const struct rom *rom, const struct nk_boot_options *options)
 		return 1;
 	mic_init(m.mic, opt->realtime ? &host_mic : NULL);
 	m.mic->off = opt->no_mic || m.settings->mic_off;
+	m.right_click_off = opt->no_right_click || m.settings->right_click_off;
 	if (opt->mic_file && mic_play(&m, opt->mic_file, true))
 		return 1;
 	/*

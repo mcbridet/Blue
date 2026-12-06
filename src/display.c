@@ -299,6 +299,7 @@ struct handed {
 	struct ui_pads pads;
 	char mic[96];                   /* ("": not shown) */
 	bool mic_on;
+	bool has_right_click, right_click;
 	char modem[160];                /* ("": no modem) */
 	bool modem_call;
 	bool has_usb;
@@ -392,6 +393,7 @@ struct display {
 	struct ui_pads pads;
 	char mic[96];                   /* ... and the microphone (display_mic_state()) */
 	bool mic_on;
+	bool has_right_click, right_click;      /* ... and whether the right button is a Control-click (display_right_click_state()) */
 	char modem[160];                /* ... and the modem (display_modem_state(); "": none) */
 	bool modem_call;
 	bool has_usb;                   /* ... and USB (display_usb_state()) */
@@ -1138,6 +1140,8 @@ static void draw(struct display *d)
 			.pads = d->has_pads ? &d->pads : NULL,
 			.mic = d->mic[0] ? d->mic : NULL,
 			.mic_on = d->mic_on,
+			.has_right_click = d->has_right_click,
+			.right_click = d->right_click,
 			.tools = d->tools,
 			.tools_why_not = d->tools_why_not[0] ? d->tools_why_not : NULL,
 			.scale = d->scale_chosen,
@@ -2017,6 +2021,8 @@ static void take(struct display *d, struct taken *t)
 		d->pads = in->pads;
 		memcpy(d->mic, in->mic, sizeof d->mic);
 		d->mic_on = in->mic_on;
+		d->has_right_click = in->has_right_click;
+		d->right_click = in->right_click;
 		memcpy(d->modem, in->modem, sizeof d->modem);
 		d->modem_call = in->modem_call;
 		d->has_usb = in->has_usb;
@@ -2646,6 +2652,17 @@ void display_mic_state(struct display *d, const char *status, bool on)
 	if (strcmp(d->in.mic, status ? status : "") != 0 || d->in.mic_on != on) {
 		snprintf(d->in.mic, sizeof d->in.mic, "%s", status ? status : "");
 		d->in.mic_on = on;
+		d->in.info_changed = true;
+	}
+	pthread_mutex_unlock(&host.lock);
+}
+
+void display_right_click_state(struct display *d, bool on)
+{
+	pthread_mutex_lock(&host.lock);
+	if (!d->in.has_right_click || d->in.right_click != on) {
+		d->in.has_right_click = true;
+		d->in.right_click = on;
 		d->in.info_changed = true;
 	}
 	pthread_mutex_unlock(&host.lock);

@@ -93,7 +93,10 @@ Super key on a PC's) is Mac OS's Command key, Alt is Option, and Control
 is Control. The left mouse button is the Mac's; the right one is a
 Control-click (Control pressed, a click, Control let go), for Mac OS 8's
 contextual menus, while the Mac's cursor shows (a game that has the mouse,
-below, gets nothing from it). The scroll wheel's turns come in parts of
+below, gets nothing from it), unless that's turned off (Blue's menu, or
+`--no-right-click`): then it does nothing, though a press made before it was
+turned off still comes up, so Control never stays down (`right_click_acts()`
+in `src/mouse.h`). The scroll wheel's turns come in parts of
 a line (SDL's precise amounts, SDL 2.0.18 and later: a mouse wheel's
 notch a line, a trackpad's two-finger scrolling in tenths), up and down
 (and left and right for a sideways wheel) as the host has them, natural
@@ -476,7 +479,10 @@ for when it was taken); fullscreen (at the desktop's resolution); the
 window's scale (radio buttons: Auto, saying what it chose, and 1x to 4x;
 see [the scale](#the-scale)); the
 status bar; whether the pointer is captured while the Mac hides its
-cursor; the game controllers (their names, the mapping they follow, a
+cursor; whether the right button is a Control-click (a checkbox, shown from the
+first time the machine says so, `display_right_click_state()`; off, it does
+nothing, `--no-right-click` starts that way, and the choice is kept in the
+settings file's `[mouse] right-click`); the game controllers (their names, the mapping they follow, a
 checkbox that turns it off, and Mappings..., which shows Blue's mappings
 in the menu's place, to change: see [input.md](input.md#mappings-of-ones-own)); what's in the floppy and CD-ROM drives, each with Eject and
 Insert... (see [drives.md](drives.md#removable-drives)); and Refresh for the shared folder

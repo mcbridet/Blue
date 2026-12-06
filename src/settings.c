@@ -213,7 +213,8 @@ static void keep(struct settings *s, size_t *kept, const char *raw, unsigned n, 
 	s->other[*kept] = '\0';
 }
 
-enum section { SEC_NONE, SEC_SOUND, SEC_MACHINE, SEC_DRIVES, SEC_DISPLAY, SEC_NETWORK, SEC_RECENT, SEC_USB, SEC_SERIAL };
+enum section { SEC_NONE, SEC_SOUND, SEC_MACHINE, SEC_DRIVES, SEC_DISPLAY, SEC_NETWORK, SEC_RECENT, SEC_USB, SEC_SERIAL,
+		SEC_MOUSE };
 
 static const struct {
 	const char *name;
@@ -221,6 +222,7 @@ static const struct {
 } sections[] = {
 	{ "sound", SEC_SOUND }, { "machine", SEC_MACHINE }, { "drives", SEC_DRIVES }, { "display", SEC_DISPLAY },
 	{ "network", SEC_NETWORK }, { "recent", SEC_RECENT }, { "usb", SEC_USB }, { "serial", SEC_SERIAL },
+	{ "mouse", SEC_MOUSE },
 };
 
 static const char *section_name(enum section sec)
@@ -641,6 +643,11 @@ static void section_line(struct settings *s, struct settings_machine *m, enum se
 			s->mic_off = !on;
 		else
 			warn_in(warn, warn_size, n, sec, name, "on or off");
+	} else if (sec == SEC_MOUSE && !strcasecmp(name, "right-click")) {
+		if (parse_switch(value, &on))
+			s->right_click_off = !on;
+		else
+			warn_in(warn, warn_size, n, sec, name, "on or off");
 	} else if (sec == SEC_SOUND && (!strcasecmp(name, "output") || !strcasecmp(name, "sound"))) {
 		flag = &m->sound;                       /* ("sound": its name in a machine's section of its own) */
 	} else if (sec == SEC_MACHINE && !strcasecmp(name, "ram")) {
@@ -1002,6 +1009,10 @@ size_t settings_format(const struct settings *s, char *out, size_t size)
 	if (m->sound >= 0)
 		PUT("# Mac OS's sound, played on your computer, or off: it plays to nowhere\n"
 		    "output = %s\n", m->sound ? "on" : "off");
+	PUT("\n[mouse]\n"
+	    "# The right mouse button (or a trackpad's two-finger click) as a Control-click, for\n"
+	    "# contextual menus, or off: it does nothing\n"
+	    "right-click = %s\n", s->right_click_off ? "off" : "on");
 	bool recent = false;
 	for (unsigned k = 0; k < SETTINGS_RECENTS; k++)
 		recent |= s->recents[k] != 0;

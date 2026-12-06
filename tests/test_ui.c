@@ -174,6 +174,23 @@ static void test_menu(struct scene *c)
 	shot(c, "prompt");
 }
 
+/* The right button's checkbox: in the menu once a machine says so, as it is, and clicked it's the menu's action */
+static void test_menu_right_click(struct scene *c)
+{
+	struct ui_state s = { .menu = true, .status_bar = UI_STATUS_BAR_HEIGHT, .scale_auto = 2 };
+	scene_draw(c, &s, 4);
+	CHECK(click(c, &s, 134, 386) != UI_RIGHT_CLICK);        /* (not there: nothing to click) */
+	s.has_right_click = true;
+	s.right_click = true;
+	scene_draw(c, &s, 4);
+	shot(c, "menu-right-click");
+	CHECK_EQ(click(c, &s, 134, 386), UI_RIGHT_CLICK);       /* (checked: clicking is to turn it off) */
+	s.right_click = false;
+	scene_draw(c, &s, 4);
+	shot(c, "menu-right-click-off");
+	CHECK_EQ(click(c, &s, 134, 386), UI_RIGHT_CLICK);       /* (and unchecked, to turn it on) */
+}
+
 /* A machine as the launcher shows it, for the scenes */
 static void sample_launcher(struct ui_launcher *l)
 {
@@ -1233,6 +1250,7 @@ void test_ui(void)
 		return;
 	}
 	test_menu(&c);
+	test_menu_right_click(&c);
 	scene_close(&c);
 	/* (BLUE_TEST_UI_PIXELS=2: the launcher's pictures for high-density displays, as the README's) */
 	const char *density = getenv("BLUE_TEST_UI_PIXELS");

@@ -384,8 +384,8 @@ installation its own. Mac OS 9.1 and later write their settings when they
 shut down or restart, so shut down from Mac OS to keep changes.
 
 Blue keeps its own settings in a settings file: your [game controllers'
-mappings](#game-controllers) and whether sound input is on (what you choose
-in its menu), and the machine you start (see [Starting the same machine
+mappings](#game-controllers), whether sound input is on and whether the right
+mouse button is a Control-click (what you choose in its menu), and the machine you start (see [Starting the same machine
 each time](#starting-the-same-machine-each-time), below). It's in
 `~/Library/Application Support/Blue/settings.ini` on macOS, and
 `~/.config/blue/settings.ini` on Linux (or in `$XDG_CONFIG_HOME/blue/`).
@@ -394,7 +394,9 @@ read and edit (with Blue closed): `[controller]` has the mapping for all
 controllers, a line for each button, stick and trigger (`a = Return`,
 `lefttrigger = Control-Click`, `rightstickmode = Mouse`), and
 `[controller ID]` sections a kind of controller's own, by its SDL GUID;
-`[sound]` has `microphone = on` or `off`, and `[recent]` the disk, CD and floppy
+`[sound]` has `microphone = on` or `off`, `[mouse]` has `right-click = on` or
+`off` (the right mouse button as a Control-click, on unless you turn it off),
+and `[recent]` the disk, CD and floppy
 images and folders you used lately (the newest first: what the file browser's
 Recent lists). Blue writes it whole each time something changes, to a new file it then
 puts in the old one's place. Runs without a window, in instruction time
@@ -568,6 +570,10 @@ F12 or Esc closes it again.
 - **Status bar** shows or hides the status bar.
 - **Capture the mouse** sets whether the mouse is captured while Mac OS
   hides its pointer, as games do (see [Keyboard and mouse](#keyboard-and-mouse)).
+- **Right button as a Control-click** sets whether your right mouse button
+  (or a trackpad's two-finger click) is a Control-click, for contextual menus,
+  or does nothing (see [Keyboard and mouse](#keyboard-and-mouse)). Blue
+  remembers the choice.
 - **Controllers** lists the game controllers connected, and which mapping
   they follow; its checkbox turns them off, and **Mappings…** sets what
   their buttons, sticks and triggers do (see
@@ -726,7 +732,11 @@ Blue's: it opens the menu, and Mac OS never sees it. (On a Mac laptop,
 you may need to hold fn as you press F12.)
 
 The Mac has a one-button mouse: the left button is its button, and the
-right button Control-clicks, for contextual menus. Mac OS 8 and 9 didn't
+right button Control-clicks, for contextual menus. If you'd rather it did
+nothing (a mouse that's hard to hold without pressing it, say, or a program
+that does its own thing with Control-click), turn off **Right button as a
+Control-click** in Blue's menu: Blue remembers that, or start with
+`--no-right-click`. Mac OS 8 and 9 didn't
 know scroll wheels, so with Blue Enhancements (one of the
 [guest tools](#the-guest-tools)) the wheel, and a trackpad's two-finger
 scrolling, scroll as the tools of the time made them: the window under
@@ -1312,6 +1322,7 @@ or CI), `blue boot` says so and stops: run it with `--headless`.
 | `--no-status-bar` | Starts without the status bar. |
 | `--no-sound` | Doesn't play the Mac's sound. |
 | `--no-mic` | Mac OS records silence: Blue never opens your microphone (see [Sound](#sound)). |
+| `--no-right-click` | The right mouse button does nothing, instead of being a Control-click (see [Keyboard and mouse](#keyboard-and-mouse)). |
 | `--mic-file FILE.wav` | Mac OS's microphone hears this WAV file, over and over, instead of yours, in any run (for tests). |
 | `--no-net` | Leaves the Mac's Ethernet unplugged. |
 | `--no-printer` | Leaves out the printer at 10.0.2.5 that Mac OS prints to over LPR (queue `blue`; see [Printing](#printing)). |

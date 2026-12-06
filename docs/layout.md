@@ -14,7 +14,8 @@ src/      be.h, lzss.c, rom.c + parcels.c, mem.c (flat 4 GB guest space, its pag
           dbdma.c, via.c, cuda.c, adb.c, scc.c (serial), serial.c (the Mac's serial port, on the host's), burgundy.c (sound), ohci.c (USB), pci.c
           (configuration space), nvram.c (devices), pad.c (game
           controllers as the keyboard and mouse), settings.c (Blue's
-          settings file: the pads' mappings, sound input), wheel.c (the scroll wheel's
+          settings file: the pads' mappings, sound input, the right button), mouse.h
+          (what the right button does when it's on and off), wheel.c (the scroll wheel's
           lines), ndrv.c (PEF fragment
           generator: drivers, the guest tools),
           video.c, disk.c (native drivers), floppy.c (floppy images),

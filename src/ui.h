@@ -60,6 +60,7 @@ enum ui_action { UI_NONE, UI_RESUME, UI_RESTART, UI_SHUT_DOWN, UI_SCREENSHOT, UI
 		 UI_SHARE_REFRESH,              /* (the shared folder's volume put away, written back, offered again) */
 		 UI_PADS,                       /* (game controllers as the keyboard and mouse, or not) */
 		 UI_MIC,                        /* (sound input from the host's microphone, or silence) */
+		 UI_RIGHT_CLICK,                /* (the host's right button as a Control-click, or nothing) */
 		 UI_PAD_EDIT,                   /* (a change to a mapping of them: ui_pad_edit()) */
 		 UI_PAD_MAPPINGS,               /* (the menu's own: its mappings shown) */
 		 UI_MODEM_HANG_UP,              /* (the modem's call ended) */
@@ -333,6 +334,8 @@ struct ui_state {
 	const struct ui_pads *pads;     /* the game controllers, or NULL if the window can't have any */
 	const char *mic;                /* the microphone: what it's doing ("in use"), or NULL (not shown) */
 	bool mic_on;                    /* ... sound input on (the menu's checkbox; off: Mac OS records silence) */
+	bool has_right_click;           /* the menu has the right mouse button's checkbox (a machine says so: see display.h) */
+	bool right_click;               /* ... the button is a Control-click (off: it does nothing) */
 	/* the menu's Install Guest Tools... (`tools`), and why it's disabled (or NULL) */
 	bool tools;
 	const char *tools_why_not;

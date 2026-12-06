@@ -159,6 +159,11 @@ menu's Settings (F12) for a run that is the saved machine (see
 [sound]      output (on or off), beside microphone
 ```
 
+Two things in the file aren't a machine's, and stay when another is chosen: `microphone` in `[sound]`,
+and `right-click` in `[mouse]` (`on` unless it says `off`): whether the host's right mouse button is a
+Control-click, which Blue's menu and `--no-right-click` turn off (see
+[window.md](window.md#keyboard-and-mouse)).
+
 A `forward` is `tcp` or `udp`, the host's port, the guest's, with an IPv4 address
 before the host's port and a colon if it isn't to be this computer's alone
 (`settings_forward_parse()` also takes `--forward`'s `tcp:8080:80`: colons and
