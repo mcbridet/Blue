@@ -65,7 +65,7 @@ setup() {
 		libegl-dev libgl-dev libgles-dev libdrm-dev libgbm-dev libasound2-dev libpulse-dev \
 		libpipewire-0.3-dev libudev-dev libdbus-1-dev libibus-1.0-dev
 	work=$(mktemp -d)
-	curl -sSfL -o "$work/sdl2.tar.gz" \
+	curl -sSfL --retry 5 --retry-delay 5 --retry-all-errors -o "$work/sdl2.tar.gz" \
 		"https://github.com/libsdl-org/SDL/releases/download/release-$SDL2_VERSION/SDL2-$SDL2_VERSION.tar.gz"
 	echo "$SDL2_SHA256  $work/sdl2.tar.gz" | sha256sum -c - > /dev/null || die "SDL2's source isn't the file expected"
 	tar -xzf "$work/sdl2.tar.gz" -C "$work"
@@ -353,7 +353,7 @@ runtime=$BUILD/runtime-$arch-$RUNTIME_RELEASE
 sum=$(runtime_sha256 "$arch")
 [ -n "$sum" ] || die "no AppImage runtime for $arch"
 if ! echo "$sum  $runtime" | sha256sum -c - > /dev/null 2>&1; then
-	curl -sSfL -o "$runtime" \
+	curl -sSfL --retry 5 --retry-delay 5 --retry-all-errors -o "$runtime" \
 		"https://github.com/AppImage/type2-runtime/releases/download/$RUNTIME_RELEASE/runtime-$arch"
 	echo "$sum  $runtime" | sha256sum -c - > /dev/null || die "the AppImage runtime isn't the file expected"
 fi
