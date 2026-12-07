@@ -24,6 +24,7 @@
 #include "menubar.h"
 #include "pad.h"
 #include "printdialog.h"
+#include "seamless_host.h"
 #include "wheel.h"
 #include "ui.h"
 
@@ -62,6 +63,8 @@
 #define SDL_WINDOWEVENT_MOVED 4u
 #define SDL_WINDOWEVENT_RESIZED 5u      /* by the user or the window manager, not by us */
 #define SDL_WINDOWEVENT_SIZE_CHANGED 6u /* by anyone */
+#define SDL_WINDOWEVENT_ENTER 10u
+#define SDL_WINDOWEVENT_LEAVE 11u
 #define SDL_WINDOWEVENT_FOCUS_GAINED 12u
 #define SDL_WINDOWEVENT_FOCUS_LOST 13u
 #define SDL_WINDOWEVENT_DISPLAY_CHANGED 18u     /* (2.0.18) */
@@ -209,6 +212,7 @@ struct sdl {
 	int (*UpdateTexture)(void *, const void *, const void *, int);
 	int (*ComposeCustomBlendMode)(int, int, int, int, int, int);    /* (2.0.6; NULL before) */
 	int (*SetRenderTarget)(void *, void *);
+	int (*SetRenderDrawColor)(void *, uint8_t, uint8_t, uint8_t, uint8_t);
 	int (*RenderClear)(void *);
 	int (*RenderCopy)(void *, void *, const void *, const void *);
 	void (*RenderPresent)(void *);
@@ -219,10 +223,15 @@ struct sdl {
 	int (*SetRelativeMouseMode)(int);
 	void (*SetWindowTitle)(void *, const char *);
 	int (*SetWindowFullscreen)(void *, uint32_t);
+	void (*SetWindowBordered)(void *, int);
+	void (*SetWindowResizable)(void *, int);
 	void (*SetWindowSize)(void *, int, int);
 	void (*GetWindowSize)(void *, int *, int *);
 	void (*SetWindowPosition)(void *, int, int);
 	void (*GetWindowPosition)(void *, int *, int *);
+	void (*MaximizeWindow)(void *);
+	void (*RestoreWindow)(void *);
+	int (*GL_SetAttribute)(int, int);
 	void (*ShowWindow)(void *);
 	uint32_t (*GetWindowFlags)(void *);
 	int (*GetWindowDisplayIndex)(void *);
@@ -325,6 +334,9 @@ struct handed {
 	int status_bar;                 /* show the status bar (1) or hide it (0); -1: as it is */
 	int follows;                    /* the screen follows the window's size (1) or not (0); -1: as it was */
 	int shortcuts;                  /* Command-Q and -H the menu bar's (1) or Mac OS's (0); -1: as they are */
+	bool seamless_wanted, seamless_show_desktop;
+	int seamless_active, seamless_sent; /* seamless mode active on the window (1) or off (0); -1: as it is */
+	char seamless_why_not[160];
 	char *clipboard;                /* text for the host's clipboard (to free), or NULL */
 	bool clipboard_asked;           /* the host's clipboard wanted (display_clipboard()) ... */
 	bool clipboard_answered;        /* ... and here it is: */
@@ -357,6 +369,7 @@ struct display {
 	unsigned long cursor_image;     /* ... the image they hold (of cursor_images) */
 	unsigned cursor_scale;          /* ... at this multiple of its size (0: none yet) */
 	bool cursor_filtered;
+	bool cursor_allow_invert;
 	int invert_mode;                /* the blend mode that inverts (-1: none) */
 	int max_texture;                /* longest texture side the renderer takes (0: any) */
 	bool prescale;                  /* render targets, on a renderer fast enough for them */
@@ -413,6 +426,17 @@ struct display {
 		int32_t id;
 	} virtual_pad[PAD_MAX];
 	bool fullscreen;
+	bool seamless_supported, seamless_wayland;
+	bool seamless_wanted, seamless_active, seamless_show_desktop;
+	char seamless_why_not[160];
+	bool has_saved_rect;
+	int saved_x, saved_y, saved_w, saved_h;
+	bool has_mask, was_masked;
+	bool pointer_inside, mac_inside;
+	struct seamless_rect rects[SEAMLESS_MAX_RECTS];
+	unsigned nrects;
+	uint64_t rects_gen;
+	bool rects_accept_all;
 	bool status_bar;                /* shown, below the screen (only with the menu's SDL) */
 	struct ui_status bar;           /* what it shows */
 	bool captured;                  /* the pointer is captured (display_capture_mouse()) */
@@ -438,6 +462,12 @@ struct display {
 	struct display_frame frame;     /* the screen (see display_frame_begin()) */
 	unsigned frame_w, frame_h, frame_bpp;
 	size_t frame_rb, frame_bytes, frame_rows;      /* (and what's allocated) */
+	bool frame_masked, frame_accept_all;
+	uint64_t *frame_mask;
+	size_t frame_mask_words, frame_mask_cap;
+	struct seamless_rect frame_rects[SEAMLESS_MAX_RECTS];
+	unsigned frame_nrects;
+	uint64_t frame_rects_gen;
 	bool frame_ended;               /* ... it has changed since the window took it */
 	uint64_t frame_end_ns;          /* ... when it was last handed over */
 	struct handed in;
@@ -597,7 +627,7 @@ void display_times(struct display *d, struct display_times *t)
 /* The status bar's height in the window's units (0: hidden) */
 static int bar_units(const struct display *d)
 {
-	return d->status_bar ? UI_STATUS_BAR_HEIGHT : 0;
+	return d->status_bar && !d->seamless_active ? UI_STATUS_BAR_HEIGHT : 0;
 }
 
 /* ... and in its pixels, in a window wh units and ph pixels high */
@@ -655,6 +685,7 @@ static bool load_sdl(struct sdl *s)
 	SYM(SetTextureBlendMode, "SDL_SetTextureBlendMode");
 	SYM(UpdateTexture, "SDL_UpdateTexture");
 	SYM(SetRenderTarget, "SDL_SetRenderTarget");
+	SYM(SetRenderDrawColor, "SDL_SetRenderDrawColor");
 	SYM(RenderClear, "SDL_RenderClear");
 	SYM(RenderCopy, "SDL_RenderCopy");
 	SYM(RenderPresent, "SDL_RenderPresent");
@@ -665,6 +696,7 @@ static bool load_sdl(struct sdl *s)
 	SYM(SetRelativeMouseMode, "SDL_SetRelativeMouseMode");
 	SYM(SetWindowTitle, "SDL_SetWindowTitle");
 	SYM(SetWindowFullscreen, "SDL_SetWindowFullscreen");
+	SYM(SetWindowBordered, "SDL_SetWindowBordered");
 	SYM(SetWindowSize, "SDL_SetWindowSize");
 	SYM(GetWindowSize, "SDL_GetWindowSize");
 	SYM(SetWindowPosition, "SDL_SetWindowPosition");
@@ -678,6 +710,10 @@ static bool load_sdl(struct sdl *s)
 	SYM(free, "SDL_free");
 #undef SYM
 	*(void **)&s->GetDisplayUsableBounds = dlsym(s->lib, "SDL_GetDisplayUsableBounds");
+	*(void **)&s->SetWindowResizable = dlsym(s->lib, "SDL_SetWindowResizable");
+	*(void **)&s->MaximizeWindow = dlsym(s->lib, "SDL_MaximizeWindow");
+	*(void **)&s->RestoreWindow = dlsym(s->lib, "SDL_RestoreWindow");
+	*(void **)&s->GL_SetAttribute = dlsym(s->lib, "SDL_GL_SetAttribute");
 	*(void **)&s->GetWindowBordersSize = dlsym(s->lib, "SDL_GetWindowBordersSize");
 	*(void **)&s->GetDisplayDPI = dlsym(s->lib, "SDL_GetDisplayDPI");
 	*(void **)&s->ComposeCustomBlendMode = dlsym(s->lib, "SDL_ComposeCustomBlendMode");
@@ -868,6 +904,8 @@ static void keep_on_display(struct display *d, int ww, int wh)
  */
 static void fit_window(struct display *d)
 {
+	if (d->seamless_active)
+		return;
 	int ww, wh, pw, ph, sw, sh;
 	window_size(d, &ww, &wh, &pw, &ph);
 	screen_for_window(d, wh, pw, ph, &sw, &sh);
@@ -1024,6 +1062,18 @@ static void scaled_stale(struct display *d, unsigned from, unsigned to)
 static struct display_view screen_view(struct display *d, int *ww, int *wh, int *pw, int *ph)
 {
 	window_size(d, ww, wh, pw, ph);
+	if (d->seamless_active) {
+		unsigned s = d->scale ? d->scale : 1;
+		return (struct display_view){
+			.screen_w = d->width,
+			.screen_h = d->height,
+			.x = 0,
+			.y = 0,
+			.w = (int)(d->width * s),
+			.h = (int)(d->height * s),
+			.prescale = 0,
+		};
+	}
 	return display_view(d->width, d->height, *pw, *ph - bar_pixels(d, *wh, *ph), d->integer, d->scale);
 }
 
@@ -1032,10 +1082,10 @@ static struct display_view screen_view(struct display *d, int *ww, int *wh, int 
  * sizes): its pixels, and white where it inverts the screen, for a blend
  * mode that does (where the renderer has none, those pixels are black).
  */
-static bool cursor_textures(struct display *d, unsigned k, bool filtered)
+static bool cursor_textures(struct display *d, unsigned k, bool filtered, bool allow_invert)
 {
 	if (d->cursor_color && d->cursor_image == d->cursor_images && d->cursor_scale == k &&
-	    d->cursor_filtered == filtered)
+	    d->cursor_filtered == filtered && d->cursor_allow_invert == allow_invert)
 		return true;
 	if (d->cursor_color)
 		d->sdl.DestroyTexture(d->cursor_color);
@@ -1054,7 +1104,7 @@ static bool cursor_textures(struct display *d, unsigned k, bool filtered)
 			inverts |= inv;
 		}
 	}
-	if (inverts && d->invert_mode >= 0) {
+	if (inverts && allow_invert && d->invert_mode >= 0) {
 		d->cursor_invert = make_texture(d, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STATIC, w, h, filtered);
 		if (d->cursor_invert && d->sdl.SetTextureBlendMode(d->cursor_invert, d->invert_mode) != 0) {
 			d->sdl.DestroyTexture(d->cursor_invert);        /* (the renderer can't: SDL's software one) */
@@ -1079,6 +1129,7 @@ static bool cursor_textures(struct display *d, unsigned k, bool filtered)
 	d->cursor_image = d->cursor_images;
 	d->cursor_scale = k;
 	d->cursor_filtered = filtered;
+	d->cursor_allow_invert = allow_invert;
 	return d->cursor_color != NULL;
 }
 
@@ -1086,14 +1137,16 @@ static bool cursor_textures(struct display *d, unsigned k, bool filtered)
 static void draw_cursor(struct display *d, const struct display_view *v, unsigned k, bool filtered)
 {
 	const struct display_cursor *c = &d->cursor;
-	if (!c->visible || v->w <= 0 || v->h <= 0)
+	bool inside = !d->seamless_active || (d->pointer_inside && seamless_host_pointer_inside());
+	if (!c->visible || !inside || v->w <= 0 || v->h <= 0)
 		return;
+	bool allow_invert = !d->seamless_active || d->seamless_show_desktop;
 	/* (the part on the screen, in its pixels) */
 	int x0 = c->x > 0 ? c->x : 0, y0 = c->y > 0 ? c->y : 0;
 	int x1 = c->x + (int)c->width, y1 = c->y + (int)c->height;
 	x1 = x1 < (int)d->width ? x1 : (int)d->width;
 	y1 = y1 < (int)d->height ? y1 : (int)d->height;
-	if (x0 >= x1 || y0 >= y1 || !cursor_textures(d, filtered ? k : 1, filtered))
+	if (x0 >= x1 || y0 >= y1 || !cursor_textures(d, filtered ? k : 1, filtered, allow_invert))
 		return;
 	int n = (int)d->cursor_scale;
 	SDL_Rect src = { (x0 - c->x) * n, (y0 - c->y) * n, (x1 - x0) * n, (y1 - y0) * n };
@@ -1118,11 +1171,12 @@ static void draw(struct display *d)
 		k--;
 	void *src = k && d->prescale ? prescaled(d, k) : NULL;
 	SDL_Rect dst = { v.x, v.y, v.w, v.h };
+	d->sdl.SetRenderDrawColor(d->renderer, 0, 0, 0, d->seamless_active ? 0 : 255);
 	d->sdl.RenderClear(d->renderer);
-	if (d->texture)
+	if (d->texture && (!d->seamless_active || d->has_mask || d->seamless_show_desktop))
 		d->sdl.RenderCopy(d->renderer, src ? src : d->texture, NULL, &dst);
 	draw_cursor(d, &v, k, src != NULL);
-	if (d->ui && (d->menu || d->status_bar || d->prompt || d->has_launcher)) {
+	if (d->ui && (d->menu || (d->status_bar && !d->seamless_active) || d->prompt || d->has_launcher)) {
 		double now = (double)t * 1e-9;
 		struct ui_state s = {
 			.menu = d->menu,
@@ -1152,12 +1206,35 @@ static void draw(struct display *d)
 			.launcher = d->has_launcher ? &d->launcher : NULL,
 			.settings = d->has_settings ? &d->settings : NULL,
 			.integer = d->integer,
+			.seamless = d->seamless_wanted,
+			.seamless_active = d->seamless_active,
+			.show_desktop = d->seamless_show_desktop,
+			.seamless_why_not = d->seamless_why_not[0] ? d->seamless_why_not : NULL,
 			.browser = d->browser,
 		};
 		enum ui_action action = ui_draw(d->ui, &s, ww, wh, ww > 0 ? (float)pw / (float)ww : 1, now - d->menu_time);
 		d->menu_time = now;
 		if (action != UI_NONE)
 			d->choice = action;
+	}
+	if (d->seamless_active) {
+		struct ui_rect ub, cb;
+		const struct ui_rect *ubp = (d->menu || d->prompt) && ui_bounds(d->ui, &ub) ? &ub : NULL;
+		const struct ui_rect *cbp = NULL;
+		double dens = ww > 0 && pw > 0 ? (double)pw / ww : 1.0;
+		if (d->cursor.visible && d->pointer_inside && seamless_host_pointer_inside() &&
+		    v.w > 0 && v.h > 0 && d->width > 0 && d->height > 0) {
+			double inv = dens > 0 ? 1.0 / dens : 1.0;
+			int cx0 = (int)floor((v.x + (double)d->cursor.x * v.w / d->width) * inv);
+			int cy0 = (int)floor((v.y + (double)d->cursor.y * v.h / d->height) * inv);
+			int cx1 = (int)ceil((v.x + (double)(d->cursor.x + (int)d->cursor.width) * v.w / d->width) * inv);
+			int cy1 = (int)ceil((v.y + (double)(d->cursor.y + (int)d->cursor.height) * v.h / d->height) * inv);
+			cb = (struct ui_rect){ cx0, cy0, cx1 - cx0, cy1 - cy0 };
+			cbp = &cb;
+		}
+		seamless_host_set_rects(d->sdl.lib, d->window, ww, wh, d->rects, d->nrects, v.x, v.y, v.w, v.h,
+					d->width, d->height, dens, ubp, cbp,
+					d->rects_accept_all || d->seamless_show_desktop);
 	}
 	d->stale = false;
 	t = timed(d, DISPLAY_TIME_DRAW, t, &cpu);
@@ -1241,7 +1318,10 @@ static bool ui_input(const struct display *d)
 /* The host's pointer is shown for the menu and prompts (the guest's doesn't move meanwhile) */
 static void show_pointer(struct display *d)
 {
-	d->sdl.ShowCursor((d->menu || d->prompt || d->has_launcher) && d->ui ? 1 : 0);
+	bool host_cursor = (d->menu || d->prompt || d->has_launcher) && d->ui;
+	if (d->seamless_active && !seamless_host_pointer_inside())
+		host_cursor = true;
+	d->sdl.ShowCursor(host_cursor ? 1 : 0);
 }
 
 /*
@@ -1544,7 +1624,16 @@ static void chosen(struct display *d, enum ui_action action)
 		d->fullscreen = !d->fullscreen;
 		d->sdl.SetWindowFullscreen(d->window, d->fullscreen ? SDL_WINDOW_FULLSCREEN_DESKTOP : 0);
 		d->stale = true;
+		if (d->fullscreen && d->seamless_wanted)
+			emit(d, &ev, NULL, 0);
 		return;
+	case UI_SEAMLESS:
+		if (!d->seamless_wanted && d->fullscreen) {
+			d->fullscreen = false;
+			d->sdl.SetWindowFullscreen(d->window, 0);
+		}
+		d->stale = true;
+		break;
 	case UI_STATUS_BAR:
 		show_status_bar(d, !d->status_bar);
 		emit(d, &ev, NULL, 0);
@@ -1706,7 +1795,21 @@ static void handle(struct display *d, SDL_Event *e)
 		}
 		return;
 	case SDL_WINDOWEVENT:
+		if (e->window.event == SDL_WINDOWEVENT_ENTER) {
+			d->pointer_inside = true;
+			if (d->seamless_active)
+				d->stale = true;
+			return;
+		}
+		if (e->window.event == SDL_WINDOWEVENT_LEAVE) {
+			d->pointer_inside = false;
+			if (d->seamless_active)
+				d->stale = true;
+			return;
+		}
 		if (e->window.event == SDL_WINDOWEVENT_FOCUS_GAINED) {
+			struct display_event focus = { .type = DISPLAY_EVENT_FOCUS, .down = true };
+			emit(d, &focus, NULL, 0);
 			ev.type = DISPLAY_EVENT_CLIPBOARD;
 			break;
 		}
@@ -1715,7 +1818,9 @@ static void handle(struct display *d, SDL_Event *e)
 			d->ctrl[0] = d->ctrl[1] = d->alt[0] = d->alt[1] = false;
 			for (unsigned k = 0; k < sizeof d->held; k++)
 				atomic_store(&d->held[k], 0);
-			return;
+			ev.type = DISPLAY_EVENT_FOCUS;
+			ev.down = false;
+			break;
 		}
 		/* (perhaps to another display, or of another density) */
 		if (e->window.event == SDL_WINDOWEVENT_SHOWN || e->window.event == SDL_WINDOWEVENT_MOVED ||
@@ -1723,6 +1828,8 @@ static void handle(struct display *d, SDL_Event *e)
 			d->recheck = true;
 		/* (some compositors, Wayland's, resize the window only as fast as it's drawn) */
 		if (e->window.event == SDL_WINDOWEVENT_EXPOSED || e->window.event == SDL_WINDOWEVENT_SIZE_CHANGED) {
+			if (d->seamless_active && e->window.event == SDL_WINDOWEVENT_SIZE_CHANGED)
+				seamless_host_refresh(d->sdl.lib, d->window);
 			d->stale = true;
 			return;
 		}
@@ -1911,7 +2018,7 @@ struct taken {
 	unsigned nbands;
 	bool menu, prompt;              /* opened or closed */
 	bool launcher;                  /* shown, changed or taken away */
-	int capture, status_bar, shortcuts;
+	int capture, status_bar, shortcuts, seamless_active;
 	char *clipboard;
 	bool clipboard_asked;
 	bool close;
@@ -1946,6 +2053,9 @@ static void take_frame(struct display *d, struct taken *t)
 		t->width = w;
 		t->height = h;
 	}
+	bool unmask = d->was_masked && !d->frame_masked;
+	if (unmask)
+		memset(f->changed, 1, h);
 	uint64_t cpu = clock_ns(CLOCK_THREAD_CPUTIME_ID), t0 = clock_ns(CLOCK_MONOTONIC);
 	for (unsigned y = 0; y < h;) {
 		if (!f->changed[y]) {
@@ -1957,12 +2067,28 @@ static void take_frame(struct display *d, struct taken *t)
 			to++;
 		video_convert(&f->palette, f->pixels + (size_t)y * d->frame_rb, d->frame_rb, w, to - y, d->argb + (size_t)y * w,
 			      (size_t)w * 4);
+		if (d->frame_masked && d->frame_mask) {
+			for (unsigned r = y; r < to; r++)
+				seamless_apply_row(d->argb + (size_t)r * w,
+						   d->frame_mask + (size_t)r * d->frame_mask_words, w);
+		}
 		memset(f->changed + y, 0, to - y);
 		if (t->nbands && (y - t->bands[t->nbands - 1].to < BAND_GAP || t->nbands == BANDS))
 			t->bands[t->nbands - 1].to = to;
 		else
 			t->bands[t->nbands++] = (struct video_rows){ y, to };
 		y = to;
+	}
+	d->was_masked = d->frame_masked;
+	d->has_mask = d->frame_masked;
+	if (d->frame_masked) {
+		if (d->frame_rects_gen != d->rects_gen || d->frame_accept_all != d->rects_accept_all) {
+			memcpy(d->rects, d->frame_rects, d->frame_nrects * sizeof *d->rects);
+			d->nrects = d->frame_nrects;
+			d->rects_gen = d->frame_rects_gen;
+			d->rects_accept_all = d->frame_accept_all;
+			d->stale = true;
+		}
 	}
 	if (t->resized) {               /* (all of it is shown anew) */
 		t->bands[0] = (struct video_rows){ 0, h };
@@ -2030,6 +2156,9 @@ static void take(struct display *d, struct taken *t)
 		d->has_settings = in->has_settings;
 		if (in->has_settings)
 			d->settings = in->settings;
+		d->seamless_wanted = in->seamless_wanted;
+		d->seamless_show_desktop = in->seamless_show_desktop;
+		memcpy(d->seamless_why_not, in->seamless_why_not, sizeof d->seamless_why_not);
 		d->stale |= d->menu;
 		in->info_changed = false;
 	}
@@ -2052,7 +2181,8 @@ static void take(struct display *d, struct taken *t)
 	t->capture = in->capture;
 	t->status_bar = in->status_bar;
 	t->shortcuts = in->shortcuts;
-	in->capture = in->status_bar = in->shortcuts = -1;
+	t->seamless_active = in->seamless_active;
+	in->capture = in->status_bar = in->shortcuts = in->seamless_active = -1;
 	if (in->follows >= 0)
 		d->follows = in->follows;
 	in->follows = -1;
@@ -2069,9 +2199,88 @@ static void take(struct display *d, struct taken *t)
 
 static void print_next(struct display *d);
 
+static void set_seamless(struct display *d, bool on)
+{
+	if (on == d->seamless_active)
+		return;
+	if (on) {
+		if (!d->seamless_supported)
+			return;
+		if (d->fullscreen) {
+			d->fullscreen = false;
+			d->sdl.SetWindowFullscreen(d->window, 0);
+		}
+		d->sdl.GetWindowPosition(d->window, &d->saved_x, &d->saved_y);
+		d->sdl.GetWindowSize(d->window, &d->saved_w, &d->saved_h);
+		d->has_saved_rect = true;
+		d->sdl.SetWindowBordered(d->window, 0);
+		check_display(d);
+		SDL_Rect r = { 0, 0, 0, 0 };
+		int disp = d->display >= 0 ? d->display : 0;
+		if (!d->sdl.GetDisplayUsableBounds || d->sdl.GetDisplayUsableBounds(disp, &r) != 0 || r.w <= 0 || r.h <= 0)
+			d->sdl.GetDisplayBounds(disp, &r);
+		if (d->seamless_wayland && d->sdl.MaximizeWindow) {
+			d->sdl.MaximizeWindow(d->window);
+		} else {
+			if (d->sdl.SetWindowResizable)
+				d->sdl.SetWindowResizable(d->window, 0);
+			if (r.w > 0 && r.h > 0) {
+				d->sdl.SetWindowPosition(d->window, r.x, r.y);
+				d->sdl.SetWindowSize(d->window, r.w, r.h);
+			}
+		}
+		if (!seamless_host_enable(d->sdl.lib, d->window, true, chooser_wake, d)) {
+			if (d->seamless_wayland && d->sdl.RestoreWindow)
+				d->sdl.RestoreWindow(d->window);
+			d->sdl.SetWindowBordered(d->window, 1);
+			if (d->sdl.SetWindowResizable)
+				d->sdl.SetWindowResizable(d->window, 1);
+			return;
+		}
+		d->seamless_active = true;
+		d->has_mask = false;
+		d->mac_inside = seamless_host_pointer_inside();
+		show_pointer(d);
+		int ww = r.w, wh = r.h, pw, ph;
+		if (d->seamless_wayland || ww <= 0 || wh <= 0) {
+			window_size(d, &ww, &wh, &pw, &ph);
+		} else {
+			double dens = d->density > 0 ? d->density : 1.0;
+			pw = (int)lround(ww * dens);
+			ph = (int)lround(wh * dens);
+		}
+		struct display_event ev = { .type = DISPLAY_EVENT_RESIZE, .value = 1 };
+		display_screen_for(pw, ph, d->scale, &ev.x, &ev.y);
+		emit(d, &ev, NULL, 0);
+	} else {
+		d->seamless_active = false;
+		d->has_mask = false;
+		seamless_host_enable(d->sdl.lib, d->window, false, NULL, NULL);
+		if (d->seamless_wayland && d->sdl.RestoreWindow)
+			d->sdl.RestoreWindow(d->window);
+		d->sdl.SetWindowBordered(d->window, 1);
+		if (d->sdl.SetWindowResizable)
+			d->sdl.SetWindowResizable(d->window, 1);
+		if (d->has_saved_rect) {
+			d->sdl.SetWindowSize(d->window, d->saved_w, d->saved_h);
+			if (!d->seamless_wayland)
+				d->sdl.SetWindowPosition(d->window, d->saved_x, d->saved_y);
+		}
+		show_pointer(d);
+		int ww, wh, pw, ph;
+		window_size(d, &ww, &wh, &pw, &ph);
+		struct display_event ev = { .type = DISPLAY_EVENT_RESIZE, .value = 1 };
+		screen_for_window(d, wh, pw, ph, &ev.x, &ev.y);
+		emit(d, &ev, NULL, 0);
+	}
+	d->stale = true;
+}
+
 /* ... and done */
 static void act(struct display *d, struct taken *t)
 {
+	if (t->seamless_active >= 0)
+		set_seamless(d, t->seamless_active != 0);
 	if (t->resized && set_screen_size(d, t->width, t->height))
 		fit_window(d);
 	uint64_t cpu = clock_ns(CLOCK_THREAD_CPUTIME_ID), t0 = clock_ns(CLOCK_MONOTONIC);
@@ -2223,6 +2432,14 @@ static void run(struct display *d)
 		/* (the display the window is on and its density: when they may have changed, and every second) */
 		if ((d->recheck || t0 - d->checked_ns >= CHECK_NS) && check_display(d))
 			rescale(d);
+		if (d->seamless_active) {
+			bool inside = seamless_host_pointer_inside();
+			if (inside != d->mac_inside) {
+				d->mac_inside = inside;
+				show_pointer(d);
+				d->stale = true;
+			}
+		}
 		flush(d);
 		d->times.cpu_ns[DISPLAY_TIME_EVENTS] += cpu;
 		timed(d, DISPLAY_TIME_EVENTS, t0, &c0);
@@ -2303,6 +2520,10 @@ static struct display *open_window(const char *title, unsigned width, unsigned h
 	d->sdl.GetVersion(&v);
 	d->compat = v.major == 2 && v.patch >= 50;      /* (sdl2-compat's versions: 2.x.50 and on) */
 	d->precise_wheel = v.major > 2 || v.minor > 0 || v.patch >= 18;
+	/* (Wayland needs an 8-bit alpha channel in the EGL backbuffer so seamless mode can cut out the desktop) */
+	const char *vdrv = d->sdl.GetCurrentVideoDriver ? d->sdl.GetCurrentVideoDriver() : NULL;
+	if (vdrv && strcmp(vdrv, "wayland") == 0 && d->sdl.GL_SetAttribute)
+		d->sdl.GL_SetAttribute(3 /* SDL_GL_ALPHA_SIZE */, 8);
 	/* (on high-density displays, drawn at their full resolution rather than scaled up by the system;
 	 * shown once it's the screen's size at the scale) */
 	d->window = d->sdl.CreateWindow(title, SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, (int)width, (int)height,
@@ -2316,6 +2537,8 @@ static struct display *open_window(const char *title, unsigned width, unsigned h
 		destroy_window(d);
 		return NULL;
 	}
+	d->seamless_supported = seamless_host_available(d->sdl.lib, d->window);
+	d->seamless_wayland = seamless_host_is_wayland(d->sdl.lib, d->window);
 	SDL_RendererInfo info;
 	if (d->sdl.GetRendererInfo(d->renderer, &info) == 0) {
 		/* (in software, drawing the screen at several times its size each frame costs too much) */
@@ -2335,8 +2558,9 @@ static struct display *open_window(const char *title, unsigned width, unsigned h
 					 SDL_WINDOWPOS_CENTERED_DISPLAY(d->display));
 	d->sdl.ShowWindow(d->window);
 	d->sdl.ShowCursor(0);           /* Mac OS draws its own */
+	d->pointer_inside = true;
 	d->ui = open_menu(d);
-	d->in.capture = d->in.status_bar = d->in.follows = d->in.shortcuts = -1;
+	d->in.capture = d->in.status_bar = d->in.follows = d->in.shortcuts = d->in.seamless_active = d->in.seamless_sent = -1;
 	d->stale = true;
 #ifdef __APPLE__
 	struct kevent e;
@@ -2376,6 +2600,9 @@ static void destroy_window(struct display *d)
 			d->sdl.JoystickClose(d->virtual_pad[k].joystick);
 	}
 	ui_close(d->ui);
+	if (d->seamless_active)
+		seamless_host_enable(d->sdl.lib, d->window, false, NULL, NULL);
+	seamless_host_shutdown();
 	if (d->cursor_color)
 		d->sdl.DestroyTexture(d->cursor_color);
 	if (d->cursor_invert)
@@ -2392,6 +2619,7 @@ static void destroy_window(struct display *d)
 	catch_signals(false);
 	dlclose(d->sdl.lib);
 	free(d->argb);
+	free(d->frame_mask);
 	free(d->frame.pixels);
 	free(d->frame.changed);
 	free(d);
@@ -2552,6 +2780,38 @@ fail:
 	d->frame_w = d->frame_h = 0;
 	pthread_mutex_unlock(&host.lock);
 	return NULL;
+}
+
+void display_frame_mask(struct display *d, const uint64_t *mask, size_t row_words,
+			const struct seamless_rect *rects, unsigned nrects, uint64_t generation, bool accept_all)
+{
+	if (!mask || !d->frame_h || !row_words) {
+		d->frame_masked = false;
+		return;
+	}
+	size_t total = row_words * d->frame_h;
+	if (total > d->frame_mask_cap) {
+		uint64_t *p = malloc(total * sizeof *p);
+		if (!p) {
+			d->frame_masked = false;
+			return;
+		}
+		free(d->frame_mask);
+		d->frame_mask = p;
+		d->frame_mask_cap = total;
+	}
+	memcpy(d->frame_mask, mask, total * sizeof *mask);
+	d->frame_mask_words = row_words;
+	d->frame_masked = true;
+	d->frame_accept_all = accept_all;
+	if (nrects > SEAMLESS_MAX_RECTS)
+		nrects = SEAMLESS_MAX_RECTS;
+	if (generation != d->frame_rects_gen) {
+		if (nrects)
+			memcpy(d->frame_rects, rects, nrects * sizeof *rects);
+		d->frame_nrects = nrects;
+		d->frame_rects_gen = generation;
+	}
 }
 
 void display_frame_end(struct display *d)
@@ -2818,6 +3078,36 @@ void display_shortcuts(struct display *d, bool host_keys)
 	d->in.shortcuts = host_keys;
 	pthread_mutex_unlock(&host.lock);
 	wake(d);
+}
+
+void display_seamless_state(struct display *d, bool wanted, bool active, bool show_desktop, const char *why_not)
+{
+	if (!d)
+		return;
+	pthread_mutex_lock(&host.lock);
+	struct handed *in = &d->in;
+	const char *why = why_not ? why_not : "";
+	bool wake_needed = false;
+	if (in->seamless_wanted != wanted || in->seamless_show_desktop != show_desktop ||
+	    strcmp(in->seamless_why_not, why) != 0) {
+		in->seamless_wanted = wanted;
+		in->seamless_show_desktop = show_desktop;
+		snprintf(in->seamless_why_not, sizeof in->seamless_why_not, "%s", why);
+		in->info_changed = true;
+	}
+	if (in->seamless_sent != (int)active) {
+		in->seamless_sent = active ? 1 : 0;
+		in->seamless_active = active ? 1 : 0;
+		wake_needed = true;
+	}
+	pthread_mutex_unlock(&host.lock);
+	if (wake_needed)
+		wake(d);
+}
+
+bool display_seamless_supported(const struct display *d)
+{
+	return d && d->seamless_supported;
 }
 
 void display_status_bar(struct display *d, bool on)

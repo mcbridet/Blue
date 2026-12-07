@@ -106,6 +106,8 @@ struct ui {
 	bool new_folder;                /* ... its New Folder box is open (and the keyboard is to go to its field) */
 	bool folder_focus;
 	char folder_name[BROWSER_NAME];
+	bool has_bounds;                /* the boxes drawn by the last ui_draw(), in window units */
+	struct ui_rect bounds;
 };
 
 /* Return, for the default button of the box in front */
@@ -543,6 +545,8 @@ static float box_frame(void)
 }
 
 static ImVec2 box_at;                   /* where the box being drawn is (its lists, which are windows in it, aren't there) */
+static bool frame_has_bounds;
+static float frame_x0, frame_y0, frame_x1, frame_y1;
 
 /*
  * A box in the middle of the window, as a Mac OS 8 dialog: Platinum,
@@ -569,6 +573,18 @@ static void begin_box(const char *name, const char *title, ImGuiWindowFlags extr
 	const ImVec2 b(a.x + size.x, a.y + size.y);
 	const float h = hair();
 	box_at = a;
+	if (!frame_has_bounds) {
+		frame_x0 = a.x;
+		frame_y0 = a.y;
+		frame_x1 = b.x + 2;
+		frame_y1 = b.y + 2;
+		frame_has_bounds = true;
+	} else {
+		if (a.x < frame_x0) frame_x0 = a.x;
+		if (a.y < frame_y0) frame_y0 = a.y;
+		if (b.x + 2 > frame_x1) frame_x1 = b.x + 2;
+		if (b.y + 2 > frame_y1) frame_y1 = b.y + 2;
+	}
 	dl->PushClipRect(ImVec2(a.x - 4, a.y - 4), ImVec2(b.x + 4, b.y + 4), false);
 	dl->AddRectFilled(ImVec2(a.x + 2, b.y), ImVec2(b.x + 2, b.y + 2), SHADOW);
 	dl->AddRectFilled(ImVec2(b.x, a.y + 2), ImVec2(b.x + 2, b.y), SHADOW);
@@ -1046,9 +1062,11 @@ static bool browsing(const struct ui_state *s)
 static enum ui_action menu(struct ui *u, const struct ui_state *s, const struct keys *keys)
 {
 	enum ui_action action = UI_NONE;
-	const ImGuiViewport *vp = ImGui::GetMainViewport();
-	ImGui::GetBackgroundDrawList()->AddRectFilled(vp->Pos, ImVec2(vp->Pos.x + vp->Size.x, vp->Pos.y + vp->Size.y),
-						      IM_COL32(0, 0, 0, 110));
+	if (!s->seamless_active) {
+		const ImGuiViewport *vp = ImGui::GetMainViewport();
+		ImGui::GetBackgroundDrawList()->AddRectFilled(vp->Pos, ImVec2(vp->Pos.x + vp->Size.x, vp->Pos.y + vp->Size.y),
+							      IM_COL32(0, 0, 0, 110));
+	}
 	begin_box("Blue: paused", "Blue: paused", browsing(s) || u->about ? ImGuiWindowFlags_NoBringToFrontOnFocus : 0);
 	ImGui::BeginDisabled(browsing(s) || u->about);
 	tips_off = browsing(s) || u->about;
@@ -1110,6 +1128,23 @@ static enum ui_action menu(struct ui *u, const struct ui_state *s, const struct 
 	bool fullscreen = s->fullscreen;
 	if (checkbox("Fullscreen", &fullscreen))
 		action = UI_FULLSCREEN;
+	ImGui::SameLine(0, 24);
+	bool seamless = s->seamless;
+	ImGui::BeginDisabled(s->seamless_why_not != nullptr && !s->seamless);
+	if (checkbox("Seamless mode", &seamless))
+		action = UI_SEAMLESS;
+	ImGui::EndDisabled();
+	tip(s->seamless_why_not ? s->seamless_why_not :
+	    s->seamless && !s->seamless_active ? "Waiting for the Finder and Blue Enhancements to run" :
+	    "Mac OS's windows float over your desktop, without the Mac's desktop behind them (once the Finder and Blue "
+	    "Enhancements are running)");
+	if (s->seamless_active) {
+		ImGui::SameLine(0, 18);
+		bool show_desktop = s->show_desktop;
+		if (checkbox("Show Mac Desktop", &show_desktop))
+			action = UI_SHOW_DESKTOP;
+		tip("Shows Mac OS's desktop and its icons (Macintosh HD, CDs, the Trash) in place while Seamless mode is on");
+	}
 	enum ui_action scale = scale_menu(s);
 	if (scale != UI_NONE)
 		action = scale;
@@ -1383,9 +1418,11 @@ static enum ui_action mappings(struct ui *u, const struct ui_state *s, const str
 	const struct ui_pad_type *t = &p->type[shown];
 	snprintf(u->map_id, sizeof u->map_id, "%s", t->id);
 
-	const ImGuiViewport *vp = ImGui::GetMainViewport();
-	ImGui::GetBackgroundDrawList()->AddRectFilled(vp->Pos, ImVec2(vp->Pos.x + vp->Size.x, vp->Pos.y + vp->Size.y),
-						      IM_COL32(0, 0, 0, 110));
+	if (!s->seamless_active) {
+		const ImGuiViewport *vp = ImGui::GetMainViewport();
+		ImGui::GetBackgroundDrawList()->AddRectFilled(vp->Pos, ImVec2(vp->Pos.x + vp->Size.x, vp->Pos.y + vp->Size.y),
+							      IM_COL32(0, 0, 0, 110));
+	}
 	begin_box("Blue: controllers", "Controllers");
 	const float top = ImGui::GetCursorPosY();
 	ImGui::SetCursorPosY(top + 3);
@@ -1807,11 +1844,19 @@ static void launch_settings(struct ui *u, const struct ui_state *s, const struct
 	static const char mic_why[] = "Mac OS records from your computer's microphone, which Blue opens only while Mac OS "
 				      "records (your computer may ask first). Off, Mac OS records silence. The same for "
 				      "every Mac";
+	static const char seamless_why[] = "Mac OS's windows float over your desktop, without the Mac's desktop behind "
+					   "them (once the Finder and Blue Enhancements are running)";
 	if (run) {
-		bool integer = s->integer, bar = s->status_bar > 0;
+		bool integer = s->integer, bar = s->status_bar > 0, seamless = s->seamless;
 		if (checkbox("Whole-number scaling only", &integer))
 			u->direct = UI_INTEGER_SCALE;
 		tip(integer_why);
+		ImGui::SameLine(every_mac);
+		ImGui::BeginDisabled(s->seamless_why_not != nullptr && !s->seamless);
+		if (checkbox("Seamless mode", &seamless))
+			u->direct = UI_SEAMLESS;
+		ImGui::EndDisabled();
+		tip(s->seamless_why_not ? s->seamless_why_not : seamless_why);
 		if (checkbox("Status bar", &bar))
 			u->direct = UI_STATUS_BAR;
 		tip(bar_why);
@@ -1824,6 +1869,8 @@ static void launch_settings(struct ui *u, const struct ui_state *s, const struct
 		}
 	} else {
 		launch_switch(u, l, UI_SWITCH_INTEGER_SCALE, "Whole-number scaling only", integer_why);
+		ImGui::SameLine(every_mac);
+		launch_switch(u, l, UI_SWITCH_SEAMLESS, "Seamless mode", seamless_why);
 		launch_switch(u, l, UI_SWITCH_STATUS_BAR, "Status bar", bar_why);
 		ImGui::SameLine(every_mac);
 		launch_switch(u, l, UI_SWITCH_RIGHT_CLICK, "Right button as a Control-click", right_why);
@@ -3027,6 +3074,7 @@ static void status_bar(const struct ui_state *s)
 
 enum ui_action ui_draw(struct ui *u, const struct ui_state *s, int w, int h, float pixels, double seconds)
 {
+	frame_has_bounds = false;
 	ImGui::SetCurrentContext(u->imgui);
 	ImGuiIO &io = ImGui::GetIO();
 	io.DisplaySize = ImVec2((float)w, (float)h);
@@ -3079,6 +3127,11 @@ enum ui_action ui_draw(struct ui *u, const struct ui_state *s, int w, int h, flo
 		}
 		ImGui::Render();
 		u->typing = io.WantTextInput;
+		u->has_bounds = frame_has_bounds;
+		if (frame_has_bounds)
+			u->bounds = (struct ui_rect){ (int)floorf(frame_x0), (int)floorf(frame_y0),
+						      (int)ceilf(frame_x1) - (int)floorf(frame_x0),
+						      (int)ceilf(frame_y1) - (int)floorf(frame_y0) };
 		render(u, ImGui::GetDrawData());
 		return action;
 	}
@@ -3095,9 +3148,11 @@ enum ui_action ui_draw(struct ui *u, const struct ui_state *s, int w, int h, flo
 		u->capture = -1;
 	}
 	if (s->menu && u->settings_open) {
-		const ImGuiViewport *vp = ImGui::GetMainViewport();
-		ImGui::GetBackgroundDrawList()->AddRectFilled(vp->Pos, ImVec2(vp->Pos.x + vp->Size.x, vp->Pos.y + vp->Size.y),
-							      IM_COL32(0, 0, 0, 110));
+		if (!s->seamless_active) {
+			const ImGuiViewport *vp = ImGui::GetMainViewport();
+			ImGui::GetBackgroundDrawList()->AddRectFilled(vp->Pos, ImVec2(vp->Pos.x + vp->Size.x, vp->Pos.y + vp->Size.y),
+								      IM_COL32(0, 0, 0, 110));
+		}
 		launcher_box(u, s, s->settings, behind);
 		if (u->dialog == u->DIALOG_FORWARD && !browse)
 			forward_dialog(u, front);
@@ -3124,6 +3179,19 @@ enum ui_action ui_draw(struct ui *u, const struct ui_state *s, int w, int h, flo
 		browser_box(u, s, front);
 	ImGui::Render();
 	u->typing = io.WantTextInput;
+	u->has_bounds = frame_has_bounds;
+	if (frame_has_bounds)
+		u->bounds = (struct ui_rect){ (int)floorf(frame_x0), (int)floorf(frame_y0),
+					      (int)ceilf(frame_x1) - (int)floorf(frame_x0),
+					      (int)ceilf(frame_y1) - (int)floorf(frame_y0) };
 	render(u, ImGui::GetDrawData());
 	return action;
+}
+
+bool ui_bounds(const struct ui *u, struct ui_rect *out)
+{
+	if (!u || !u->has_bounds)
+		return false;
+	*out = u->bounds;
+	return true;
 }

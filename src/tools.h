@@ -90,6 +90,14 @@ struct tools_printer {
 int tools_printer(struct tools_printer *p, const char *name, const char *address, const char *queue);
 
 #define HELPER_BARS 4                   /* scroll bars tried, at most */
+#define HELPER_MAX_VOLS 16              /* mounted volumes listed in Finder's Go menu */
+
+enum helper_open_kind {
+	HELPER_OPEN_NONE,
+	HELPER_OPEN_STARTUP,            /* open the startup disk in Finder */
+	HELPER_OPEN_VOLUME,             /* open `open_vref` in Finder */
+	HELPER_OPEN_TRASH,              /* open the startup disk's Trash in Finder */
+};
 
 /* The wheel's click on a scroll bar's arrow (see tools.c), for TrackControl */
 struct helper_click {
@@ -105,7 +113,7 @@ struct helper_click {
 
 struct helper {
 	struct ndrv_layout layout;      /* of the helper's fragment */
-	uint32_t v1_extra, v2_extra;    /* ... and where versions 1's and 2's data are */
+	uint32_t v1_extra, v2_extra, v3_extra;  /* ... and where versions 1's, 2's and 3's data are */
 	bool running;
 	bool quit;                      /* to quit when it next looks (see install.h) */
 	unsigned long quits;            /* times it has quit (asked by Blue or by the Process Manager) */
@@ -136,9 +144,26 @@ struct helper {
 	bool shaped;                    /* ... the window has scroll bars that way, scrollable or not */
 	bool retry;                     /* ... they're a click's the program didn't take (once) */
 	struct helper_click click;
+	/* seamless mode: Finder's Go menu (disks and Trash), and opening the startup disk when no windows are open */
+	bool seamless_enabled;          /* patch for seamless mode too, even without clipboard/wheel */
+	bool seamless;                  /* show Finder's Go menu while seamless mode is active */
+	bool finder_known;              /* Finder's ProcessSerialNumber is in finder_psn */
+	uint32_t finder_psn[2];
+	bool go_busy;                   /* inserting, removing or populating Finder's Go menu */
+	uint32_t go_menu;               /* MenuHandle of Finder's Go menu */
+	unsigned go_clear, go_idx;
+	unsigned nvols;
+	struct {
+		int16_t vref;
+		uint8_t name[28];       /* Str27 Pascal string from VCB */
+	} vols[HELPER_MAX_VOLS];
+	enum helper_open_kind open_kind;
+	int16_t open_vref;
+	unsigned long opens;            /* volumes/Trash opened in Finder */
 };
 
 void helper_init(struct helper *h);
+bool helper_finder_front(const struct helper *h);
 
 /* Runs the helper for one host call: its main routine, a patch, or a resumption after a callout. */
 void helper_call(struct helper *h, struct ndrv_call *c, struct video *v, struct clip *clip, struct wheel *w);

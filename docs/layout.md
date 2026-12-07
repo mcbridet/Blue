@@ -45,8 +45,10 @@ src/      be.h, lzss.c, rom.c + parcels.c, mem.c (flat 4 GB guest space, its pag
           vertex's work, client arrays, the attribute stacks), gllist.c (display lists),
           glpixel.c (the pixel paths), glselect.c (selection and feedback),
           gleval.c (evaluators), glu.c (OpenGLUtility, as SGI's GLU), gltest.c (their test application),
-          surface.c + raster.c + gpu.c + gl.c (the 3D backend:
-          drawing, in software and with OpenGL, and presenting), display.c (SDL2
+          surface.c + region.c + raster.c + gpu.c + gl.c (the 3D backend:
+          drawing, in software and with OpenGL, and presenting),
+          seamless.c + seamless_host.h + seamless_mac.m + seamless_linux.c
+          (seamless mode: guest window/menu mask and host cutouts), display.c (SDL2
           window, on the main thread, and what the Mac hands it), density.c (displays'
           pixels per inch, for its scale), ui.cpp (its menu and prompts, with Dear ImGui),
           browser.c (Blue's own file browser: its model; ui.cpp draws it), chooser.c, chooser_mac.m

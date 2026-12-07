@@ -56,6 +56,7 @@ const unsigned video_mode_count = sizeof video_modes / sizeof video_modes[0];
 #define CUSTOM_TIMING 42u                 /* timingApple_FixedRateLCD: any size the panel likes */
 #define MIN_WIDTH 512u
 #define MIN_HEIGHT 384u
+#define MAX_ROW_BYTES 0x3FFCu             /* Color QuickDraw keeps flags in PixMap.rowBytes's top two bits (< 0x4000) */
 
 static const uint8_t depth_bits[VIDEO_DEPTHS] = { 1, 2, 4, 8, 16, 32 };
 
@@ -70,7 +71,7 @@ void video_init(struct video *v, struct mem *mem, uint32_t fb_base, uint32_t fb_
 	v->fb_size = fb_size;
 	v->timebase_hz = timebase_hz;
 	v->mode = v->preferred_mode = DEFAULT_MODE;
-	v->depth = v->preferred_depth = DEFAULT_DEPTH;
+	v->depth = v->wanted_depth = v->preferred_depth = DEFAULT_DEPTH;
 	v->power_state = 3;
 	v->request = v->switching = -1;
 	for (unsigned k = 0; k < VIDEO_CUSTOM_MODES; k++)
@@ -230,7 +231,8 @@ unsigned video_row_bytes(const struct video *v)
 
 static bool mode_fits(const struct video *v, unsigned mode, unsigned depth)
 {
-	return (uint64_t)row_bytes_for(v, mode, depth) * mode_at(v, mode)->height <= v->fb_size;
+	unsigned rb = row_bytes_for(v, mode, depth);
+	return rb <= MAX_ROW_BYTES && (uint64_t)rb * mode_at(v, mode)->height <= v->fb_size;
 }
 
 /* Fixed modes are always there; a custom mode only while it's the screen's, or about to be */
@@ -246,7 +248,11 @@ void video_fit_size(uint32_t fb_size, unsigned *width, unsigned *height)
 	unsigned w = *width & ~7u, h = *height;         /* whole bytes at 1 bit per pixel, and then some */
 	w = w < MIN_WIDTH ? MIN_WIDTH : w;
 	h = h < MIN_HEIGHT ? MIN_HEIGHT : h;
-	while ((uint64_t)w * h * 4 > fb_size) {         /* fits at 32 bits per pixel */
+	for (;;) {
+		/* Up to 4088 wide fits 32-bit QuickDraw rowBytes; wider displays (up to 8184) use 16-bit */
+		unsigned bpp_bytes = w * 4 <= MAX_ROW_BYTES ? 4u : 2u;
+		if (w * bpp_bytes <= MAX_ROW_BYTES && (uint64_t)w * h * bpp_bytes <= fb_size)
+			break;
 		w = (w * 15 / 16) & ~7u;
 		h = h * 15 / 16;
 	}
@@ -273,8 +279,12 @@ bool video_take_request(struct video *v, uint32_t *mode_id, uint32_t *depth_mode
 {
 	if (v->request < 0 || v->switching >= 0)
 		return false;
-	*mode_id = video_mode_count + (unsigned)v->request + 1;
-	*depth_mode = VIDEO_FIRST_DEPTH_MODE + v->depth;
+	unsigned mode = video_mode_count + (unsigned)v->request;
+	unsigned d = v->wanted_depth;
+	while (d > 0 && !mode_fits(v, mode, d))
+		d--;
+	*mode_id = mode + 1;
+	*depth_mode = VIDEO_FIRST_DEPTH_MODE + d;
 	v->switching = v->request;      /* (valid until the switch is over) */
 	v->request = -1;
 	return true;
@@ -411,6 +421,7 @@ static int32_t control(struct video *v, uint32_t pb, uint32_t toc)
 		if (d < 0 || mem_r16(m, p + 6) != 0 || !mode_fits(v, v->mode, (unsigned)d))
 			return PARAM_ERR;
 		set_mode(v, v->mode, (unsigned)d);
+		v->wanted_depth = (unsigned)d;
 		mem_w32(m, p + 8, v->fb_base);
 		return NO_ERR;
 	case 3:         /* SetEntries (VDSetEntryRecord) */
@@ -437,6 +448,8 @@ static int32_t control(struct video *v, uint32_t pb, uint32_t toc)
 		if (d < 0 || md < 0 || mem_r16(m, p + 6) != 0 || !mode_fits(v, (unsigned)md, (unsigned)d))
 			return PARAM_ERR;
 		set_mode(v, (unsigned)md, (unsigned)d);
+		if (v->switching < 0 || (unsigned)md != video_mode_count + (unsigned)v->switching)
+			v->wanted_depth = (unsigned)d;
 		mem_w32(m, p + 8, v->fb_base);
 		return NO_ERR;
 	case 11:        /* SetSync (VDSyncInfoRec) */

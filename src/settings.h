@@ -20,7 +20,7 @@
  * The machine a run starts is here too, for what `blue boot` has options
  * for (struct settings_machine): [machine] (name; ram, in MB; rom; nvram; gpu),
  * [drives] (disk, cdrom and floppy images, one to a line, in order, and
- * share, a folder), [display] (scale, integer-scale, status-bar),
+ * share, a folder), [display] (scale, integer-scale, status-bar, seamless),
  * [network] (net, modem, modem-phonebook, modem-listen, and a forward line for
  * each host port forwarded to the guest: "tcp 8080 80"), [usb] (a device
  * line for each host device connected at startup: "046d:c077 Name") and [serial] (port, the
@@ -96,7 +96,7 @@ struct settings_machine {
 	char nvram[SETTINGS_PATH];
 	char share[SETTINGS_PATH];
 	char phonebook[SETTINGS_PATH];
-	int8_t gpu, net, modem, sound, status_bar, integer_scale;
+	int8_t gpu, net, modem, sound, status_bar, integer_scale, seamless;
 	int8_t scale;
 	unsigned drives;
 	struct settings_drive drive[SETTINGS_DRIVES];

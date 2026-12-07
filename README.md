@@ -62,9 +62,10 @@ from that disk, in a window on your desktop.
   the keyboard and mouse, as a Pippin's AppleJack, and as game controllers
   of their own in games that use InputSprocket.
 - **Guest tools,** offered once the Finder is up: the screen follows the
-  window's size, the clipboard is shared, and the 3D engine, OpenGL, game
-  controllers for InputSprocket and a library for Bandai Pippin titles are
-  installed, with a desktop printer, Blue Printer, on the Desktop.
+  window's size (or floats Mac OS's windows over your desktop in seamless
+  mode), the clipboard is shared, and the 3D engine, OpenGL, game controllers
+  for InputSprocket and a library for Bandai Pippin titles are installed, with
+  a desktop printer, Blue Printer, on the Desktop.
 - **Reproducible runs** for testing and debugging: in instruction time, a run
   is the same every time, down to the instruction.
 
@@ -102,7 +103,7 @@ inside Mac OS X. Blue owes a lot to the first two (see
 | **What you need** | A Mac OS CD or disk image | A Mac OS CD or disk image, and a ROM file found elsewhere | A Mac OS CD or disk image | Mac OS 9 installed beside Mac OS X |
 | **3D** | QuickDraw 3D, RAVE (as an ATI Rage 128) and OpenGL, drawn on your GPU | Software only | Software only | Programs that draw straight to the screen or the hardware often fail |
 | **Restart and Startup Disk** | Both work | Restarting can freeze or crash it; Startup Disk doesn't work | Neither works | Mac OS X's own |
-| **Screen** | Follows the window's size, scaled to suit your display | A fixed size, set in its settings | Set in Mac OS's Monitors control panel | Mac OS 9's windows among Mac OS X's |
+| **Screen** | Follows the window's size, scaled to suit your display, or seamless mode (Mac OS's windows over your desktop) | A fixed size, set in its settings | Set in Mac OS's Monitors control panel | Mac OS 9's windows among Mac OS X's |
 | **Audio** | Yes, with CD audio from most kinds of CD image, and your microphone as input | Output, with CD audio from `.cue`/`.bin` images; no input | Only in separate experimental builds | Yes, input included |
 | **Disk images** | Dropped on the window or inserted from the menu: CD images in most formats, compressed `.dmg` and Disk Copy images, floppies | Uncompressed images, and one at a time dropped in as a CD | Raw and QEMU's own formats, changed from a menu | Mac OS X's |
 | **Shared folders** | A folder of yours as a disk, its changes written back when Mac OS shuts down or puts it away, and offered again with yours | A folder as a live disk, though programs can't run from it | Separate experimental drivers | Mac OS X's disks, directly |
@@ -197,9 +198,9 @@ terminal.)
   Disk... makes an empty disk image, from 500 MB to 8 GB, to install Mac
   OS on, and adds it. Below are the floppy disks, and a folder to share
   with Mac OS as a disk (see [The shared folder](#the-shared-folder)).
-- **Settings** is the Mac's memory, the window's scale and status bar, the
-  network and the modem, sound, 3D drawn by your graphics card, and
-  whether Mac OS's own settings are kept between runs (its NVRAM, in a
+- **Settings** is the Mac's memory, the window's scale, seamless mode and
+  status bar, the network and the modem, sound, 3D drawn by your graphics card,
+  and whether Mac OS's own settings are kept between runs (its NVRAM, in a
   file beside Blue's settings). Two are the same for every Mac, and not
   the machine's: **Right button as a Control-click** (beside Status bar) and
   **Sound input from the microphone** (beside Sound), which are also in Blue's
@@ -420,7 +421,7 @@ build/blue boot                    # the same again: no options
 What it keeps is what the options say about the Mac and its window: the
 drives in order (`--disk`, `--cdrom`, `--cdrom-drive`), the floppies, the
 shared folder, `--ram`, `--rom`, `--nvram`, `--scale`, `--integer-scale`,
-`--no-status-bar`, `--no-net`, `--no-modem`, `--modem-phonebook`,
+`--no-status-bar`, `--seamless`, `--no-net`, `--no-modem`, `--modem-phonebook`,
 `--no-sound` and `--no-gpu`, the `--forward` ports, `--modem-listen`'s port,
 `--serial`'s device and the `--usb` devices, with the saved machine's for
 whatever the options leave out. Paths are kept whole, from where you were. Options
@@ -453,6 +454,7 @@ share = /Users/me/Shared
 scale = auto
 integer-scale = off
 status-bar = on
+seamless = off
 
 [network]
 net = on
@@ -539,7 +541,7 @@ in its terminal (Control-C) still stops it at once.
 ### Blue's menu (F12)
 
 <p align="center">
-  <img src="docs/images/menu.png" width="330" alt="Blue's menu: Resume, Restart, Shut down, Turn off, Settings, Install Guest Tools, the floppy and CD-ROM drives with Eject and Insert buttons, Screenshot, Fullscreen, Scale, Status bar, Capture the mouse and Right button as a Control-click">
+  <img src="docs/images/menu.png" width="330" alt="Blue's menu: Resume, Restart, Shut down, Turn off, Settings, About Blue, Install Guest Tools, the floppy and CD-ROM drives with Eject and Insert buttons, Screenshot, Fullscreen, Seamless mode, Scale, Status bar, Capture the mouse and Right button as a Control-click">
 </p>
 
 Press **F12** to open Blue's menu. The Mac pauses while the menu is open;
@@ -574,6 +576,11 @@ every other box of Blue's that is taller than the window, such as Settings.
   computer.
 - **Screenshot** saves the Mac's screen as a PNG on your Desktop.
 - **Fullscreen** fills your display with the Mac.
+- **Seamless mode** floats Mac OS's windows over your desktop, with the
+  Finder's backdrop cut out and clicks passing through to your other
+  applications (once the Finder and Blue Enhancements are running; see
+  [Seamless mode](#seamless-mode)). While it's active, **Show Mac Desktop**
+  shows the Mac's desktop and icons in place.
 - **Scale** sets how big the Mac's pixels are (see
   [Screen size and scale](#screen-size-and-scale)).
 - **Status bar** shows or hides the status bar.
@@ -607,8 +614,8 @@ its files and its devices), for the Mac that's running.
   <img src="docs/images/settings.png" width="560" alt="Blue's Settings: the memory chosen is 256 MB, which needs the Mac to restart, so Apply Now and Shut Down and Apply are on, with what the Mac would start up from above them">
 </p>
 
-The window's **Scale**, **Whole-number scaling only** and **Status bar**
-change as you choose them, and so do **Right button as a Control-click**,
+The window's **Scale**, **Whole-number scaling only**, **Seamless mode** and
+**Status bar** change as you choose them, and so do **Right button as a Control-click**,
 **Sound input from the microphone** (they're Blue's, the same for every Mac, and
 kept as you choose them), the **ports forwarded** to the Mac and the
 **USB devices** it connects (the Devices page). The rest are the Mac's own, and
@@ -675,7 +682,7 @@ that it installs there for you:
 
 | Guest tool | What it does |
 |---|---|
-| Blue Enhancements | The screen follows the window's size, the clipboard is shared with your computer, and the scroll wheel scrolls the window under the pointer. |
+| Blue Enhancements | The screen follows the window's size, the clipboard is shared with your computer, the scroll wheel scrolls the window under the pointer, and seamless mode gets a **Go** menu in the Finder. |
 | Blue 3D Engine | Accelerates QuickDraw 3D and RAVE games, which see an ATI Rage 128. |
 | Blue OpenGL Library, Memory and Utility | OpenGL for Mac OS 9 games, drawn on your GPU. |
 | Blue Pippin Library | Lets Bandai Pippin titles run, and game controllers play them as the Pippin's AppleJack (see [Pippin titles](#pippin-titles)). |
@@ -726,6 +733,28 @@ Mac OS looks too small or too big, choose another scale in the menu, or
 start with `--scale 2` (or `auto`, `1`, `3`, `4`). `--integer-scale` keeps
 the picture crisp, with a border if need be, where the window would
 otherwise scale the screen by a fraction.
+
+### Seamless mode
+
+With Blue Enhancements installed, **Seamless mode** (in Blue's menu, the
+launcher's Settings page, `[display] seamless = on`, or `blue boot --seamless`)
+sizes the Mac's screen to your display's usable work area and cuts out the
+Finder's desktop backdrop so Classic Mac OS windows float alongside your host
+windows, with clicks outside them passing straight through to your desktop.
+
+- **The Mac's menu bar** shows at the top of the work area while Blue is the
+  active application, and hides when you click a host window so only the Mac's
+  windows remain on screen; clicking any Mac window (or Blue in the Dock or
+  taskbar) brings the menu bar back.
+- **Reaching disks and the Trash:** because the desktop icons are hidden with
+  the backdrop, Blue Enhancements adds a **Go** menu to the Finder's menu bar
+  listing every mounted disk, CD-ROM and shared folder, plus the Trash, and
+  opens the startup disk automatically when you switch to the Finder with no
+  windows open. Choosing **Show Mac Desktop** in Blue's menu (F12) reveals the
+  Mac's full desktop and icons in place whenever you want them.
+- **Full-screen games:** if a game hides the menu bar, captures the mouse or
+  opens a full-screen 3D context, Seamless mode steps aside into a normal
+  window until you quit the game.
 
 ### Keyboard and mouse
 
@@ -1332,6 +1361,7 @@ or CI), `blue boot` says so and stops: run it with `--headless`.
 | `--scale auto\|1\|2\|3\|4` | How many of the display's pixels make one of the Mac's (Auto unless you say). |
 | `--integer-scale` | Scales the screen by whole numbers only: crisp, with a border if need be. |
 | `--no-status-bar` | Starts without the status bar. |
+| `--seamless` | Floats Mac OS's windows over your desktop once the Finder and Blue Enhancements are running (see [Seamless mode](#seamless-mode)). |
 | `--no-sound` | Doesn't play the Mac's sound. |
 | `--no-mic` | Mac OS records silence: Blue never opens your microphone (see [Sound](#sound)). |
 | `--no-right-click` | The right mouse button does nothing, instead of being a Control-click (see [Keyboard and mouse](#keyboard-and-mouse)). |

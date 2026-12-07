@@ -84,6 +84,7 @@ static int8_t switch_get(const struct settings_machine *m, enum ui_launch_switch
 	switch (which) {
 	case UI_SWITCH_INTEGER_SCALE: return m->integer_scale;
 	case UI_SWITCH_STATUS_BAR: return m->status_bar;
+	case UI_SWITCH_SEAMLESS: return m->seamless;
 	case UI_SWITCH_NET: return m->net;
 	case UI_SWITCH_MODEM: return m->modem;
 	case UI_SWITCH_SOUND: return m->sound;
@@ -98,6 +99,7 @@ static void switch_set(struct settings_machine *m, enum ui_launch_switch which, 
 	switch (which) {
 	case UI_SWITCH_INTEGER_SCALE: m->integer_scale = on; break;
 	case UI_SWITCH_STATUS_BAR: m->status_bar = on; break;
+	case UI_SWITCH_SEAMLESS: m->seamless = on; break;
 	case UI_SWITCH_NET: m->net = on; break;
 	case UI_SWITCH_MODEM: m->modem = on; break;
 	case UI_SWITCH_SOUND: m->sound = on; break;
@@ -106,11 +108,11 @@ static void switch_set(struct settings_machine *m, enum ui_launch_switch which, 
 	}
 }
 
-/* ... as the window shows it: without a line, a switch is on, but for whole-number scaling */
+/* ... as the window shows it: without a line, a switch is on, but for whole-number scaling and seamless mode */
 static bool switch_on(const struct settings_machine *m, enum ui_launch_switch which)
 {
 	int8_t v = switch_get(m, which);
-	return v < 0 ? which != UI_SWITCH_INTEGER_SCALE : v != 0;
+	return v < 0 ? (which != UI_SWITCH_INTEGER_SCALE && which != UI_SWITCH_SEAMLESS) : v != 0;
 }
 
 bool launcher_switch(const struct launcher *l, enum ui_launch_switch which)

@@ -184,10 +184,13 @@ static void test_menu(struct scene *c)
 	shot(c, "menu");
 	const int right = box_right(c);
 	CHECK(right > 400 && right < 639 && grey(c, right - 8, 150) == 0xDD);   /* (it fits: there's no scroll bar) */
+	struct ui_rect ub;
+	CHECK(ui_bounds(c->ui, &ub) && ub.w > 300 && ub.h > 200);
 	s = (struct ui_state){ .prompt = "Mac OS is still running. Shut it down before Blue quits?", .prompt_yes = "Shut Down",
 			       .prompt_no = "Cancel", .prompt_alt = "Turn Off" };
 	scene_draw(c, &s, 4);
 	CHECK(drawn_pixels(c) > 5000);
+	CHECK(ui_bounds(c->ui, &ub) && ub.w > 250 && ub.h > 80);
 	shot(c, "prompt");
 }
 
@@ -227,6 +230,7 @@ static void sample_launcher(struct ui_launcher *l)
 	for (unsigned k = 0; k < UI_SWITCHES; k++)
 		l->on[k] = true;
 	l->on[UI_SWITCH_INTEGER_SCALE] = false;
+	l->on[UI_SWITCH_SEAMLESS] = false;
 	l->can_start = true;
 	snprintf(l->status, sizeof l->status,
 		 "Starts up from \"Macintosh HD:System Folder:Mac OS ROM\", on drive 1 (Mac OS ROM 10.2f1).");
@@ -354,6 +358,7 @@ static void test_launcher_window(struct scene *c)
 	CHECK(DID(click_launcher(c, &s, 297, 176), UI_LAUNCH_RAM, 0, 256));
 	CHECK(DID(click_launcher(c, &s, 301, 216), UI_LAUNCH_SCALE, 0, 2));
 	CHECK(DID(click_launcher(c, &s, 86, 240), UI_LAUNCH_SWITCH, UI_SWITCH_INTEGER_SCALE, 1));    /* (was off) */
+	CHECK(DID(click_launcher(c, &s, 362, 240), UI_LAUNCH_SWITCH, UI_SWITCH_SEAMLESS, 1));        /* (was off) */
 	CHECK(DID(click_launcher(c, &s, 86, 304), UI_LAUNCH_SWITCH, UI_SWITCH_NET, 0));              /* (was on) */
 	CHECK(DID(click_launcher(c, &s, 86, 416), UI_LAUNCH_SWITCH, UI_SWITCH_NVRAM, 0));
 	/* the two that are the same for every Mac (the settings file's, not the machine's), each beside a row of its kind */
@@ -467,6 +472,7 @@ static void test_settings_box(struct scene *c)
 	CHECK(click(c, &s, 301, 212) == (enum ui_action)(UI_SCALE + 2));        /* 2x */
 	CHECK(click(c, &s, 86, 260) == UI_STATUS_BAR);
 	CHECK(click(c, &s, 86, 236) == UI_INTEGER_SCALE);
+	CHECK(click(c, &s, 362, 236) == UI_SEAMLESS);
 	CHECK(DID(click_launcher(c, &s, 297, 172), UI_LAUNCH_RAM, 0, 256));
 	CHECK(DID(click_launcher(c, &s, 86, 300), UI_LAUNCH_SWITCH, UI_SWITCH_NET, 0));
 	CHECK(DID(click_launcher(c, &s, 86, 412), UI_LAUNCH_SWITCH, UI_SWITCH_NVRAM, 0));

@@ -54,6 +54,7 @@
 #include "rtas.h"
 #include "say.h"
 #include "scc.h"
+#include "seamless.h"
 #include "serial.h"
 #include "settings.h"
 #include "share.h"
@@ -473,8 +474,8 @@ const char *nk_kcall_name(unsigned n)
 #define BUS_HZ (4u * TIMEBASE_HZ)
 
 /* Framebuffer: plain RAM in PCI memory space, described by the display node */
-#define FB_BASE 0x82000000u
-#define FB_SIZE 0x01000000u
+#define FB_BASE 0x84000000u
+#define FB_SIZE 0x04000000u
 
 /* Host call selectors (low 26 bits of the primary-opcode-6 instruction) */
 enum {
@@ -542,6 +543,10 @@ struct machine {
 	struct display *display;        /* host window, if open */
 	bool window_follows;            /* ... told the screen follows its size (display_follow()) */
 	bool hw_cursor;                 /* ... and the display driver offers Mac OS a hardware cursor for it */
+	struct seamless seamless;
+	bool seamless_wanted, seamless_active, seamless_show_desktop;
+	bool host_focused;
+	bool seamless_was_active, seamless_was_focused, seamless_was_finder;
 	uint8_t shown_clut[256][3];     /* the CLUT the window was last handed */
 	uint64_t shown_ns;              /* ... and when it last had something new */
 	bool window_compare;            /* BLUE_WINDOW_COMPARE: the window finds changes by comparing only (no watch) */
@@ -1545,6 +1550,7 @@ static int setup_machine(struct machine *m, const struct nk_boot_options *opt)
 	mem_map(&m->mem, FB_BASE, FB_SIZE, MEM_RW);
 	video_init(&m->video, &m->mem, FB_BASE, FB_SIZE, TIMEBASE_HZ);
 	helper_init(&m->helper);
+	seamless_init(&m->seamless);
 	m->helper.log_wheel = getenv("BLUE_LOG_WHEEL") != NULL;
 	isp_init(&m->isp, TIMEBASE_HZ);
 	m->isp.log = getenv("BLUE_LOG_PADS") != NULL;
@@ -3083,7 +3089,7 @@ static void isp_watch(struct machine *m)
 static void pads_sync(struct machine *m)
 {
 	isp_watch(m);
-	m->helper.want_front = m->pippin.attached || m->isp_used;
+	m->helper.want_front = m->pippin.attached || m->isp_used || m->seamless_active;
 	if (m->pippin.attached) {
 		pippin_watch(m);
 		if (pippin_front(m) != m->pippin.front) {
@@ -3388,7 +3394,68 @@ static void settings_window(struct machine *m, enum ui_action action)
 	else if (action == UI_INTEGER_SCALE)
 		launcher_do(m->conf, UI_LAUNCH_SWITCH, UI_SWITCH_INTEGER_SCALE,
 			    !launcher_switch(m->conf, UI_SWITCH_INTEGER_SCALE), NULL);
+	else if (action == UI_SEAMLESS)
+		launcher_do(m->conf, UI_LAUNCH_SWITCH, UI_SWITCH_SEAMLESS, m->seamless_wanted, NULL);
 	m->conf->news[0] = '\0';
+}
+
+static const char *seamless_why_not(const struct machine *m)
+{
+	if (!display_seamless_supported(m->display))
+		return "Seamless mode isn't supported on this display backend";
+	return NULL;
+}
+
+static bool fullscreen_3d_active(const struct machine *m)
+{
+	if (m->opengl.fs_saved)
+		return true;
+	for (unsigned i = 0; i < OPENGL_INSTANCES; i++)
+		for (unsigned k = 0; k < OPENGL_CONTEXTS; k++)
+			if (m->opengl.inst[i].ctx[k].used && m->opengl.inst[i].ctx[k].kind == 3)
+				return true;
+	int sw = (int)video_width(&m->video), sh = (int)video_height(&m->video);
+	for (unsigned k = 0; k < RAVE_MAX_CONTEXTS; k++) {
+		const struct rave_context *x = &m->rave.ctx[k];
+		if (x->used && x->device_type == 1 && !x->clip &&
+		    x->left <= 0 && x->top <= 0 && x->right >= sw && x->bottom >= sh)
+			return true;
+	}
+	return false;
+}
+
+static bool seamless_can_engage(struct machine *m)
+{
+	return m->display && display_seamless_supported(m->display) && m->seamless_wanted && !m->scripted &&
+	       m->os_up && m->helper.running && seamless_mbar_height(&m->mem) > 0 && !m->mouse_captured &&
+	       !fullscreen_3d_active(m);
+}
+
+static void seamless_sync(struct machine *m)
+{
+	if (!m->display)
+		return;
+	bool active = seamless_can_engage(m);
+	m->helper.seamless = active;
+	m->helper.want_front = m->pippin.attached || m->isp_used || active;
+	if (active != m->seamless_active) {
+		m->seamless_active = active;
+		if (!active) {
+			seamless_reset(&m->seamless);
+			m->seamless_was_active = false;
+		} else {
+			m->helper.front_known = false;
+		}
+		if (m->helper.running && m->helper.patched && !m->helper.old) {
+			adb_key(&m->cuda.adb, WHEEL_WAKE_KEY, true);
+			adb_key(&m->cuda.adb, WHEEL_WAKE_KEY, false);
+		}
+		printf("seamless: %s\n", active ? "on" :
+		       m->seamless_wanted ? "waiting (needs the Finder, Blue Enhancements and the menu bar)" : "off");
+		fflush(stdout);
+	}
+	display_seamless_state(m->display, m->seamless_wanted, m->seamless_active, m->seamless_show_desktop,
+			       seamless_why_not(m));
 }
 
 /* What the menu shows: whether the mouse will be captured when the guest resumes, and news */
@@ -3397,6 +3464,7 @@ static void menu_state(struct machine *m)
 	enum ui_mouse mouse = !m->cursor_hidden_ns ? UI_MOUSE_FOLLOWS :
 			      m->mouse_released ? UI_MOUSE_RELEASED : UI_MOUSE_CAPTURED;
 	display_menu_state(m->display, mouse, m->menu_status);
+	seamless_sync(m);
 	drives_state(m);
 	pads_state(m);
 	mic_state(m);
@@ -3568,6 +3636,25 @@ static void menu_action(struct machine *m, enum ui_action action, const char *pa
 		break;
 	case UI_SCREENSHOT:
 		screenshot(m);
+		break;
+	case UI_FULLSCREEN:
+		if (m->seamless_wanted) {
+			m->seamless_wanted = false;
+			m->seamless_show_desktop = false;
+			seamless_sync(m);
+			settings_window(m, UI_SEAMLESS);
+		}
+		break;
+	case UI_SEAMLESS:
+		m->seamless_wanted = !m->seamless_wanted;
+		if (!m->seamless_wanted)
+			m->seamless_show_desktop = false;
+		seamless_sync(m);
+		settings_window(m, UI_SEAMLESS);
+		break;
+	case UI_SHOW_DESKTOP:
+		m->seamless_show_desktop = !m->seamless_show_desktop;
+		seamless_sync(m);
 		break;
 	case UI_CAPTURE_MOUSE:
 	case UI_RELEASE_MOUSE:
@@ -3836,6 +3923,7 @@ static void display_frame(struct machine *m, uint64_t now)
 		m->window_follows = follows;
 		display_follow(m->display, follows);
 	}
+	seamless_sync(m);
 	struct display_frame *f = display_frame_begin(m->display, w, h, bpp, rb);
 	if (f) {
 		bool all = !f->kept || now - m->shown_ns >= 1000000000u ||
@@ -3845,7 +3933,29 @@ static void display_frame(struct machine *m, uint64_t now)
 			video_palette(&m->video, &f->palette);
 		}
 		unsigned n = video_copy_changes(&m->video, f->pixels, f->changed, rows, all, !m->window_compare);
+		if (m->seamless_active) {
+			bool btn = m->cuda.adb.button_count ? m->cuda.adb.buttons[m->cuda.adb.button_count - 1]
+							    : m->cuda.adb.button;
+			seamless_update(&m->seamless, &m->mem, f->pixels, f->changed, all, w, rows, bpp, rb,
+					m->host_focused, btn, m->seamless_show_desktop);
+			display_frame_mask(m->display, m->seamless.mask, m->seamless.row_words, m->seamless.rects,
+					   m->seamless.nrects, m->seamless.generation, m->seamless_show_desktop);
+		} else {
+			display_frame_mask(m->display, NULL, 0, NULL, 0, 0, false);
+		}
 		display_frame_end(m->display);
+		if (m->seamless_active && m->seamless.has_valid && m->helper.finder_known && m->helper.front_known) {
+			bool finder = helper_finder_front(&m->helper);
+			bool edge = !m->seamless_was_active || (m->host_focused && !m->seamless_was_focused) ||
+				    (finder && !m->seamless_was_finder);
+			if (edge && !m->seamless_show_desktop && finder && m->seamless.windows == 0 &&
+			    m->helper.running && m->helper.patched && !m->helper.old &&
+			    m->helper.open_kind == HELPER_OPEN_NONE)
+				m->helper.open_kind = HELPER_OPEN_STARTUP;
+			m->seamless_was_active = true;
+			m->seamless_was_focused = m->host_focused;
+			m->seamless_was_finder = finder;
+		}
 		if (n) {
 			m->shown_ns = now;
 			m->wp_changed++;
@@ -4074,11 +4184,14 @@ static void display_input(struct machine *m, uint64_t now)
 				free(text);
 			}
 			break;
+		case DISPLAY_EVENT_FOCUS:
+			m->host_focused = ev.down;
+			break;
 		case DISPLAY_EVENT_RESIZE:      /* see follow_window(); scripted runs keep their screen */
 			if (ev.x > 0 && ev.y > 0 && !m->scripted) {
 				m->want_w = (unsigned)ev.x;
 				m->want_h = (unsigned)ev.y;
-				m->want_ns = host_ns();
+				m->want_ns = ev.value ? 0 : host_ns();
 			}
 			break;
 		case DISPLAY_EVENT_DROP_FILE:   /* into a drive */
@@ -6510,6 +6623,10 @@ static int restart_machine(struct machine *m, struct nk_boot_options *opt)
 	m->display = old.display;
 	m->window_follows = old.window_follows;
 	m->hw_cursor = old.hw_cursor;
+	seamless_free(&old.seamless);
+	m->seamless_wanted = old.seamless_wanted;
+	m->host_focused = old.host_focused;
+	seamless_sync(m);
 	m->gpu = old.gpu;
 	m->quit = old.quit;
 	m->quit_why = old.quit_why;
@@ -6517,6 +6634,7 @@ static int restart_machine(struct machine *m, struct nk_boot_options *opt)
 	m->mouse_released = old.mouse_released;
 	m->clip = old.clip;             /* (the host's side: start_machine() starts Mac OS's again) */
 	m->wheel.enabled = old.wheel.enabled;
+	m->helper.seamless_enabled = old.helper.seamless_enabled;
 	m->right_click_off = old.right_click_off;
 	m->scripted = old.scripted;
 	m->pad = old.pad;               /* (the pads stay; what they held went with the keyboard and mouse) */
@@ -6721,6 +6839,9 @@ int nk_boot(const struct rom *rom, const struct nk_boot_options *options)
 		m.wheel.enabled |= strcmp(script.ev[k].cmd, "wheel") == 0;
 	}
 	m.wheel.enabled |= opt->window && opt->realtime && !m.scripted;
+	m.helper.seamless_enabled = opt->seamless || (opt->window && opt->realtime && !m.scripted);
+	if (!opt->window && opt->seamless)
+		m.helper.seamless = true;
 
 	usb_startup(&m, opt);           /* (before the Mac's clock starts: the password for a device may take a while) */
 	m.start_ns = host_ns();
@@ -6737,6 +6858,9 @@ int nk_boot(const struct rom *rom, const struct nk_boot_options *options)
 		}
 		/* (the launcher's window had Command-Q and -H for Blue, as it has no Mac OS: here they're Mac OS's) */
 		display_shortcuts(m.display, false);
+		m.host_focused = true;
+		m.seamless_wanted = opt->seamless;
+		seamless_sync(&m);
 		if (!opt->no_status_bar)
 			display_status_bar(m.display, true);
 		if (opt->realtime && !opt->no_sound)
@@ -7282,6 +7406,7 @@ int nk_boot(const struct rom *rom, const struct nk_boot_options *options)
 		mic_wav_free(&m.mic_file->wav);
 	free(m.mic_file);
 	display_close(m.display);
+	seamless_free(&m.seamless);
 	free(script.ev);
 	clip_free(&m.clip);
 	if (m.conf) {

@@ -95,6 +95,8 @@ static int usage(void)
 		"                               leave a border)\n"
 		"      --no-status-bar          start without the window's status bar (its lights\n"
 		"                               and the processor's speed; F12's menu shows it)\n"
+		"      --seamless               seamless mode: Mac OS's windows float over your\n"
+		"                               desktop once the Finder and Blue Enhancements run\n"
 		"      --usb <VID:PID>|<BUS-PORT>\n"
 		"                               in real time, pass this USB device of the host's\n"
 		"                               through to Mac OS, into one of the Mac's two USB\n"
@@ -734,6 +736,8 @@ static int cmd_boot(int argc, char **argv)
 			}
 		} else if (strcmp(argv[k], "--no-status-bar") == 0) {
 			opt.no_status_bar = true;
+		} else if (strcmp(argv[k], "--seamless") == 0) {
+			opt.seamless = true;
 		} else if (strcmp(argv[k], "--usb") == 0 && k + 1 < argc) {
 			if (opt.usbs >= NK_MAX_USB) {
 				fprintf(stderr, "at most %d USB devices (the Mac has %d ports)\n", NK_MAX_USB, NK_MAX_USB);

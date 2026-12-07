@@ -68,12 +68,31 @@ status bar are in the window's own units (points), whatever the scale.
 - With Blue Enhancements (see [guest-tools.md](guest-tools.md#blue-enhancements)) the screen follows the window:
   resized, the window asks Mac OS for its size in the display's pixels over
   the scale, rounded to what the display driver takes (the width down to a
-  multiple of 8, at least 512 x 384, and smaller, keeping its shape, if 16
-  MB wouldn't hold it at 32 bits a pixel), and that screen is drawn at
+  multiple of 8, at least 512 x 384, up to 8184 wide — switching to 16-bit
+  Thousands above 4088 wide where QuickDraw's 14-bit `rowBytes` stops — and
+  smaller, keeping its shape, if 64 MB wouldn't hold it), and that screen is
+  drawn at
   exactly the scale, crisp, with a border of what the rounding left. A
   full-screen window on a 5K iMac is 1704 x 944 at 3x, with the status bar.
   A new scale changes the screen, the window staying as it is (as Mac OS
   resumes, chosen in the menu).
+- **Seamless mode** (`--seamless`, `[display] seamless = on`, or the checkbox
+  in F12 and Settings) uses a single borderless, transparent, click-through
+  window sized to the display's usable work area once the Finder and Blue
+  Enhancements are running: `src/seamless.c` walks the Layer Manager tree
+  (`CurLayer` at `0x0A90` up to the root layer) to decode every visible
+  non-Desktop window's `strucRgn` (`src/region.c`), unions open menus from
+  `MBSaveLoc` (`0x0B5C`), the menu bar (`MBarHeight` at `0x0BAA`, only while
+  Blue's window has focus) and pixels written outside windows while the mouse
+  button is down (`DragGrayRgn` outlines, `TrackDrag`), zeroes pixels outside
+  the mask to premultiplied `0x00000000`, and hands the YX-banded opaque
+  rectangles to the host backend (`src/seamless_mac.m` on macOS via `NSWindow`
+  + `CAMetalLayer` and `NSEvent` mouse monitors; `src/seamless_linux.c` on
+  Linux via X11 `XShape` and Wayland `wl_surface` input/opaque regions loaded
+  with `dlopen`). While F12's menu or a prompt is open, `ui_bounds()` includes
+  its box in the clickable region without dimming the desktop behind it. Full-screen
+  3D contexts, hidden menu bars and mouse capture suspend seamless mode until
+  they finish.
 - Without it, the window shows the screen at the scale: it opens at the
   screen's size times the scale, within the display (smaller, keeping its
   shape, if that doesn't fit), and a new scale resizes it. Resized by hand,
@@ -182,7 +201,7 @@ buttons (it takes what room they leave, up to 220 units), and About Blue... betw
 Quit and Start.
 
 <p align="center">
-  <img src="images/launcher-settings.png" width="420" alt="The launcher's Settings page: memory, the window's scale, the status bar and the right button as a Control-click, the network and modem, sound and sound input from the microphone, 3D and Mac OS's settings">
+  <img src="images/launcher-settings.png" width="420" alt="The launcher's Settings page: memory, the window's scale, seamless mode, the status bar and the right button as a Control-click, the network and modem, sound and sound input from the microphone, 3D and Mac OS's settings">
 </p>
 
 The window's thread draws it and takes its input; `src/launcher.c` runs on
@@ -406,10 +425,9 @@ the machine the run was started with, and `pending` is
 restart changes (memory, drives, floppies, shared folder, ROM file, NVRAM,
 the network, modem, sound and GPU switches; a switch not given is what it is
 without the file, and 128 MB is memory not given). The window's scale,
-whole-number scaling and status bar aren't compared: they're the window's
-own, which `display.c` changes as they're chosen (`UI_SCALE`,
-`UI_STATUS_BAR` and `UI_INTEGER_SCALE`), and tells the machine of with
-`DISPLAY_EVENT_MENU_ACTION` so that they're kept like the rest. So are the
+whole-number scaling, status bar and seamless mode aren't compared: they're the window's
+own, which `display.c` and `nk.c` change as they're chosen (`UI_SCALE`,
+`UI_STATUS_BAR`, `UI_INTEGER_SCALE` and `UI_SEAMLESS`), and keep like the rest. So are the
 right button's Control-click and the microphone (`UI_RIGHT_CLICK`, `UI_MIC`, the
 menu's own actions, beside Status bar and Sound), which aren't a machine's at
 all but the settings file's own (`[mouse]` and `[sound]`), the same for every

@@ -61,7 +61,11 @@ enum {
 	IMP_WAIT_NEXT_EVENT, IMP_GET_MAIN_DEVICE, IMP_DM_SET_DISPLAY_MODE, IMP_V1_COUNT,
 	IMP_CALL_UNIVERSAL_PROC = IMP_V1_COUNT, IMP_TEMP_NEW_HANDLE, IMP_HLOCK, IMP_DISPOSE_HANDLE,
 	IMP_GET_CURRENT_PROCESS, IMP_GET_FRONT_PROCESS, IMP_SAME_PROCESS, IMP_POST_EVENT, IMP_V2_COUNT,
-	IMP_FIND_WINDOW = IMP_V2_COUNT, IMP_TEST_CONTROL, IMP_COUNT
+	IMP_FIND_WINDOW = IMP_V2_COUNT, IMP_TEST_CONTROL, IMP_V3_COUNT,
+	IMP_NEW_MENU = IMP_V3_COUNT, IMP_DISPOSE_MENU, IMP_INSERT_MENU, IMP_DELETE_MENU, IMP_DRAW_MENU_BAR,
+	IMP_COUNT_M_ITEMS, IMP_DELETE_MENU_ITEM, IMP_APPEND_MENU, IMP_SET_MENU_ITEM_TEXT, IMP_HILITE_MENU,
+	IMP_FIND_FOLDER, IMP_FS_MAKE_FSSPEC, IMP_AE_CREATE_DESC, IMP_AE_CREATE_APPLE_EVENT, IMP_AE_PUT_PARAM_DESC,
+	IMP_AE_SEND, IMP_AE_DISPOSE_DESC, IMP_COUNT
 };
 
 static const struct ndrv_import helper_imports[IMP_COUNT] = {
@@ -78,15 +82,36 @@ static const struct ndrv_import helper_imports[IMP_COUNT] = {
 	[IMP_POST_EVENT] = { "InterfaceLib", "PostEvent" },
 	[IMP_FIND_WINDOW] = { "InterfaceLib", "FindWindow" },
 	[IMP_TEST_CONTROL] = { "InterfaceLib", "TestControl" },
+	[IMP_NEW_MENU] = { "InterfaceLib", "NewMenu" },
+	[IMP_DISPOSE_MENU] = { "InterfaceLib", "DisposeMenu" },
+	[IMP_INSERT_MENU] = { "InterfaceLib", "InsertMenu" },
+	[IMP_DELETE_MENU] = { "InterfaceLib", "DeleteMenu" },
+	[IMP_DRAW_MENU_BAR] = { "InterfaceLib", "DrawMenuBar" },
+	[IMP_COUNT_M_ITEMS] = { "InterfaceLib", "CountMItems" },
+	[IMP_DELETE_MENU_ITEM] = { "InterfaceLib", "DeleteMenuItem" },
+	[IMP_APPEND_MENU] = { "InterfaceLib", "AppendMenu" },
+	[IMP_SET_MENU_ITEM_TEXT] = { "InterfaceLib", "SetMenuItemText" },
+	[IMP_HILITE_MENU] = { "InterfaceLib", "HiliteMenu" },
+	[IMP_FIND_FOLDER] = { "InterfaceLib", "FindFolder" },
+	[IMP_FS_MAKE_FSSPEC] = { "InterfaceLib", "FSMakeFSSpec" },
+	[IMP_AE_CREATE_DESC] = { "InterfaceLib", "AECreateDesc" },
+	[IMP_AE_CREATE_APPLE_EVENT] = { "InterfaceLib", "AECreateAppleEvent" },
+	[IMP_AE_PUT_PARAM_DESC] = { "InterfaceLib", "AEPutParamDesc" },
+	[IMP_AE_SEND] = { "InterfaceLib", "AESend" },
+	[IMP_AE_DISPOSE_DESC] = { "InterfaceLib", "AEDisposeDesc" },
 };
 
 /*
  * Entry points: main, then its patches: two traps, a GetNextEvent filter
  * (the low-memory hook jGNEFilter), which is called by a few instructions of
  * 68k code (see patch()) in each application just before it gets an event,
- * and another trap.
+ * TrackControl, and MenuSelect (for Finder's Go menu in seamless mode).
  */
-enum { E_MAIN, E_ZERO_SCRAP, E_PUT_SCRAP, E_EVENT_FILTER, E_V2_COUNT, E_TRACK_CONTROL = E_V2_COUNT, E_COUNT };
+enum {
+	E_MAIN, E_ZERO_SCRAP, E_PUT_SCRAP, E_EVENT_FILTER, E_V2_COUNT,
+	E_TRACK_CONTROL = E_V2_COUNT, E_V3_COUNT,
+	E_MENU_SELECT = E_V3_COUNT, E_COUNT
+};
 #define PATCHES (E_COUNT - 1)
 #define PATCH(e) ((e) - E_ZERO_SCRAP)
 static const struct {
@@ -97,6 +122,7 @@ static const struct {
 	{ 0xA9FE, 0xFF0 },              /* long PutScrap(long length, ResType type, const void *source) */
 	{ 0, 0xC0 },                    /* void filter(EventRecord *) */
 	{ 0xA968, 0xFE0 },              /* short TrackControl(ControlHandle, Point, ControlActionUPP) */
+	{ 0xA93D, 0xF0 },               /* long MenuSelect(Point) */
 };
 #define TOOL_TRAP_TABLE 0x0E00u         /* in low memory: 1024 entries */
 #define LM_JGNE_FILTER 0x029Au
@@ -107,7 +133,7 @@ static const struct {
  * version is told apart: see copy_version()), then the rest.
  */
 #define HELPER_MAGIC 0x73794870u        /* 'syHp' */
-#define HELPER_VERSION 3u
+#define HELPER_VERSION 4u
 #define DATA_EVENT 8u                   /* EventRecord */
 #define DATA_DEPTH 24u                  /* depth mode, in and out of DMSetDisplayMode */
 #define DATA_PSN 28u                    /* two ProcessSerialNumbers, */
@@ -120,26 +146,39 @@ static const struct {
 #define FILTER_SIZE 24u
 #define DATA_WINDOW (DATA_FILTER + FILTER_SIZE) /* FindWindow's window */
 #define DATA_TRACKER (DATA_WINDOW + 4u) /* the process calling TrackControl */
-#define DATA_SIZE (DATA_TRACKER + 8u)
+#define DATA_PSTR (DATA_TRACKER + 8u)   /* Pascal string scratch (Go menu, FSSpec name) */
+#define DATA_SPEC (DATA_PSTR + 32u)     /* FSSpec (70 bytes, padded to 72) */
+#define DATA_AE_ADDR (DATA_SPEC + 72u)  /* AEDesc: 'MACS' address */
+#define DATA_AE_EVENT (DATA_AE_ADDR + 8u)       /* AppleEvent: 'aevt' 'odoc' */
+#define DATA_AE_ITEM (DATA_AE_EVENT + 8u)       /* AEDesc: 'fss ' direct object */
+#define DATA_AE_REPLY (DATA_AE_ITEM + 8u)       /* AppleEvent: reply */
+#define DATA_SIG (DATA_AE_REPLY + 8u)   /* OSType 'MACS' */
+#define DATA_VREF (DATA_SIG + 4u)       /* FindFolder's vRefNum */
+#define DATA_DIRID (DATA_VREF + 4u)     /* FindFolder's dirID */
+#define DATA_SIZE (DATA_DIRID + 4u)
 
 /* Version 1 (before the clipboard): the first three imports, main only, and this data */
 #define V1_DATA_EVENT 0u
 #define V1_DATA_DEPTH 16u
 #define V1_DATA_SIZE 24u
+#define V3_PATCHES (E_V3_COUNT - 1)
+#define V3_DATA_SIZE (48u + 4u * V3_PATCHES + DESCRIPTOR_SIZE * V3_PATCHES + FILTER_SIZE + 12u)
 
-/* (version 2, before scrolling: the imports and entries before IMP_V2_COUNT and E_V2_COUNT, and the data's start) */
+/* (versions 2 and 3: their imports and entries, so helper_init() knows where their data start) */
 static size_t build_helper(uint8_t *out, size_t size, struct ndrv_layout *layout, unsigned version)
 {
 	static const uint8_t data[DATA_SIZE] = { 's', 'y', 'H', 'p', 0, 0, 0, HELPER_VERSION };
+	static const uint8_t v3_data[V3_DATA_SIZE];
 	static const uint8_t v1_data[V1_DATA_SIZE];
 	const struct ndrv_spec spec = {
 		.kind = FRAG_APPLICATION,
-		.entries = version == 1 ? 1 : version == 2 ? E_V2_COUNT : E_COUNT,
+		.entries = version == 1 ? 1 : version == 2 ? E_V2_COUNT : version == 3 ? E_V3_COUNT : E_COUNT,
 		.hostcall = HOSTCALL_TOOLS_HELPER,
 		.imports = helper_imports,
-		.import_count = version == 1 ? IMP_V1_COUNT : version == 2 ? IMP_V2_COUNT : IMP_COUNT,
-		.extra = version == 1 ? v1_data : data,
-		.extra_len = version == 1 ? sizeof v1_data : sizeof data,
+		.import_count = version == 1 ? IMP_V1_COUNT : version == 2 ? IMP_V2_COUNT :
+				version == 3 ? IMP_V3_COUNT : IMP_COUNT,
+		.extra = version == 1 ? v1_data : version <= 3 ? v3_data : data,
+		.extra_len = version == 1 ? sizeof v1_data : version <= 3 ? sizeof v3_data : sizeof data,
 	};
 	return ndrv_build(&spec, out, size, layout);
 }
@@ -154,6 +193,8 @@ void helper_init(struct helper *h)
 	h->v1_extra = old.extra;
 	build_helper(scratch, sizeof scratch, &old, 2);
 	h->v2_extra = old.extra;
+	build_helper(scratch, sizeof scratch, &old, 3);
+	h->v3_extra = old.extra;
 }
 
 #define EVERY_EVENT 0xFFFFu
@@ -174,6 +215,11 @@ enum {
 	STEP_W_TESTED,                          /* ... a scroll bar's arrows, each end tested */
 	STEP_T_TRACKER,                         /* TrackControl, given the wheel's click: the process calling it */
 	STEP_T_ACTION,                          /* ... the program's action procedure called, a line at a time */
+	STEP_GO_CURRENT, STEP_GO_FRONT, STEP_GO_SAME,                                   /* Finder's Go menu */
+	STEP_GO_NEW, STEP_GO_INSERT, STEP_GO_DELETE, STEP_GO_DISPOSE, STEP_GO_DRAWN,
+	STEP_M_COUNT, STEP_M_CLEAR, STEP_M_APPEND_VOL, STEP_M_NAME_VOL, STEP_M_SEP, STEP_M_TRASH, STEP_M_UNHILITE,
+	STEP_O_TRASH, STEP_O_SPEC, STEP_O_ADDR, STEP_O_EVENT, STEP_O_ITEM, STEP_O_PARAM, STEP_O_SEND,
+	STEP_O_DISP_ITEM, STEP_O_DISP_EVENT, STEP_O_DISP_ADDR,
 };
 /* The patches' other state words: which one, and its parameters */
 enum { S_ENTRY = 1, S_PARAM };
@@ -181,10 +227,12 @@ enum { S_ENTRY = 1, S_PARAM };
 /* Which version of Blue's the copy making this call is (an older one doesn't have its data where this one has) */
 static unsigned copy_version(const struct helper *h, const struct ndrv_call *c)
 {
-	uint32_t data = c->toc + h->layout.extra, v2 = c->toc + h->v2_extra;
+	uint32_t data = c->toc + h->layout.extra, v3 = c->toc + h->v3_extra, v2 = c->toc + h->v2_extra;
 	if (mem_ok(c->mem, data, 8, MEM_R) && mem_r32(c->mem, data) == HELPER_MAGIC &&
 	    mem_r32(c->mem, data + 4) >= HELPER_VERSION)
 		return HELPER_VERSION;
+	if (mem_ok(c->mem, v3, 8, MEM_R) && mem_r32(c->mem, v3) == HELPER_MAGIC && mem_r32(c->mem, v3 + 4) == 3)
+		return 3;
 	if (mem_ok(c->mem, v2, 8, MEM_R) && mem_r32(c->mem, v2) == HELPER_MAGIC && mem_r32(c->mem, v2 + 4) == 2)
 		return 2;
 	return 1;
@@ -198,7 +246,7 @@ static bool current(const struct helper *h, const struct ndrv_call *c)
 static uint32_t helper_data(const struct helper *h, const struct ndrv_call *c)
 {
 	unsigned v = copy_version(h, c);
-	return c->toc + (v == HELPER_VERSION ? h->layout.extra : v == 2 ? h->v2_extra : h->v1_extra);
+	return c->toc + (v == HELPER_VERSION ? h->layout.extra : v == 3 ? h->v3_extra : v == 2 ? h->v2_extra : h->v1_extra);
 }
 
 /* An older copy's: where its event record and depth are (version 2's are where this one's are, in its data) */
@@ -304,9 +352,10 @@ static void helper_main(struct helper *h, struct ndrv_call *c, struct clip *clip
 		h->old = true;
 		printf("enhancements: the guest's Blue Enhancements is older than this version of Blue (no %s): "
 		       "update it (Blue offers to, in a window), or by hand from a volume made with \"blue tools create\"\n",
-		       v == 1 ? "clipboard or scrolling" : "scrolling");
+		       v == 1 ? "clipboard, scrolling or seamless Finder menu" :
+		       v == 2 ? "scrolling or seamless Finder menu" : "seamless Finder menu");
 		fflush(stdout);
-	} else if ((clip->enabled || w->enabled) && !h->patched && patch(h, c, true)) {
+	} else if ((clip->enabled || w->enabled || h->seamless_enabled) && !h->patched && patch(h, c, true)) {
 		h->patched = true;
 		h->patched_toc = c->toc;
 		clip->listening = clip->enabled;
@@ -340,6 +389,8 @@ static void call_scrap(struct helper *h, struct ndrv_call *c, unsigned entry, ui
 }
 
 static bool wheel_event(struct helper *h, struct ndrv_call *c, struct wheel *w);
+static bool go_filter(struct helper *h, struct ndrv_call *c);
+static bool go_menu_select(struct helper *h, struct ndrv_call *c);
 
 /*
  * The patches. ZeroScrap and PutScrap tell the host what applications put
@@ -368,12 +419,16 @@ static void patch_call(struct helper *h, struct ndrv_call *c, struct clip *clip,
 			     0, 0, 0);
 		return;
 	}
+	if (c->entry == E_EVENT_FILTER && !h->delivering && !h->scrolling && go_filter(h, c))
+		return;
 	if (c->entry == E_TRACK_CONTROL && h->click.armed && c->arg[0] == h->click.control) {
 		ndrv_set_state(c, 0, STEP_T_TRACKER);
 		ndrv_callout(c, ndrv_import(c, &h->layout, IMP_GET_CURRENT_PROCESS), helper_data(h, c) + DATA_TRACKER,
 			     0, 0, 0);
 		return;
 	}
+	if (c->entry == E_MENU_SELECT && go_menu_select(h, c))
+		return;
 	call_original(h, c);
 }
 
@@ -870,6 +925,364 @@ static void track_click(struct helper *h, struct ndrv_call *c, struct wheel *w, 
 	ndrv_finish(c, k->part);
 }
 
+/* ---- seamless mode: Finder's Go menu and opening disks/Trash ---------------- */
+
+#define LM_FINDER_NAME 0x02E0u
+#define LM_VCB_QHDR 0x0356u
+#define LM_MENU_LIST 0x0A1Cu
+#define VCB_VN 44u
+#define VCB_DRV_NUM 72u
+#define VCB_VREF_NUM 78u
+#define GO_MENU_ID 23917
+#define K_ON_SYSTEM_DISK 0xFFFF8000u    /* (-32768) */
+#define FS_RT_DIR_ID 2u
+#define AE_NO_REPLY_SWITCH 0x41u        /* kAENoReply | kAECanSwitchLayer */
+
+static bool finder_in_context(struct mem *m)
+{
+	if (!mem_ok(m, LM_FINDER_NAME, 16, MEM_R) || !mem_ok(m, LM_CUR_AP_NAME, 32, MEM_R))
+		return false;
+	const uint8_t *finder = mem_ptr(m, LM_FINDER_NAME), *cur = mem_ptr(m, LM_CUR_AP_NAME);
+	return finder[0] && finder[0] <= 15 && cur[0] == finder[0] && !memcmp(cur + 1, finder + 1, finder[0]);
+}
+
+/* MenuHandle of our Go menu in the current application's MenuList (0x0A1C), or 0 */
+static uint32_t go_menu_in_bar(struct mem *m)
+{
+	if (!mem_ok(m, LM_MENU_LIST, 4, MEM_R))
+		return 0;
+	uint32_t ml_h = mem_r32(m, LM_MENU_LIST);
+	if (!ml_h || !mem_ok(m, ml_h, 4, MEM_R))
+		return 0;
+	uint32_t ml = mem_r32(m, ml_h);
+	if (!ml || !mem_ok(m, ml, 6, MEM_R))
+		return 0;
+	uint16_t last = mem_r16(m, ml);
+	if ((last % 6) != 0 || last > 6 * 32 || !mem_ok(m, ml, 6u + last, MEM_R))
+		return 0;
+	for (uint16_t off = 6; off <= last; off += 6) {
+		uint32_t mh = mem_r32(m, ml + off);
+		if (!mh || !mem_ok(m, mh, 4, MEM_R))
+			continue;
+		uint32_t mp = mem_r32(m, mh);
+		if (mp && mem_ok(m, mp, 2, MEM_R) && (int16_t)mem_r16(m, mp) == GO_MENU_ID)
+			return mh;
+	}
+	return 0;
+}
+
+/* Mounted online volumes in LM_VCB_QHDR, in mount order (startup disk first) */
+static unsigned list_volumes(struct helper *h, struct mem *m)
+{
+	unsigned n = 0, guard = 0;
+	if (!mem_ok(m, LM_VCB_QHDR, 10, MEM_R))
+		return 0;
+	for (uint32_t q = mem_r32(m, LM_VCB_QHDR + 2); q && guard < 64 && n < HELPER_MAX_VOLS;
+	     q = mem_r32(m, q), guard++) {
+		if (!mem_ok(m, q, VCB_VREF_NUM + 2, MEM_R))
+			break;
+		uint8_t len = mem_r8(m, q + VCB_VN);
+		int16_t vref = (int16_t)mem_r16(m, q + VCB_VREF_NUM);
+		if (!mem_r16(m, q + VCB_DRV_NUM) || vref >= 0 || !len || len > 27)
+			continue;
+		h->vols[n].vref = vref;
+		memcpy(h->vols[n].name, mem_ptr(m, q + VCB_VN), (size_t)len + 1);
+		n++;
+	}
+	return n;
+}
+
+bool helper_finder_front(const struct helper *h)
+{
+	return h->finder_known && h->front_known &&
+	       h->front[0] == h->finder_psn[0] && h->front[1] == h->finder_psn[1];
+}
+
+/* Inserts or removes Finder's Go menu when Finder is in front and seamless mode turns on or off */
+static bool go_filter(struct helper *h, struct ndrv_call *c)
+{
+	struct mem *m = c->mem;
+	if (h->go_busy || !finder_in_context(m))
+		return false;
+	uint32_t mh = go_menu_in_bar(m), data = helper_data(h, c);
+	bool need_menu = (h->seamless && !mh) || (!h->seamless && mh);
+	if (!need_menu && (!h->seamless || h->finder_known))
+		return false;
+	if (!guest_range(m, data + DATA_PSN, 20, MEM_RW) || !guest_range(m, data + DATA_PSTR, 32, MEM_RW))
+		return false;
+	h->go_busy = true;
+	ndrv_set_state(c, 0, STEP_GO_CURRENT);
+	ndrv_callout(c, ndrv_import(c, &h->layout, IMP_GET_CURRENT_PROCESS), data + DATA_PSN, 0, 0, 0);
+	return true;
+}
+
+static void go_filter_step(struct helper *h, struct ndrv_call *c, uint32_t result)
+{
+	struct mem *m = c->mem;
+	uint32_t data = helper_data(h, c);
+	switch (ndrv_state(c, 0)) {
+	case STEP_GO_CURRENT:
+		if (result)
+			break;
+		h->finder_psn[0] = mem_r32(m, data + DATA_PSN);
+		h->finder_psn[1] = mem_r32(m, data + DATA_PSN + 4);
+		h->finder_known = true;
+		ndrv_set_state(c, 0, STEP_GO_FRONT);
+		ndrv_callout(c, ndrv_import(c, &h->layout, IMP_GET_FRONT_PROCESS), data + DATA_PSN + 8, 0, 0, 0);
+		return;
+	case STEP_GO_FRONT:
+		if (result)
+			break;
+		h->front[0] = mem_r32(m, data + DATA_PSN + 8);
+		h->front[1] = mem_r32(m, data + DATA_PSN + 12);
+		h->front_known = true;
+		ndrv_set_state(c, 0, STEP_GO_SAME);
+		ndrv_callout(c, ndrv_import(c, &h->layout, IMP_SAME_PROCESS), data + DATA_PSN, data + DATA_PSN + 8,
+			     data + DATA_SAME, 0);
+		return;
+	case STEP_GO_SAME: {
+		if (result || !mem_r8(m, data + DATA_SAME))
+			break;
+		uint32_t mh = go_menu_in_bar(m);
+		if (h->seamless && !mh) {
+			memcpy(mem_ptr(m, data + DATA_PSTR), "\x02Go", 3);
+			ndrv_set_state(c, 0, STEP_GO_NEW);
+			ndrv_callout(c, ndrv_import(c, &h->layout, IMP_NEW_MENU), GO_MENU_ID, data + DATA_PSTR, 0, 0);
+			return;
+		}
+		if (!h->seamless && mh) {
+			h->go_menu = mh;
+			ndrv_set_state(c, 0, STEP_GO_DELETE);
+			ndrv_callout(c, ndrv_import(c, &h->layout, IMP_DELETE_MENU), GO_MENU_ID, 0, 0, 0);
+			return;
+		}
+		break;
+	}
+	case STEP_GO_NEW:
+		if (!result)
+			break;
+		h->go_menu = result;
+		ndrv_set_state(c, 0, STEP_GO_INSERT);
+		ndrv_callout(c, ndrv_import(c, &h->layout, IMP_INSERT_MENU), result, 0, 0, 0);
+		return;
+	case STEP_GO_INSERT:
+		ndrv_set_state(c, 0, STEP_GO_DRAWN);
+		ndrv_callout(c, ndrv_import(c, &h->layout, IMP_DRAW_MENU_BAR), 0, 0, 0, 0);
+		return;
+	case STEP_GO_DELETE:
+		ndrv_set_state(c, 0, STEP_GO_DISPOSE);
+		ndrv_callout(c, ndrv_import(c, &h->layout, IMP_DISPOSE_MENU), h->go_menu, 0, 0, 0);
+		return;
+	case STEP_GO_DISPOSE:
+		h->go_menu = 0;
+		ndrv_set_state(c, 0, STEP_GO_DRAWN);
+		ndrv_callout(c, ndrv_import(c, &h->layout, IMP_DRAW_MENU_BAR), 0, 0, 0, 0);
+		return;
+	default:
+		break;
+	}
+	h->go_busy = false;
+	call_original(h, c);
+}
+
+/* Next item to add to Finder's Go menu before calling MenuSelect */
+static void go_menu_populate(struct helper *h, struct ndrv_call *c)
+{
+	struct mem *m = c->mem;
+	uint32_t pstr = helper_data(h, c) + DATA_PSTR;
+	if (h->go_clear > 0) {
+		uint32_t item = h->go_clear--;
+		ndrv_set_state(c, 0, STEP_M_CLEAR);
+		ndrv_callout(c, ndrv_import(c, &h->layout, IMP_DELETE_MENU_ITEM), h->go_menu, item, 0, 0);
+		return;
+	}
+	if (h->go_idx < h->nvols) {
+		memcpy(mem_ptr(m, pstr), "\x01 ", 2);
+		ndrv_set_state(c, 0, STEP_M_APPEND_VOL);
+		ndrv_callout(c, ndrv_import(c, &h->layout, IMP_APPEND_MENU), h->go_menu, pstr, 0, 0);
+		return;
+	}
+	if (h->nvols > 0) {
+		memcpy(mem_ptr(m, pstr), "\x02(-", 3);
+		ndrv_set_state(c, 0, STEP_M_SEP);
+		ndrv_callout(c, ndrv_import(c, &h->layout, IMP_APPEND_MENU), h->go_menu, pstr, 0, 0);
+		return;
+	}
+	memcpy(mem_ptr(m, pstr), "\x05Trash", 6);
+	ndrv_set_state(c, 0, STEP_M_TRASH);
+	ndrv_callout(c, ndrv_import(c, &h->layout, IMP_APPEND_MENU), h->go_menu, pstr, 0, 0);
+}
+
+static bool go_menu_select(struct helper *h, struct ndrv_call *c)
+{
+	struct mem *m = c->mem;
+	if (!h->seamless || h->go_busy || !finder_in_context(m))
+		return false;
+	uint32_t mh = go_menu_in_bar(m), data = helper_data(h, c);
+	if (!mh || !guest_range(m, data + DATA_PSTR, 32, MEM_RW))
+		return false;
+	h->nvols = list_volumes(h, m);
+	h->go_busy = true;
+	h->go_menu = mh;
+	h->go_idx = 0;
+	h->go_clear = 0;
+	ndrv_set_state(c, 0, STEP_M_COUNT);
+	ndrv_callout(c, ndrv_import(c, &h->layout, IMP_COUNT_M_ITEMS), mh, 0, 0, 0);
+	return true;
+}
+
+static void go_menu_step(struct helper *h, struct ndrv_call *c, uint32_t result)
+{
+	struct mem *m = c->mem;
+	uint32_t pstr = helper_data(h, c) + DATA_PSTR;
+	switch (ndrv_state(c, 0)) {
+	case STEP_M_COUNT: {
+		int16_t cnt = (int16_t)result;
+		h->go_clear = cnt > 0 ? (cnt > 64 ? 64u : (unsigned)cnt) : 0;
+		go_menu_populate(h, c);
+		return;
+	}
+	case STEP_M_CLEAR:
+		go_menu_populate(h, c);
+		return;
+	case STEP_M_APPEND_VOL: {
+		unsigned idx = h->go_idx++;
+		memcpy(mem_ptr(m, pstr), h->vols[idx].name, (size_t)h->vols[idx].name[0] + 1);
+		ndrv_set_state(c, 0, STEP_M_NAME_VOL);
+		ndrv_callout(c, ndrv_import(c, &h->layout, IMP_SET_MENU_ITEM_TEXT), h->go_menu, idx + 1, pstr, 0);
+		return;
+	}
+	case STEP_M_NAME_VOL:
+		go_menu_populate(h, c);
+		return;
+	case STEP_M_SEP:
+		memcpy(mem_ptr(m, pstr), "\x05Trash", 6);
+		ndrv_set_state(c, 0, STEP_M_TRASH);
+		ndrv_callout(c, ndrv_import(c, &h->layout, IMP_APPEND_MENU), h->go_menu, pstr, 0, 0);
+		return;
+	case STEP_M_TRASH:
+		h->go_busy = false;
+		call_original(h, c);
+		return;
+	case STEP_M_UNHILITE:
+		ndrv_finish(c, 0);
+		return;
+	default:
+		h->go_busy = false;
+		call_original(h, c);
+		return;
+	}
+}
+
+/* Begins sending an 'aevt' 'odoc' AppleEvent to Finder ('MACS') to open a volume or the Trash */
+static bool open_begin(struct helper *h, struct ndrv_call *c)
+{
+	struct mem *m = c->mem;
+	uint32_t data = helper_data(h, c);
+	enum helper_open_kind kind = h->open_kind;
+	int16_t vref = h->open_vref;
+	h->open_kind = HELPER_OPEN_NONE;
+	if (!guest_range(m, data + DATA_PSTR, DATA_SIZE - DATA_PSTR, MEM_RW))
+		return false;
+	memset(mem_ptr(m, data + DATA_AE_ADDR), 0, 32);
+	if (kind == HELPER_OPEN_STARTUP) {
+		if (!list_volumes(h, m))
+			return false;
+		vref = h->vols[0].vref;
+	}
+	if (kind == HELPER_OPEN_TRASH) {
+		ndrv_set_state(c, 0, STEP_O_TRASH);
+		ndrv_callout(c, ndrv_import(c, &h->layout, IMP_FIND_FOLDER), K_ON_SYSTEM_DISK,
+			     FOURCC('t', 'r', 's', 'h'), 1, data + DATA_VREF);
+		c->out[4] = data + DATA_DIRID;
+		return true;
+	}
+	mem_w8(m, data + DATA_PSTR, 0);
+	ndrv_set_state(c, 0, STEP_O_SPEC);
+	ndrv_callout(c, ndrv_import(c, &h->layout, IMP_FS_MAKE_FSSPEC), (uint32_t)(int32_t)vref, FS_RT_DIR_ID,
+		     data + DATA_PSTR, data + DATA_SPEC);
+	return true;
+}
+
+static void open_step(struct helper *h, struct ndrv_call *c, uint32_t result)
+{
+	struct mem *m = c->mem;
+	uint32_t data = helper_data(h, c);
+	int16_t err = (int16_t)result;
+	switch (ndrv_state(c, 0)) {
+	case STEP_O_TRASH:
+		if (err)
+			break;
+		mem_w8(m, data + DATA_PSTR, 0);
+		ndrv_set_state(c, 0, STEP_O_SPEC);
+		ndrv_callout(c, ndrv_import(c, &h->layout, IMP_FS_MAKE_FSSPEC),
+			     (uint32_t)(int32_t)(int16_t)mem_r16(m, data + DATA_VREF), mem_r32(m, data + DATA_DIRID),
+			     data + DATA_PSTR, data + DATA_SPEC);
+		return;
+	case STEP_O_SPEC:
+		if (err)
+			break;
+		mem_w32(m, data + DATA_SIG, FOURCC('M', 'A', 'C', 'S'));
+		ndrv_set_state(c, 0, STEP_O_ADDR);
+		ndrv_callout(c, ndrv_import(c, &h->layout, IMP_AE_CREATE_DESC), FOURCC('s', 'i', 'g', 'n'),
+			     data + DATA_SIG, 4, data + DATA_AE_ADDR);
+		return;
+	case STEP_O_ADDR:
+		if (err)
+			break;
+		ndrv_set_state(c, 0, STEP_O_EVENT);
+		ndrv_callout(c, ndrv_import(c, &h->layout, IMP_AE_CREATE_APPLE_EVENT), FOURCC('a', 'e', 'v', 't'),
+			     FOURCC('o', 'd', 'o', 'c'), data + DATA_AE_ADDR, 0xFFFFFFFFu);
+		c->out[4] = 0;
+		c->out[5] = data + DATA_AE_EVENT;
+		return;
+	case STEP_O_EVENT:
+		if (err)
+			goto disp_addr;
+		ndrv_set_state(c, 0, STEP_O_ITEM);
+		ndrv_callout(c, ndrv_import(c, &h->layout, IMP_AE_CREATE_DESC), FOURCC('f', 's', 's', ' '),
+			     data + DATA_SPEC, 70, data + DATA_AE_ITEM);
+		return;
+	case STEP_O_ITEM:
+		if (err)
+			goto disp_event;
+		ndrv_set_state(c, 0, STEP_O_PARAM);
+		ndrv_callout(c, ndrv_import(c, &h->layout, IMP_AE_PUT_PARAM_DESC), data + DATA_AE_EVENT,
+			     FOURCC('-', '-', '-', '-'), data + DATA_AE_ITEM, 0);
+		return;
+	case STEP_O_PARAM:
+		if (err)
+			goto disp_item;
+		ndrv_set_state(c, 0, STEP_O_SEND);
+		ndrv_callout(c, ndrv_import(c, &h->layout, IMP_AE_SEND), data + DATA_AE_EVENT, data + DATA_AE_REPLY,
+			     AE_NO_REPLY_SWITCH, 0);
+		c->out[4] = 0xFFFFFFFFu;
+		c->out[5] = 0;
+		c->out[6] = 0;
+		return;
+	case STEP_O_SEND:
+		if (!err)
+			h->opens++;
+	disp_item:
+		ndrv_set_state(c, 0, STEP_O_DISP_ITEM);
+		ndrv_callout(c, ndrv_import(c, &h->layout, IMP_AE_DISPOSE_DESC), data + DATA_AE_ITEM, 0, 0, 0);
+		return;
+	case STEP_O_DISP_ITEM:
+	disp_event:
+		ndrv_set_state(c, 0, STEP_O_DISP_EVENT);
+		ndrv_callout(c, ndrv_import(c, &h->layout, IMP_AE_DISPOSE_DESC), data + DATA_AE_EVENT, 0, 0, 0);
+		return;
+	case STEP_O_DISP_EVENT:
+	disp_addr:
+		ndrv_set_state(c, 0, STEP_O_DISP_ADDR);
+		ndrv_callout(c, ndrv_import(c, &h->layout, IMP_AE_DISPOSE_DESC), data + DATA_AE_ADDR, 0, 0, 0);
+		return;
+	default:
+		break;
+	}
+	wait_next_event(h, c);
+}
+
 static void look(struct helper *h, struct ndrv_call *c, struct video *v, struct clip *clip, bool old)
 {
 	uint32_t mode, depth;
@@ -887,6 +1300,8 @@ static void look(struct helper *h, struct ndrv_call *c, struct video *v, struct 
 		ndrv_callout(c, ndrv_import(c, &h->layout, IMP_GET_MAIN_DEVICE), 0, 0, 0, 0);
 		return;
 	}
+	if (!old && h->open_kind != HELPER_OPEN_NONE && open_begin(h, c))
+		return;
 	wait_next_event(h, c);
 }
 
@@ -967,10 +1382,24 @@ void helper_call(struct helper *h, struct ndrv_call *c, struct video *v, struct 
 		wait_next_event(h, c);
 		return;
 	case STEP_ORIGINAL: {
+		uint32_t entry = ndrv_state(c, S_ENTRY);
 		uint32_t len = ndrv_state(c, S_PARAM), from = ndrv_state(c, S_PARAM + 2);
-		if (ndrv_state(c, S_ENTRY) == E_PUT_SCRAP && result == 0 &&
+		if (entry == E_PUT_SCRAP && result == 0 &&
 		    (len > CLIP_MAX_BYTES || guest_range(m, from, len, MEM_R)))
 			clip_mac_put(clip, ndrv_state(c, S_PARAM + 1), mem_ptr(m, from), len);
+		if (entry == E_MENU_SELECT && (int16_t)(result >> 16) == GO_MENU_ID) {
+			uint16_t item = (uint16_t)result;
+			uint16_t trash_item = h->nvols ? (uint16_t)(h->nvols + 2) : 1;
+			if (item >= 1 && item <= h->nvols) {
+				h->open_kind = HELPER_OPEN_VOLUME;
+				h->open_vref = h->vols[item - 1].vref;
+			} else if (item == trash_item) {
+				h->open_kind = HELPER_OPEN_TRASH;
+			}
+			ndrv_set_state(c, 0, STEP_M_UNHILITE);
+			ndrv_callout(c, ndrv_import(c, &h->layout, IMP_HILITE_MENU), 0, 0, 0, 0);
+			return;
+		}
 		ndrv_finish(c, result);
 		return;
 	}
@@ -985,6 +1414,18 @@ void helper_call(struct helper *h, struct ndrv_call *c, struct video *v, struct 
 		}
 		if (step >= STEP_W_CURRENT && step <= STEP_W_TESTED) {
 			scroll(h, c, w, result);
+			return;
+		}
+		if (step >= STEP_GO_CURRENT && step <= STEP_GO_DRAWN) {
+			go_filter_step(h, c, result);
+			return;
+		}
+		if (step >= STEP_M_COUNT && step <= STEP_M_UNHILITE) {
+			go_menu_step(h, c, result);
+			return;
+		}
+		if (step >= STEP_O_TRASH && step <= STEP_O_DISP_ADDR) {
+			open_step(h, c, result);
 			return;
 		}
 		ndrv_finish(c, 0);

@@ -500,10 +500,13 @@ static void patch_step(struct helper *h, struct clip *clip, struct ndrv_call *c,
 /* Its imports' TVectors (TVECTORS + 8 * k), and its data: this version's copy, or an older one */
 enum { IMP_WNE, IMP_GET_MAIN_DEVICE, IMP_DM_SET_DISPLAY_MODE, IMP_CALL_UNIVERSAL_PROC, IMP_TEMP_NEW_HANDLE, IMP_HLOCK,
        IMP_DISPOSE_HANDLE, IMP_GET_CURRENT_PROCESS, IMP_GET_FRONT_PROCESS, IMP_SAME_PROCESS, IMP_POST_EVENT,
-       IMP_FIND_WINDOW, IMP_TEST_CONTROL };
+       IMP_FIND_WINDOW, IMP_TEST_CONTROL, IMP_NEW_MENU, IMP_DISPOSE_MENU, IMP_INSERT_MENU, IMP_DELETE_MENU,
+       IMP_DRAW_MENU_BAR, IMP_COUNT_M_ITEMS, IMP_DELETE_MENU_ITEM, IMP_APPEND_MENU, IMP_SET_MENU_ITEM_TEXT,
+       IMP_HILITE_MENU, IMP_FIND_FOLDER, IMP_FS_MAKE_FSSPEC, IMP_AE_CREATE_DESC, IMP_AE_CREATE_APPLE_EVENT,
+       IMP_AE_PUT_PARAM_DESC, IMP_AE_SEND, IMP_AE_DISPOSE_DESC };
 #define IMPORT(k) (TVECTORS + 8u * (k))
 
-/* (version: 1, 2, or 3, this one's) */
+/* (version: 1, 2, 3 or 4, this one's) */
 static void helper_load(struct helper *h, unsigned version)
 {
 	helper_init(h);
@@ -511,7 +514,7 @@ static void helper_load(struct helper *h, unsigned version)
 	memset(mem_ptr(&mem, TOC), 0, 0x1000);
 	for (unsigned k = 0; k < NDRV_MAX_IMPORTS && (k == 0 || h->layout.import[k]); k++)
 		mem_w32(&mem, TOC + h->layout.import[k], IMPORT(k));
-	uint32_t data = TOC + (version == 3 ? h->layout.extra : h->v2_extra);
+	uint32_t data = TOC + (version == 4 ? h->layout.extra : version == 3 ? h->v3_extra : h->v2_extra);
 	if (version > 1) {                                      /* 'syHp', its version */
 		mem_w32(&mem, data, FOURCC('s', 'y', 'H', 'p'));
 		mem_w32(&mem, data + 4, version);
@@ -532,7 +535,7 @@ static void test_helper(void)
 {
 	struct helper h;
 	struct clip clip = { 0 };
-	helper_load(&h, 3);
+	helper_load(&h, 4);
 	video_init(&video, &mem, FB, FB_SIZE, 16600000);
 	const uint32_t event = TOC + h.layout.extra + 8;
 	struct ndrv_call c;
@@ -616,7 +619,7 @@ static void test_helper_clipboard(void)
 {
 	struct helper h;
 	struct clip clip = { .enabled = true };
-	helper_load(&h, 3);
+	helper_load(&h, 4);
 	video_init(&video, &mem, FB, FB_SIZE, 16600000);
 	const uint32_t event = TOC + h.layout.extra + 8;
 	struct ndrv_call c;
@@ -869,7 +872,7 @@ static void test_helper_wheel(void)
 {
 	struct helper h;
 	struct clip clip = { 0 };
-	helper_load(&h, 3);
+	helper_load(&h, 4);
 	wheel.enabled = true;
 	video_init(&video, &mem, FB, FB_SIZE, 16600000);
 	struct ndrv_call c;
@@ -1001,6 +1004,175 @@ static void test_helper_wheel(void)
 	CHECK_EQ(wheel.scrolled, 6);
 }
 
+/* Version 3 (before seamless Go menu) continues switching modes at its own data offset */
+static void test_helper_v3(void)
+{
+	struct helper h;
+	struct clip clip = { .enabled = true };
+	helper_load(&h, 3);
+	video_init(&video, &mem, FB, FB_SIZE, 16600000);
+	const uint32_t event = TOC + h.v3_extra + 8;
+	struct ndrv_call c;
+
+	CHECK(h.v3_extra != h.layout.extra && h.v3_extra != h.v2_extra);
+	helper_step(&h, &clip, &c, 0, 0);
+	CHECK(h.running && h.old && !h.patched);
+	CHECK(c.tvector == IMPORT(IMP_WNE) && c.out[1] == event);
+	memset(mem_ptr(&mem, event), 0, 16);
+	video_request_size(&video, 800, 512);
+	helper_step(&h, &clip, &c, NDRV_ENTRY_RESUME, 0);
+	CHECK_EQ(c.tvector, IMPORT(IMP_GET_MAIN_DEVICE));
+	helper_step(&h, &clip, &c, NDRV_ENTRY_RESUME, 0x5000);
+	CHECK(c.tvector == IMPORT(IMP_DM_SET_DISPLAY_MODE) && c.out[2] == TOC + h.v3_extra + 24);
+	helper_step(&h, &clip, &c, NDRV_ENTRY_RESUME, 0);
+	CHECK_EQ(h.switches, 1);
+	quit(&h, &clip, event);
+}
+
+/* Seamless mode: Finder's Go menu (volumes + Trash) and opening disks via 'aevt' 'odoc' */
+static void test_helper_seamless(void)
+{
+	struct helper h;
+	struct clip clip = { 0 };
+	helper_load(&h, 4);
+	h.seamless_enabled = true;
+	h.seamless = true;
+	video_init(&video, &mem, FB, FB_SIZE, 16600000);
+	const uint32_t event = TOC + h.layout.extra + 8;
+	struct ndrv_call c;
+
+	/* Finder is current; one online volume "Macintosh HD" (-1) in VCB queue */
+	memcpy(mem_ptr(&mem, 0x02E0), "\x06" "Finder", 7);
+	memcpy(mem_ptr(&mem, 0x0910), "\x06" "Finder", 7);
+	mem_w32(&mem, 0x0356 + 2, 0x80000);
+	memset(mem_ptr(&mem, 0x80000), 0, 96);
+	memcpy(mem_ptr(&mem, 0x80000 + 44), "\x0C" "Macintosh HD", 13);
+	mem_w16(&mem, 0x80000 + 72, 8);                         /* vcbDrvNum */
+	mem_w16(&mem, 0x80000 + 78, (uint16_t)-1);              /* vcbVRefNum */
+
+	/* Empty MenuList at 0x0A1C -> handle 0x81000 -> block 0x81100 */
+	mem_w32(&mem, 0x0A1C, 0x81000);
+	mem_w32(&mem, 0x81000, 0x81100);
+	mem_w16(&mem, 0x81100, 0);                              /* lastMenu = 0 */
+
+	#define MENU_SELECT_ENTRY (0xE00 + 4 * 0x13D)
+	mem_w32(&mem, MENU_SELECT_ENTRY, 0x5555);
+	mem_w32(&mem, JGNE_FILTER, 0);
+	helper_step(&h, &clip, &c, 0, 0);
+	CHECK(h.patched);
+	check_descriptor(mem_r32(&mem, MENU_SELECT_ENTRY), 0xF0, TOC + h.layout.entry[5]);
+
+	/* Filter in Finder while in background: records Finder's PSN, leaves front app's menu bar untouched */
+	null_event();
+	patch_step(&h, &clip, &c, 3, EVENT);
+	CHECK_EQ(c.tvector, IMPORT(IMP_GET_CURRENT_PROCESS));
+	mem_w32(&mem, c.out[0], 0);
+	mem_w32(&mem, c.out[0] + 4, 0x2001);
+	patch_step(&h, &clip, &c, NDRV_ENTRY_RESUME, 0);
+	CHECK_EQ(c.tvector, IMPORT(IMP_GET_FRONT_PROCESS));
+	mem_w32(&mem, c.out[0], 0);
+	mem_w32(&mem, c.out[0] + 4, 0x2002);
+	patch_step(&h, &clip, &c, NDRV_ENTRY_RESUME, 0);
+	CHECK_EQ(c.tvector, IMPORT(IMP_SAME_PROCESS));
+	mem_w8(&mem, c.out[2], 0);
+	patch_step(&h, &clip, &c, NDRV_ENTRY_RESUME, 0);
+	CHECK(c.done && h.finder_known && !helper_finder_front(&h));
+
+	/* Filter in Finder while in front: creates and inserts Go menu (ID 23917) */
+	patch_step(&h, &clip, &c, 3, EVENT);
+	CHECK_EQ(c.tvector, IMPORT(IMP_GET_CURRENT_PROCESS));
+	mem_w32(&mem, c.out[0], 0);
+	mem_w32(&mem, c.out[0] + 4, 0x2001);
+	patch_step(&h, &clip, &c, NDRV_ENTRY_RESUME, 0);
+	CHECK_EQ(c.tvector, IMPORT(IMP_GET_FRONT_PROCESS));
+	mem_w32(&mem, c.out[0], 0);
+	mem_w32(&mem, c.out[0] + 4, 0x2001);
+	patch_step(&h, &clip, &c, NDRV_ENTRY_RESUME, 0);
+	CHECK_EQ(c.tvector, IMPORT(IMP_SAME_PROCESS));
+	mem_w8(&mem, c.out[2], 1);
+	patch_step(&h, &clip, &c, NDRV_ENTRY_RESUME, 0);
+	CHECK(helper_finder_front(&h));
+	CHECK_EQ(c.tvector, IMPORT(IMP_NEW_MENU));
+	CHECK_EQ(c.out[0], 23917);
+	mem_w32(&mem, 0x82000, 0x82100);                        /* MenuHandle -> MenuRecord */
+	mem_w16(&mem, 0x82100, 23917);                          /* menuID */
+	patch_step(&h, &clip, &c, NDRV_ENTRY_RESUME, 0x82000);
+	CHECK(c.tvector == IMPORT(IMP_INSERT_MENU) && c.out[0] == 0x82000 && c.out[1] == 0);
+	/* Simulate InsertMenu adding it to MenuList */
+	mem_w16(&mem, 0x81100, 6);
+	mem_w32(&mem, 0x81100 + 6, 0x82000);
+	patch_step(&h, &clip, &c, NDRV_ENTRY_RESUME, 0);
+	CHECK_EQ(c.tvector, IMPORT(IMP_DRAW_MENU_BAR));
+	patch_step(&h, &clip, &c, NDRV_ENTRY_RESUME, 0);
+	CHECK(c.done);
+
+	/* MenuSelect in Finder: populates Go ("Macintosh HD", "(-", "Trash") and chooses item 1 */
+	patch_step(&h, &clip, &c, 5, 0x000A0090);
+	CHECK_EQ(c.tvector, IMPORT(IMP_COUNT_M_ITEMS));
+	patch_step(&h, &clip, &c, NDRV_ENTRY_RESUME, 0);
+	CHECK_EQ(c.tvector, IMPORT(IMP_APPEND_MENU));           /* blank slot for vol 1 */
+	patch_step(&h, &clip, &c, NDRV_ENTRY_RESUME, 0);
+	CHECK_EQ(c.tvector, IMPORT(IMP_SET_MENU_ITEM_TEXT));    /* "Macintosh HD" */
+	CHECK(!memcmp(mem_ptr(&mem, c.out[2]), "\x0C" "Macintosh HD", 13));
+	patch_step(&h, &clip, &c, NDRV_ENTRY_RESUME, 0);
+	CHECK_EQ(c.tvector, IMPORT(IMP_APPEND_MENU));           /* separator "(-" */
+	patch_step(&h, &clip, &c, NDRV_ENTRY_RESUME, 0);
+	CHECK_EQ(c.tvector, IMPORT(IMP_APPEND_MENU));           /* "Trash" */
+	patch_step(&h, &clip, &c, NDRV_ENTRY_RESUME, 0);
+	CHECK(c.tvector == IMPORT(IMP_CALL_UNIVERSAL_PROC) && c.out[0] == 0x5555);
+	patch_step(&h, &clip, &c, NDRV_ENTRY_RESUME, (23917u << 16) | 1u);
+	CHECK_EQ(c.tvector, IMPORT(IMP_HILITE_MENU));
+	CHECK(h.open_kind == HELPER_OPEN_VOLUME && h.open_vref == -1);
+	patch_step(&h, &clip, &c, NDRV_ENTRY_RESUME, 0);
+	CHECK(c.done && c.result == 0);
+
+	/* Next look() step sends 'aevt' 'odoc' to 'MACS' for (-1, fsRtDirID) */
+	memset(mem_ptr(&mem, event), 0, 16);
+	helper_step(&h, &clip, &c, NDRV_ENTRY_RESUME, 0);
+	CHECK_EQ(c.tvector, IMPORT(IMP_FS_MAKE_FSSPEC));
+	CHECK_EQ(c.out[0], (uint32_t)-1);
+	CHECK_EQ(c.out[1], 2);
+	helper_step(&h, &clip, &c, NDRV_ENTRY_RESUME, 0);
+	CHECK_EQ(c.tvector, IMPORT(IMP_AE_CREATE_DESC));        /* 'sign' 'MACS' */
+	helper_step(&h, &clip, &c, NDRV_ENTRY_RESUME, 0);
+	CHECK_EQ(c.tvector, IMPORT(IMP_AE_CREATE_APPLE_EVENT)); /* 'aevt' 'odoc' */
+	helper_step(&h, &clip, &c, NDRV_ENTRY_RESUME, 0);
+	CHECK_EQ(c.tvector, IMPORT(IMP_AE_CREATE_DESC));        /* 'fss ' */
+	helper_step(&h, &clip, &c, NDRV_ENTRY_RESUME, 0);
+	CHECK_EQ(c.tvector, IMPORT(IMP_AE_PUT_PARAM_DESC));     /* '----' */
+	helper_step(&h, &clip, &c, NDRV_ENTRY_RESUME, 0);
+	CHECK_EQ(c.tvector, IMPORT(IMP_AE_SEND));
+	helper_step(&h, &clip, &c, NDRV_ENTRY_RESUME, 0);
+	CHECK_EQ(c.tvector, IMPORT(IMP_AE_DISPOSE_DESC));
+	helper_step(&h, &clip, &c, NDRV_ENTRY_RESUME, 0);
+	CHECK_EQ(c.tvector, IMPORT(IMP_AE_DISPOSE_DESC));
+	helper_step(&h, &clip, &c, NDRV_ENTRY_RESUME, 0);
+	CHECK_EQ(c.tvector, IMPORT(IMP_AE_DISPOSE_DESC));
+	helper_step(&h, &clip, &c, NDRV_ENTRY_RESUME, 0);
+	CHECK_EQ(c.tvector, IMPORT(IMP_WNE));
+	CHECK_EQ(h.opens, 1);
+
+	/* Seamless off: removes Go menu from Finder's menu bar */
+	h.seamless = false;
+	patch_step(&h, &clip, &c, 3, EVENT);
+	CHECK_EQ(c.tvector, IMPORT(IMP_GET_CURRENT_PROCESS));
+	patch_step(&h, &clip, &c, NDRV_ENTRY_RESUME, 0);
+	CHECK_EQ(c.tvector, IMPORT(IMP_GET_FRONT_PROCESS));
+	patch_step(&h, &clip, &c, NDRV_ENTRY_RESUME, 0);
+	CHECK_EQ(c.tvector, IMPORT(IMP_SAME_PROCESS));
+	mem_w8(&mem, c.out[2], 1);
+	patch_step(&h, &clip, &c, NDRV_ENTRY_RESUME, 0);
+	CHECK_EQ(c.tvector, IMPORT(IMP_DELETE_MENU));
+	patch_step(&h, &clip, &c, NDRV_ENTRY_RESUME, 0);
+	CHECK_EQ(c.tvector, IMPORT(IMP_DISPOSE_MENU));
+	patch_step(&h, &clip, &c, NDRV_ENTRY_RESUME, 0);
+	CHECK_EQ(c.tvector, IMPORT(IMP_DRAW_MENU_BAR));
+	patch_step(&h, &clip, &c, NDRV_ENTRY_RESUME, 0);
+	CHECK(c.done);
+
+	quit(&h, &clip, event);
+}
+
 /* Blue Printer: what Desktop Printing reads in the files (the structure Desktop Printer Utility's LPR printers have) */
 static void test_desktop_printer(void)
 {
@@ -1067,7 +1239,9 @@ void test_tools(void)
 	test_helper();
 	test_helper_v1();
 	test_helper_v2();
+	test_helper_v3();
 	test_helper_clipboard();
 	test_helper_wheel();
+	test_helper_seamless();
 	mem_free(&mem);
 }

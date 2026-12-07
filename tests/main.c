@@ -67,6 +67,7 @@ int main(int argc, char **argv)
 		{ "ui", test_ui },
 		{ "launcher", test_launcher },
 		{ "browser", test_browser },
+		{ "seamless", test_seamless },
 	};
 
 	env_renamed("blue-tests");

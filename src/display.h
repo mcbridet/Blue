@@ -19,6 +19,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "seamless.h"
 #include "ui.h"
 #include "video.h"
 
@@ -58,6 +59,7 @@ enum display_event_type {
 	DISPLAY_EVENT_PAD_REMOVED,      /* pad */
 	DISPLAY_EVENT_PAD_BUTTON,       /* pad, button (pad.h's, SDL's), down */
 	DISPLAY_EVENT_PAD_AXIS,         /* pad, button: the axis (pad.h's), value (-32768 to 32767; triggers 0 up) */
+	DISPLAY_EVENT_FOCUS,            /* down: whether the window now has the keyboard focus */
 };
 
 struct display_event {
@@ -140,6 +142,12 @@ struct display_frame {
 };
 struct display_frame *display_frame_begin(struct display *d, unsigned width, unsigned height, unsigned bpp,
 					  size_t row_bytes);
+/*
+ * Between display_frame_begin() and display_frame_end(): the 1-bit opacity mask
+ * and hit-test rectangles for seamless mode (`mask` NULL: opaque frame).
+ */
+void display_frame_mask(struct display *d, const uint64_t *mask, size_t row_words,
+			const struct seamless_rect *rects, unsigned nrects, uint64_t generation, bool accept_all);
 void display_frame_end(struct display *d);
 
 /*
@@ -278,6 +286,10 @@ bool display_prompt(struct display *d, const char *text, const char *yes, const 
 
 /* A third button for the question shown, on the left (UI_PROMPT_ALT): Don't Ask Again */
 void display_prompt_alt(struct display *d, const char *label);
+
+/* Seamless mode: whether it's chosen, active on the window now, showing the Mac's desktop, and why it can't be */
+void display_seamless_state(struct display *d, bool wanted, bool active, bool show_desktop, const char *why_not);
+bool display_seamless_supported(const struct display *d);
 
 /*
  * The status bar (with the menu's SDL only), below the screen: shown or

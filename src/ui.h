@@ -76,7 +76,9 @@ enum ui_action { UI_NONE, UI_RESUME, UI_RESTART, UI_SHUT_DOWN, UI_SCREENSHOT, UI
 		 UI_USB_CONNECT,                /* (+ the host's device's number in the menu's list) */
 		 UI_USB_CONNECT_LAST = UI_USB_CONNECT + UI_USB_DEVICES - 1,
 		 UI_LAUNCH,                     /* (the launcher's, or the menu's Settings: ui_launch_event() says what) */
-		 UI_INTEGER_SCALE };            /* (whole-number scaling only, or not: the window's) */
+		 UI_INTEGER_SCALE,              /* (whole-number scaling only, or not: the window's) */
+		 UI_SEAMLESS,                   /* (seamless mode: Mac OS's windows among the host's) */
+		 UI_SHOW_DESKTOP };             /* (... with the Mac's desktop shown in place, for its icons) */
 
 /* What becomes of the mouse after the menu */
 enum ui_mouse {
@@ -211,8 +213,8 @@ enum ui_launch_file { UI_FILE_ROM, UI_FILE_NVRAM, UI_FILE_PHONEBOOK, UI_FILES };
 #define UI_RECENT_PATH 512              /* (a longer path isn't offered again) */
 
 enum ui_launch_switch {
-	UI_SWITCH_INTEGER_SCALE, UI_SWITCH_STATUS_BAR, UI_SWITCH_NET, UI_SWITCH_MODEM, UI_SWITCH_SOUND, UI_SWITCH_GPU,
-	UI_SWITCH_NVRAM,
+	UI_SWITCH_INTEGER_SCALE, UI_SWITCH_STATUS_BAR, UI_SWITCH_SEAMLESS, UI_SWITCH_NET, UI_SWITCH_MODEM,
+	UI_SWITCH_SOUND, UI_SWITCH_GPU, UI_SWITCH_NVRAM,
 	UI_SWITCH_MIC, UI_SWITCH_RIGHT_CLICK,   /* (the settings file's, for every machine: not a machine's lines) */
 	UI_SWITCHES
 };
@@ -351,6 +353,9 @@ struct ui_state {
 	/* the menu's Settings: the machine the run is of, to change (NULL: none) */
 	const struct ui_launcher *settings;
 	bool integer;                   /* ... the window scales by whole numbers only */
+	/* seamless mode: whether it's chosen, active now, showing the Mac's desktop, or why it can't be chosen */
+	bool seamless, seamless_active, show_desktop;
+	const char *seamless_why_not;
 	/* the file browser, over whatever else is shown (NULL: none): the window's, which ui_draw() uses and changes */
 	struct browser *browser;
 };
@@ -380,6 +385,9 @@ void ui_capture_key(struct ui *u, uint8_t adb_key, bool down);
 
 /* The change UI_PAD_EDIT says was made (after ui_draw()) */
 void ui_pad_edit(const struct ui *u, struct ui_pad_edit *out);
+
+/* The bounding box (in window units, shadow included) of the boxes drawn by the last ui_draw(); false if none. */
+bool ui_bounds(const struct ui *u, struct ui_rect *out);
 
 /*
  * Draws the status bar, a prompt and the menu (whichever are shown) over what

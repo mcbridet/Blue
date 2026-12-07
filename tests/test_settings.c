@@ -289,6 +289,7 @@ static const char machine_text[] =
 	"scale = Auto\n"
 	"integer-scale = ON\n"
 	"status-bar = off\n"
+	"seamless = on\n"
 	"\n"
 	"[network]\n"
 	"net = on\n"
@@ -320,7 +321,7 @@ static void test_machine(void)
 	CHECK(!warn[0] && settings_machine_given(m));
 	CHECK(m->ram_mb == 256 && !strcmp(m->rom, "/roms/Mac OS ROM") && !strcmp(m->nvram, "/Users/me/blue.nvram"));
 	CHECK(m->gpu == 0 && m->net == 1 && m->modem == 0 && m->sound == 0 && m->status_bar == 0 &&
-	      m->integer_scale == 1 && m->scale == 0);
+	      m->integer_scale == 1 && m->seamless == 1 && m->scale == 0);
 	CHECK_EQ(m->drives, 4);
 	CHECK(!m->drive[0].cdrom && !strcmp(m->drive[0].path, "/Volumes/Mac/Mac OS 9.img"));
 	CHECK(m->drive[1].cdrom && !strcmp(m->drive[1].path, "/iso/9.2.2.iso"));
@@ -338,7 +339,7 @@ static void test_machine(void)
 	CHECK(strstr(out, "\n[machine]\n") && strstr(out, "\nram = 256\n") && strstr(out, "\ngpu = off\n"));
 	CHECK(strstr(out, "\ndisk = /Volumes/Mac/Mac OS 9.img\ncdrom = /iso/9.2.2.iso\ncdrom =\ndisk = /disks/second.img\n"
 			  "floppy = /flop/one.img\nfloppy = /flop/two.img\nshare = /Users/me/Shared\n"));
-	CHECK(strstr(out, "\nscale = auto\ninteger-scale = on\nstatus-bar = off\n"));
+	CHECK(strstr(out, "\nscale = auto\ninteger-scale = on\nstatus-bar = off\nseamless = on\n"));
 	CHECK(strstr(out, "\nnet = on\nmodem = off\nmodem-phonebook = /Users/me/numbers.txt\n"));
 	CHECK(strstr(out, "\nmicrophone = off\n") && strstr(out, "\noutput = off\n"));
 	settings_init(again);

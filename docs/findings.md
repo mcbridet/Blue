@@ -3373,3 +3373,34 @@ made to start up.
   - **The commands that want a reply with data** (print waiting jobs, short and long queue state,
     `\001`, `\003`, `\004`) are given none: answering them would need the connection closed to say the
     answer is over. A job didn't need them.
+- **Seamless mode, QuickDraw's `rowBytes` and MultiFinder's menu bar**
+  (`src/seamless.c`, `src/video.c`, `src/tools.c`; macOS 5120 x 1440 at 1x,
+  Mac OS 8.5 and 9.2.2):
+  - **One cutout overlay rather than one host window per Mac window:** Classic
+    QuickDraw clips every background window's `visRgn` into the single shared
+    screen `PixMap`, so occluded window pixels don't exist in RAM, and Wayland
+    forbids clients placing top-level windows at screen coordinates. Walking
+    the Layer Manager tree (`CurLayer` `0x0A90` up through `+130` to the root
+    layer, then `subWindows` `+164` and `nextWindow` `+144`) gives every
+    process's visible `WindowRecord`s (`WindowList` at `0x09D6` holds only the
+    front process's), and Finder's `"Desktop"` backdrop has an empty `strucRgn`
+    (`(0,0)-(0,0)`), so unioning non-empty `strucRgn`s with open menus in
+    `MBSaveLoc` (`0x0B5C`) and framebuffer writes while the mouse button is
+    down (`DragGrayRgn`, `TrackDrag`) cuts out the desktop cleanly.
+  - **Ultra-wide displays and QuickDraw's 14-bit `rowBytes`:** `PixMap.rowBytes`
+    is a signed 16-bit word whose top two bits are flags (`0x8000` marks a
+    `PixMap`), capping `rowBytes` at `0x3FFC` (16,380 bytes), or 4,088 pixels
+    at 32 bpp: a 5120 x 1440 display at 1x was clamped to 3,840 wide under a
+    16 MB framebuffer and would overflow `rowBytes` at 32 bpp even with 64 MB.
+    `FB_SIZE` is now 64 MB (aligned at `0x84000000` for `pci.c`'s BAR mask),
+    and custom modes wider than 4,088 pixels (up to 8,184) offer 16-bit
+    ("Thousands", `rowBytes <= 16,368`) and return to `wanted_depth` when the
+    screen narrows again.
+  - **Touching `MenuList` only when the Finder is in front:** `CurApName`
+    (`0x0910`) names the cooperatively scheduled process, not the frontmost
+    one (`GetFrontProcess`), so checking `CurApName` alone both inserted the
+    Finder's **Go** menu during background slices and saw false Finder
+    activation edges whenever `Blue Enhancements` woke. `go_filter()` checks
+    `SameProcess(GetCurrentProcess, GetFrontProcess)` before touching the menu
+    bar and records Finder's `ProcessSerialNumber` so `nk.c` tracks true
+    front-process transitions.

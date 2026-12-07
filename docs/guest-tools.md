@@ -2,7 +2,7 @@
 
 Some things only code inside Mac OS can do. Blue's guest tools are that
 code: Blue Enhancements (the screen following the window, the
-clipboard, the scroll wheel), Blue 3D Engine, Blue's OpenGL libraries, Blue Pippin Library
+clipboard, the scroll wheel, seamless mode's Finder **Go** menu), Blue 3D Engine, Blue's OpenGL libraries, Blue Pippin Library
 and Blue Game Controllers. The installer also puts a desktop printer, Blue Printer, on the
 Desktop (below), which is no code. This document describes how Blue offers and installs
 them, and how each works. How to use them is in the
@@ -232,6 +232,23 @@ event (`kEventMouseWheelMoved`): telling them apart, and sending that to
 the window's event target, would take CarbonLib's calls from inside each
 application. Applications with scroll bars of their own drawing, that
 aren't controls (some browsers' pages, some editors), get the arrow keys.
+
+### Seamless mode's Finder Go menu
+
+In [seamless mode](window.md#the-scale), the Finder's desktop backdrop (and
+its icons) are cut out. Blue Enhancements (version 4) adds a **Go** menu to
+the Finder's menu bar while seamless mode is on and the Finder is the front
+application (`NewMenu` / `InsertMenu` / `DrawMenuBar` from the `GetNextEvent`
+filter, removed again with `DeleteMenu` / `DisposeMenu` when seamless mode
+turns off). Patching `MenuSelect` populates **Go** on click from the mounted
+online volumes in `VCBQHdr` (`0x0356`, named with `SetMenuItemText` so
+meta-characters in volume names are shown literally), followed by a separator
+and **Trash**; choosing an item unhilites the menu bar and sends an `'aevt'`
+`'odoc'` AppleEvent (`FSMakeFSSpec`, `FindFolder` for `'trsh'`, `AESend` to
+`'MACS'`) on the helper's next wake. When seamless mode engages, or when the
+Finder comes to the front or Blue regains host focus while the Finder has no
+visible windows, `nk.c` likewise asks the helper to open the startup disk
+(never on `⌘W` while already focused in the Finder).
 
 ## Blue 3D Engine
 

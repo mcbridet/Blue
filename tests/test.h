@@ -88,5 +88,6 @@ void test_welcome(void);
 void test_ui(void);
 void test_launcher(void);
 void test_browser(void);
+void test_seamless(void);
 
 #endif

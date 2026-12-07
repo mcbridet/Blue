@@ -98,7 +98,7 @@ static void test_machine(struct launcher *l)
 	launcher_describe(l, &ui);
 	CHECK(ui.drives == 0 && !ui.can_start && strstr(ui.status, "Nothing to start up from") && checks == 0);
 	CHECK(ui.ram_mb == 128 && ui.scale == 0 && ui.on[UI_SWITCH_NET] && ui.on[UI_SWITCH_STATUS_BAR] &&
-	      !ui.on[UI_SWITCH_INTEGER_SCALE] && ui.on[UI_SWITCH_NVRAM]);
+	      !ui.on[UI_SWITCH_INTEGER_SCALE] && !ui.on[UI_SWITCH_SEAMLESS] && ui.on[UI_SWITCH_NVRAM]);
 	CHECK(strstr(ui.kept, "Kept in ") && strstr(ui.kept, "Blue/settings.ini"));
 
 	/* a disk, a CD, an empty CD-ROM drive: in order, shown by name and place, the startup disk looked at once */
@@ -327,10 +327,13 @@ static void test_attach(struct launcher *l)
 	CHECK(launcher_do(l, UI_LAUNCH_SCALE, 0, 3, NULL) == NULL);
 	CHECK(launcher_do(l, UI_LAUNCH_SWITCH, UI_SWITCH_STATUS_BAR, 0, NULL) == NULL);
 	CHECK(launcher_do(l, UI_LAUNCH_SWITCH, UI_SWITCH_INTEGER_SCALE, 1, NULL) == NULL);
+	CHECK(launcher_do(l, UI_LAUNCH_SWITCH, UI_SWITCH_SEAMLESS, 1, NULL) == NULL);
 	launcher_describe(l, &ui);
-	CHECK(!ui.pending && ui.scale == 3 && !ui.on[UI_SWITCH_STATUS_BAR] && ui.on[UI_SWITCH_INTEGER_SCALE]);
-	CHECK(file_says(settings, "scale = 3"));                /* (and they're kept) */
-	CHECK(!launcher_switch(l, UI_SWITCH_STATUS_BAR) && launcher_switch(l, UI_SWITCH_INTEGER_SCALE));
+	CHECK(!ui.pending && ui.scale == 3 && !ui.on[UI_SWITCH_STATUS_BAR] && ui.on[UI_SWITCH_INTEGER_SCALE] &&
+	      ui.on[UI_SWITCH_SEAMLESS]);
+	CHECK(file_says(settings, "scale = 3") && file_says(settings, "seamless = on"));        /* (and they're kept) */
+	CHECK(!launcher_switch(l, UI_SWITCH_STATUS_BAR) && launcher_switch(l, UI_SWITCH_INTEGER_SCALE) &&
+	      launcher_switch(l, UI_SWITCH_SEAMLESS));
 
 	/* the rest wait for a restart: pending, with the machine as it'll be kept */
 	CHECK(launcher_do(l, UI_LAUNCH_RAM, 0, 256, NULL) == NULL);

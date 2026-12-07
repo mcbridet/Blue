@@ -27,7 +27,7 @@
 #define VIDEO_FIRST_DEPTH_MODE 0x80u
 #define VIDEO_VBL_HZ 60u
 #define VIDEO_FRAME_SOURCES 32          /* 3D drawing contexts paced by its refresh (see video_frame_shown()) */
-#define VIDEO_PAGES 4096                /* framebuffer pages video_copy_changes() keeps track of (16 MB) */
+#define VIDEO_PAGES 16384               /* framebuffer pages video_copy_changes() keeps track of (64 MB) */
 #define VIDEO_QUIET 8                   /* ... watched once they've stayed the same for this many frames */
 
 struct video_mode {
@@ -58,6 +58,7 @@ struct video {
 	uint32_t fb_base, fb_size;
 	unsigned mode;                  /* index into video_modes */
 	unsigned depth;                 /* index into the depth list */
+	unsigned wanted_depth;          /* depth Mac OS chose (restored after a wide custom mode needed 16-bit) */
 	unsigned preferred_mode, preferred_depth;
 	uint8_t clut[256][3];
 	bool luminance_mapping;
