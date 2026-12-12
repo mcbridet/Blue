@@ -734,6 +734,14 @@ static bool call(struct mp *mp, struct ppc_cpu *cpu, int32_t *result)
 	int32_t status = MP_NO_ERR;
 
 	switch (r[0]) {
+	case 0: {       /* (page r3: given to the kernel for its own pool, by Virtual PC with 'AltR' in r5; Blue's has none, so it's only checked) */
+		uint32_t area;
+		if ((r[3] & 0xFFF) || !r[3] || !area_at(mp, 0, r[3], &area))
+			status = MP_INSUFFICIENT_RESOURCES_ERR;
+		break;
+	}
+	case 1:         /* (nothing: NanoKernel 2 returns noErr whatever r3 to r6 are; Virtual PC's are a page, 0, 'AltR' and 1) */
+		break;
 	case 3:         /* MPProcessors(r3: 0 all, else those scheduled) -> r3 (not a status): there's one */
 		status = 1;
 		break;

@@ -174,3 +174,30 @@ Finder selects it), then JISIN. It shows its title, then a photo at a
 time, the next at a click. A scripted click doesn't select a desktop icon
 (see [findings.md](findings.md), "Desktop icons from scripts"), which is why opening the disc that way seemed to
 do nothing.
+
+## Virtual PC 6
+
+Connectix's Virtual PC 6 (a PowerPC application, with its own x86
+translator) starts on 9.1, but doesn't run a PC yet. Opening a PC (or
+dropping its file on the application) first stopped the run with
+`unimplemented Multiprocessing Services call`, twice: it makes MPDispatch
+calls 1 and 0 (`sc` with r0 1, then 0, r3 a page in its memory, r5 `AltR`, r6
+1), which NanoKernel 2 answers with noErr (`MPCall_1` does nothing; `MPCall_0`
+takes the page for the kernel's own memory pool, which Blue's doesn't have,
+so it only checks it: `mp.c`; both are in the reverse-engineered source).
+Virtual PC then opens the PC's window, which stays black under "An unexpected
+error occurred when running the PC", "Unknown Exception 0". That's the same
+with the interpreter, without fastmem, in instruction time, with less memory,
+and without the network, modem and sound, and no exception reaches the guest.
+What's seen: it makes three tasks named `VtPC`, one waiting on a termination
+queue and two on semaphores nothing signals (a wait with no timeout), while
+its main thread loops a few million times in 40 seconds on a critical
+region (`MPEnterCriticalRegion`, `MPCurrentTaskID` twice, `MPExitCriticalRegion`)
+with nothing else in Multiprocessing Services to wake the others. What the
+main thread waits for isn't known yet.
+
+Its PC Setup Assistant also refuses a drive image that's dynamically
+expandable beyond 2 GB on a volume that isn't Mac OS Extended ("does not
+reside on a Mac OS Extended volume": 2 GB is the largest file on an HFS
+volume), which is the volume's, not Blue's: a disk image holding a bare
+HFS volume (its signature `BD` at offset 1024) is such a volume.

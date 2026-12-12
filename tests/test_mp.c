@@ -848,7 +848,9 @@ static void test_processes(void)
  * The startup objects, in NanoKernel 2's order (its IDs for them in the
  * reference run, until its semaphores and idle task); the processors of a
  * coherence group (62), scheduling on them (44, 45); clock drift
- * correction (132)
+ * correction (132); call 1, which does nothing, and call 0, which takes a page
+ * of RAM for the kernel's pool (Virtual PC makes both, with 'AltR' in r5, and
+ * stopped the run when they weren't there)
  */
 static void test_processors(void)
 {
@@ -879,6 +881,22 @@ static void test_processors(void)
 	uint32_t off[] = { 0 }, ppb[] = { 1500 };
 	CHECK_EQ(call(132, 1, off), MP_NO_ERR);
 	CHECK_EQ(call(132, 1, ppb), MP_NO_ERR);
+
+	/* call 1: noErr, whatever it's given, and nothing else changes */
+	uint32_t altr[] = { 0x1EBAF000u, 0, 0x416C7452u, 1 };
+	uint32_t tasks = mp.tasks, current = mp.current;
+	CHECK_EQ(call(1, 4, altr), MP_NO_ERR);
+	CHECK_EQ(call(1, 0, NULL), MP_NO_ERR);
+	CHECK_EQ(mp.tasks, tasks);
+	CHECK_EQ(mp.current, current);
+
+	/* call 0: a page in RAM is taken; one that isn't aligned, isn't RAM or is the first isn't */
+	CHECK(mp_add_area(&mp, 0, 0x20000000u, MP_AREA_READ_WRITE, true));     /* (512 MB) */
+	uint32_t page[] = { 0x1EC06000u, 1, 0x416C7452u, 1 }, odd[] = { 0x1EC06010u }, zero[] = { 0 }, high[] = { 0x20000000u };
+	CHECK_EQ(call(0, 4, page), MP_NO_ERR);
+	CHECK_EQ(call(0, 1, odd), MP_INSUFFICIENT_RESOURCES_ERR);
+	CHECK_EQ(call(0, 1, zero), MP_INSUFFICIENT_RESOURCES_ERR);
+	CHECK_EQ(call(0, 1, high), MP_INSUFFICIENT_RESOURCES_ERR);
 }
 
 void test_mp(void)
