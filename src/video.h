@@ -61,6 +61,9 @@ struct video {
 	unsigned wanted_depth;          /* depth Mac OS chose (restored after a wide custom mode needed 16-bit) */
 	unsigned preferred_mode, preferred_depth;
 	uint8_t clut[256][3];
+	uint8_t gamma[3][256];          /* what Mac OS's gamma table (SetGamma) makes of each channel's value: the screen is shown through it */
+	bool gamma_on;                  /* ... unless it's linear, as it is until Mac OS sets one */
+	unsigned gamma_serial;          /* ... and counts the tables set, for the window to see them change */
 	bool luminance_mapping;
 	bool vbl_disabled;              /* Mac OS turned VBL interrupts off (SetInterrupt) */
 	uint8_t sync;
@@ -188,6 +191,8 @@ int video_screenshot(const struct video *v, const char *path);
  */
 struct video_palette {
 	unsigned bpp;
+	bool gamma;                     /* a gamma table is in use: 16 and 32 bits per pixel go through it ... */
+	uint8_t table[3][256];          /* ... (red, green, blue), as the CLUT's colours have */
 	uint32_t color[256];            /* each CLUT entry (8 bits per pixel and fewer) */
 	uint32_t bytes[256][8];         /* ... and the pixels each byte holds (fewer than 8) */
 };

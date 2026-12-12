@@ -78,6 +78,9 @@ void video_init(struct video *v, struct mem *mem, uint32_t fb_base, uint32_t fb_
 		v->custom[k] = (struct video_mode){ 640, 480, CUSTOM_TIMING };
 	for (int k = 0; k < 256; k++)
 		v->clut[k][0] = v->clut[k][1] = v->clut[k][2] = (uint8_t)(255 - k);
+	for (int c = 0; c < 3; c++)
+		for (int k = 0; k < 256; k++)
+			v->gamma[c][k] = (uint8_t)k;
 }
 
 void video_set_time(struct video *v, uint64_t tb)
@@ -132,6 +135,9 @@ static void enable_vbl(struct video *v, bool on)
 #define EXTRA_CURSOR_CTAB 1508u         /* ColorTable for colorMap: 8 bytes, then a ColorSpec for each */
 #define EXTRA_CURSOR_IMAGE 3548u        /* the cursor: a byte a pixel */
 #define EXTRA_CURSOR_SIZE (EXTRA_CURSOR_IMAGE + VIDEO_CURSOR_SIZE * VIDEO_CURSOR_SIZE)
+/* ... and, for every driver, the gamma table Mac OS set (as a GammaTbl of 3 channels, for GetGamma), after them */
+#define EXTRA_GAMMA_SET ((EXTRA_CURSOR_SIZE + 3u) & ~3u)
+#define EXTRA_END (EXTRA_GAMMA_SET + 12 + 3 * 256)
 
 /*
  * The cursor format: 8 bits a pixel, CURSOR_COLORS colours from colorMap
@@ -169,13 +175,20 @@ size_t video_build_ndrv(struct video *v, uint8_t *out, size_t size, uint32_t hos
 	};
 
 	/* A linear gamma table (GammaTbl) for GetGamma to point at */
-	uint8_t extra[EXTRA_CURSOR_SIZE] = { 0 };
+	uint8_t extra[EXTRA_END] = { 0 };
 	uint8_t *gamma = extra + EXTRA_GAMMA;
 	gamma[7] = 1;                   /* gChanCnt */
 	gamma[8] = 0x01;                /* gDataCnt = 256 */
 	gamma[11] = 8;                  /* gDataWidth */
 	for (int k = 0; k < 256; k++)
 		gamma[12 + k] = (uint8_t)k;
+	gamma = extra + EXTRA_GAMMA_SET;        /* (the one SetGamma writes: GetGamma gives it once there is one) */
+	gamma[7] = 3;
+	gamma[8] = 0x01;
+	gamma[11] = 8;
+	for (int c = 0; c < 3; c++)
+		for (int k = 0; k < 256; k++)
+			gamma[12 + 256 * c + k] = (uint8_t)k;
 	memcpy(extra + EXTRA_IST_NAME, "driver-ist", sizeof "driver-ist");
 
 	/* HardwareCursorDescriptorRec (colorEncodings is filled in when the driver runs) */
@@ -204,7 +217,7 @@ size_t video_build_ndrv(struct video *v, uint8_t *out, size_t size, uint32_t hos
 		/* (without the hardware cursor, the driver is as it was before there was one) */
 		.import_count = v->hw_cursor ? IMP_COUNT : IMP_VSL_PREPARE_CURSOR,
 		.extra = extra,
-		.extra_len = v->hw_cursor ? EXTRA_CURSOR_SIZE : EXTRA_SIZE,
+		.extra_len = EXTRA_END,
 	};
 	return ndrv_build(&spec, out, size, &v->layout);
 }
@@ -397,6 +410,55 @@ static int32_t get_entries(struct video *v, uint32_t rec)
 	return NO_ERR;
 }
 
+/*
+ * A GammaTbl (version, type, formula size, channels, entries and bits an entry, then the formula, then each
+ * channel's entries: a byte each up to 8 bits, else 16), as Mac OS 9 games and its Display Manager set it to
+ * change the screen's brightness: a channel's value k comes out as its entry k (of 256; fewer are spread out).
+ * One channel is all three's. It's kept (as 8 bits, for GetGamma) and the screen shown through it.
+ */
+static int32_t set_gamma(struct video *v, uint32_t table, uint32_t toc)
+{
+	struct mem *m = v->mem;
+	uint8_t lut[3][256];
+
+	if (!table) {
+		for (int c = 0; c < 3; c++)
+			for (int k = 0; k < 256; k++)
+				lut[c][k] = (uint8_t)k;
+	} else {
+		if (!mem_ok(m, table, 12, MEM_R))
+			return PARAM_ERR;
+		unsigned formula = mem_r16(m, table + 4), channels = mem_r16(m, table + 6), count = mem_r16(m, table + 8),
+			 width = mem_r16(m, table + 10);
+		if ((channels != 1 && channels != 3) || count < 1 || count > 4096 || width < 1 || width > 16)
+			return PARAM_ERR;
+		unsigned bytes = width > 8 ? 2 : 1, top = (1u << width) - 1;
+		uint32_t data = table + 12 + formula;
+		if (!mem_ok(m, data, channels * count * bytes, MEM_R))
+			return PARAM_ERR;
+		for (unsigned c = 0; c < 3; c++) {
+			uint32_t at = data + (channels == 3 ? c : 0) * count * bytes;
+			for (unsigned k = 0; k < 256; k++) {
+				unsigned entry = count == 1 ? 0 : (k * (count - 1) + 127) / 255;
+				unsigned value = bytes == 2 ? mem_r16(m, at + 2 * entry) : mem_r8(m, at + entry);
+				value = value > top ? top : value;
+				lut[c][k] = (uint8_t)((value * 255 + top / 2) / top);
+			}
+		}
+	}
+	memcpy(v->gamma, lut, sizeof lut);
+	v->gamma_on = false;
+	for (int c = 0; c < 3; c++)
+		for (int k = 0; k < 256; k++)
+			v->gamma_on |= lut[c][k] != k;
+	v->gamma_serial++;
+	uint32_t at = toc + v->layout.extra + EXTRA_GAMMA_SET + 12;
+	for (int c = 0; c < 3; c++)
+		for (int k = 0; k < 256; k++)
+			mem_w8(m, at + 256 * (uint32_t)c + (uint32_t)k, lut[c][k]);
+	return NO_ERR;
+}
+
 static void set_mode(struct video *v, unsigned mode, unsigned depth)
 {
 	if (mode != v->mode || depth != v->depth)
@@ -411,7 +473,6 @@ static int32_t control(struct video *v, uint32_t pb, uint32_t toc)
 	unsigned code = mem_r16(m, pb + PB_CS_CODE);
 	uint32_t p = mem_r32(m, pb + PB_CS_PARAM);
 	int d, md;
-	(void)toc;
 
 	switch (code) {
 	case 1:         /* KillIO */
@@ -427,8 +488,8 @@ static int32_t control(struct video *v, uint32_t pb, uint32_t toc)
 	case 3:         /* SetEntries (VDSetEntryRecord) */
 	case 8:         /* DirectSetEntries */
 		return set_entries(v, p);
-	case 4:         /* SetGamma: only the linear table is supported */
-		return NO_ERR;
+	case 4:         /* SetGamma (VDGammaRecord: a GammaTbl; none: linear) */
+		return set_gamma(v, mem_r32(m, p), toc);
 	case 5:         /* GrayPage (VDPageInfo) */
 		if (mem_r16(m, p + 6) != 0)
 			return PARAM_ERR;
@@ -505,7 +566,7 @@ static int32_t status(struct video *v, uint32_t pb, uint32_t toc)
 		mem_w8(m, p, v->vbl_disabled);
 		return NO_ERR;
 	case 8:         /* GetGamma */
-		mem_w32(m, p, toc + v->layout.extra + EXTRA_GAMMA);
+		mem_w32(m, p, toc + v->layout.extra + (v->gamma_serial ? EXTRA_GAMMA_SET : EXTRA_GAMMA));
 		return NO_ERR;
 	case 10:        /* GetCurMode (VDSwitchInfoRec) */
 		mem_w16(m, p, (uint16_t)(VIDEO_FIRST_DEPTH_MODE + v->depth));
@@ -660,6 +721,11 @@ void video_to_rgb(const struct video *v, uint8_t *rgb)
 				unsigned index = (row[bit / 8] >> (8 - bpp - bit % 8)) & ((1u << bpp) - 1);
 				memcpy(out, v->clut[index], 3);
 			}
+			if (v->gamma_on) {
+				out[0] = v->gamma[0][out[0]];
+				out[1] = v->gamma[1][out[1]];
+				out[2] = v->gamma[2][out[2]];
+			}
 		}
 	}
 }
@@ -668,8 +734,11 @@ void video_palette(const struct video *v, struct video_palette *p)
 {
 	unsigned bpp = video_bpp(v), colors = bpp <= 8 ? 1u << bpp : 0;
 	p->bpp = bpp;
+	p->gamma = v->gamma_on;
+	memcpy(p->table, v->gamma, sizeof p->table);
 	for (unsigned k = 0; k < colors; k++)
-		p->color[k] = 0xFF000000u | (uint32_t)v->clut[k][0] << 16 | (uint32_t)v->clut[k][1] << 8 | v->clut[k][2];
+		p->color[k] = 0xFF000000u | (uint32_t)v->gamma[0][v->clut[k][0]] << 16 | (uint32_t)v->gamma[1][v->clut[k][1]] << 8 |
+			      v->gamma[2][v->clut[k][2]];
 	if (bpp >= 8)
 		return;
 	for (unsigned b = 0; b < 256; b++)
@@ -694,6 +763,23 @@ static void convert_16(const uint8_t *in, uint32_t *out, unsigned width)
 	}
 }
 
+/* ... through a gamma table */
+static void convert_32_gamma(const struct video_palette *p, const uint8_t *in, uint32_t *out, unsigned width)
+{
+	for (unsigned x = 0; x < width; x++)
+		out[x] = 0xFF000000u | (uint32_t)p->table[0][in[4 * x + 1]] << 16 | (uint32_t)p->table[1][in[4 * x + 2]] << 8 |
+			 p->table[2][in[4 * x + 3]];
+}
+
+static void convert_16_gamma(const struct video_palette *p, const uint8_t *in, uint32_t *out, unsigned width)
+{
+	for (unsigned x = 0; x < width; x++) {
+		uint32_t px = be16(in + 2 * x), r = px >> 10 & 31, g = px >> 5 & 31, b = px & 31;
+		out[x] = 0xFF000000u | (uint32_t)p->table[0][r << 3 | r >> 2] << 16 | (uint32_t)p->table[1][g << 3 | g >> 2] << 8 |
+			 p->table[2][b << 3 | b >> 2];
+	}
+}
+
 void video_convert(const struct video_palette *p, const uint8_t *src, size_t src_pitch, unsigned width,
 		   unsigned rows, uint32_t *dst, size_t dst_pitch)
 {
@@ -702,9 +788,15 @@ void video_convert(const struct video_palette *p, const uint8_t *src, size_t src
 		const uint8_t *in = src + y * src_pitch;
 		uint32_t *out = (uint32_t *)(void *)((uint8_t *)dst + y * dst_pitch);
 		if (p->bpp == 32) {
-			convert_32(in, out, width);
+			if (p->gamma)
+				convert_32_gamma(p, in, out, width);
+			else
+				convert_32(in, out, width);
 		} else if (p->bpp == 16) {
-			convert_16(in, out, width);
+			if (p->gamma)
+				convert_16_gamma(p, in, out, width);
+			else
+				convert_16(in, out, width);
 		} else if (p->bpp == 8) {
 			for (unsigned x = 0; x < width; x++)
 				out[x] = p->color[in[x]];

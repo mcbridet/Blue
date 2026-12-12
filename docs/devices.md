@@ -238,7 +238,15 @@ program of the time using the serial driver, or a real adapter, which is a thing
 
 The display driver (`src/video.c`) offers 640x480 to 1280x1024 at 1-32 bits per pixel, CLUT and gamma
 calls, and a vertical-blank (VBL) interrupt, as the iMac's ATI chip
-has: 60 times a second of guest time, a device event on the timebase
+has. SetGamma (Control 4, a `GammaTbl` of one or three channels, 8 or 16 bits
+an entry; none is linear) is how games change the brightness (and what the Display Manager's
+`DMSetGammaByTable` and fades come to): the
+screen is shown through the table, in the window's pixels and the
+screenshots (`video_palette()`, `video_convert()`, `video_to_rgb()`), and
+GetGamma (Status 8) gives back the table last set, as 8 bits, or a linear one;
+a table that can't be used (other channel counts, more than 16 bits an
+entry) is refused. A new table is shown at the window's next frame
+(`gamma_serial`). The vertical blank: 60 times a second of guest time, a device event on the timebase
 (vertical blank n at n/60 s), on the chip's line into the interrupt
 controller (source 22, level 2) while the driver has it on. At Open the
 driver installs its handler in the display node's interrupt set (its

@@ -548,6 +548,7 @@ struct machine {
 	bool host_focused;
 	bool seamless_was_active, seamless_was_focused, seamless_was_finder;
 	uint8_t shown_clut[256][3];     /* the CLUT the window was last handed */
+	unsigned shown_gamma;           /* ... and the count of gamma tables set by then (video.gamma_serial) */
 	uint64_t shown_ns;              /* ... and when it last had something new */
 	bool window_compare;            /* BLUE_WINDOW_COMPARE: the window finds changes by comparing only (no watch) */
 	/* BLUE_WINDOW_PROFILE (see window_profile()) */
@@ -3927,9 +3928,11 @@ static void display_frame(struct machine *m, uint64_t now)
 	struct display_frame *f = display_frame_begin(m->display, w, h, bpp, rb);
 	if (f) {
 		bool all = !f->kept || now - m->shown_ns >= 1000000000u ||
-			   memcmp(m->shown_clut, m->video.clut, sizeof m->shown_clut) != 0;
+			   memcmp(m->shown_clut, m->video.clut, sizeof m->shown_clut) != 0 ||
+			   m->shown_gamma != m->video.gamma_serial;
 		if (all) {
 			memcpy(m->shown_clut, m->video.clut, sizeof m->shown_clut);
+			m->shown_gamma = m->video.gamma_serial;
 			video_palette(&m->video, &f->palette);
 		}
 		unsigned n = video_copy_changes(&m->video, f->pixels, f->changed, rows, all, !m->window_compare);

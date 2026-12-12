@@ -522,6 +522,157 @@ static void test_vbl_driver(void)
 	CHECK_EQ(video_next_vbl(v), 6 * TIMEBASE + 276667);
 }
 
+/* A GammaTbl at `at`: version 0, type 0, no formula, `channels` of `count` entries of `width` bits (a byte up to 8, else 16) */
+static void put_gamma_table(uint32_t at, unsigned channels, unsigned count, unsigned width, const uint16_t *entries)
+{
+	mem_w16(&mem, at + 6, (uint16_t)channels);
+	mem_w16(&mem, at + 8, (uint16_t)count);
+	mem_w16(&mem, at + 10, (uint16_t)width);
+	for (unsigned k = 0; k < channels * count; k++) {
+		if (width > 8)
+			mem_w16(&mem, at + 12 + 2 * k, entries[k]);
+		else
+			mem_w8(&mem, at + 12 + k, (uint8_t)entries[k]);
+	}
+}
+
+/* Where each colour goes through the gamma table in the window's pixels, and the screenshots' */
+static void check_pixel(struct video *v, unsigned r, unsigned g, unsigned b, unsigned wr, unsigned wg, unsigned wb)
+{
+	uint8_t *fb = mem_ptr(&mem, FB), rgb[3 * 640 * 480];
+	uint32_t out[2];
+	struct video_palette p;
+	memset(fb, 0, 8);
+	fb[1] = (uint8_t)r;
+	fb[2] = (uint8_t)g;
+	fb[3] = (uint8_t)b;
+	video_to_rgb(v, rgb);
+	CHECK(rgb[0] == wr && rgb[1] == wg && rgb[2] == wb);
+	video_palette(v, &p);
+	video_convert(&p, fb, 8, 1, 1, out, 8);
+	CHECK_EQ(out[0], 0xFF000000u | wr << 16 | wg << 8 | wb);
+}
+
+/*
+ * SetGamma, which games use to change the brightness: the screen goes through the table (one channel is all
+ * three's; 8 or 16 bits an entry; none is linear), GetGamma gives it back, a table it can't use is refused
+ */
+static void test_gamma(void)
+{
+	struct video *v = &video;
+	static uint8_t ndrv[8192];
+	struct ndrv_call c;
+	static uint16_t red[256], ramp[256], deep[256], three[3 * 256], coarse[16];
+	const uint32_t table = 0x60000;
+
+	video_init(v, &mem, FB, FB_SIZE, TIMEBASE);
+	video_build_ndrv(v, ndrv, sizeof ndrv, 1);
+	load_driver(v, ndrv);
+	for (v->depth = 0; v->depth < VIDEO_DEPTHS && video_bpp(v) != 32; v->depth++)
+		;
+	CHECK_EQ(video_bpp(v), 32);
+	v->mode = 0;
+	check_pixel(v, 200, 100, 50, 200, 100, 50);
+	CHECK(driver(v, &c, NDRV_STATUS, 8, PARAM));
+	uint32_t linear = mem_r32(&mem, PARAM);
+	CHECK(linear > TOC && !v->gamma_on);
+
+	/* three channels: red halved, green as it was, blue reversed */
+	for (unsigned k = 0; k < 256; k++) {
+		three[k] = (uint16_t)(k / 2);
+		three[256 + k] = (uint16_t)k;
+		three[512 + k] = (uint16_t)(255 - k);
+	}
+	put_gamma_table(table, 3, 256, 8, three);
+	mem_w32(&mem, PARAM, table);
+	CHECK(driver(v, &c, NDRV_CONTROL, 4, PARAM));
+	CHECK_EQ(c.result, 0);
+	CHECK(v->gamma_on);
+	CHECK_EQ(v->gamma_serial, 1);
+	check_pixel(v, 200, 100, 50, 100, 100, 205);
+	CHECK(driver(v, &c, NDRV_STATUS, 8, PARAM));
+	uint32_t got = mem_r32(&mem, PARAM);
+	CHECK(got != linear && mem_r16(&mem, got + 6) == 3 && mem_r8(&mem, got + 12 + 200) == 100 &&
+	      mem_r8(&mem, got + 12 + 512 + 50) == 205);
+	/* ... at 16 bits a pixel too (5 bits a channel, widened) */
+	for (v->depth = 0; v->depth < VIDEO_DEPTHS && video_bpp(v) != 16; v->depth++)
+		;
+	CHECK_EQ(video_bpp(v), 16);
+	{
+		uint8_t *fb = mem_ptr(&mem, FB), rgb[3 * 640 * 480];
+		uint32_t out;
+		struct video_palette p;
+		fb[0] = 0x7C;                   /* red 31, green 0, blue 0 */
+		fb[1] = 0x00;
+		video_to_rgb(v, rgb);
+		video_palette(v, &p);
+		video_convert(&p, fb, 2, 1, 1, &out, 4);
+		CHECK(rgb[0] == 127 && rgb[1] == 0 && rgb[2] == 255);
+		CHECK_EQ(out, 0xFF7F00FFu);
+	}
+	/* ... and through the CLUT at 8 */
+	for (v->depth = 0; v->depth < VIDEO_DEPTHS && video_bpp(v) != 8; v->depth++)
+		;
+	v->clut[3][0] = 200;
+	v->clut[3][1] = 100;
+	v->clut[3][2] = 50;
+	mem_ptr(&mem, FB)[0] = 3;
+	{
+		struct video_palette p;
+		video_palette(v, &p);
+		CHECK_EQ(p.color[3], 0xFF6464CDu);
+	}
+
+	/* one channel of 8 bits is all three's; fewer entries are spread out; wider ones are scaled down */
+	for (unsigned k = 0; k < 256; k++)
+		red[k] = (uint16_t)(255 - k);
+	put_gamma_table(table, 1, 256, 8, red);
+	mem_w32(&mem, PARAM, table);
+	CHECK(driver(v, &c, NDRV_CONTROL, 4, PARAM));
+	CHECK_EQ(c.result, 0);
+	CHECK_EQ(v->gamma_serial, 2);
+	CHECK(v->gamma[0][10] == 245 && v->gamma[1][10] == 245 && v->gamma[2][10] == 245);
+	for (unsigned k = 0; k < 16; k++)
+		coarse[k] = (uint16_t)k;
+	put_gamma_table(table, 1, 16, 4, coarse);
+	mem_w32(&mem, PARAM, table);
+	CHECK(driver(v, &c, NDRV_CONTROL, 4, PARAM));
+	CHECK(v->gamma[0][0] == 0 && v->gamma[0][255] == 255 && v->gamma[0][128] == 136);   /* (entry 8 of 15) */
+	for (unsigned k = 0; k < 256; k++)
+		deep[k] = (uint16_t)(k * 257);
+	put_gamma_table(table, 1, 256, 16, deep);
+	mem_w32(&mem, PARAM, table);
+	CHECK(driver(v, &c, NDRV_CONTROL, 4, PARAM));
+	CHECK(!v->gamma_on);                    /* (a linear one, said at 16 bits) */
+	for (unsigned k = 0; k < 256; k++)
+		ramp[k] = (uint16_t)(k * 3 / 4);
+	put_gamma_table(table, 1, 256, 8, ramp);
+	mem_w32(&mem, PARAM, table);
+	CHECK(driver(v, &c, NDRV_CONTROL, 4, PARAM));
+	CHECK(v->gamma_on && v->gamma[0][255] == 191);
+
+	/* what can't be used: refused, and the table as it was stays */
+	unsigned serial = v->gamma_serial;
+	put_gamma_table(table, 2, 256, 8, three);
+	mem_w32(&mem, PARAM, table);
+	CHECK(driver(v, &c, NDRV_CONTROL, 4, PARAM));
+	CHECK(c.result != 0);
+	put_gamma_table(table, 1, 256, 17, three);
+	mem_w32(&mem, PARAM, table);
+	CHECK(driver(v, &c, NDRV_CONTROL, 4, PARAM));
+	CHECK(c.result != 0);
+	CHECK(v->gamma_on && v->gamma_serial == serial && v->gamma[0][255] == 191);
+
+	/* none: linear again, and GetGamma is the driver's own */
+	mem_w32(&mem, PARAM, 0);
+	CHECK(driver(v, &c, NDRV_CONTROL, 4, PARAM));
+	CHECK_EQ(c.result, 0);
+	CHECK(!v->gamma_on && v->gamma[0][77] == 77);
+	for (v->depth = 0; v->depth < VIDEO_DEPTHS && video_bpp(v) != 32; v->depth++)
+		;
+	check_pixel(v, 200, 100, 50, 200, 100, 50);
+}
+
 void test_video(void)
 {
 	if (mem_init(&mem)) {
@@ -536,5 +687,6 @@ void test_video(void)
 	test_vbl_timing();
 	test_frame_pacing();
 	test_vbl_driver();
+	test_gamma();
 	mem_free(&mem);
 }
