@@ -192,7 +192,7 @@ static void td_copy(struct ohci *o, uint32_t cbp, uint32_t be, uint8_t *buf, uin
 static void update_rhsc(struct ohci *o)
 {
 	bool change = (o->rh_status & RHS_OCIC) != 0;
-	for (unsigned k = 0; k < OHCI_PORTS; k++)
+	for (unsigned k = 0; k < o->ports; k++)
 		change |= (o->port[k] & PORT_CHANGES) != 0;
 	if (change)
 		o->int_status |= OHCI_INT_RHSC;
@@ -219,7 +219,7 @@ static void start_frames(struct ohci *o, uint64_t n)
 /* The device at this address, on an enabled port that isn't being reset or suspended */
 static struct usb_device *find_device(const struct ohci *o, unsigned addr)
 {
-	for (unsigned k = 0; k < OHCI_PORTS; k++) {
+	for (unsigned k = 0; k < o->ports; k++) {
 		struct usb_device *d = o->dev[k];
 		if (d && (o->port[k] & (PORT_CCS | PORT_PES | PORT_PSS | PORT_PRS)) == (PORT_CCS | PORT_PES) &&
 		    d->addr == addr)
@@ -593,6 +593,8 @@ static void end_frame(struct ohci *o)
 		struct ohci_async *a = &o->work->async[k];
 		if (a->used && o->frames - a->seen > STALE_FRAMES)
 			give_up(a);
+		else if (a->used && atomic_load_explicit(&a->x.done, memory_order_acquire))
+			o->busy = true;
 	}
 
 	if (o->done_head && o->done_count == 0 && !(o->int_status & OHCI_INT_WDH) && o->hcca &&
@@ -606,7 +608,7 @@ static void end_frame(struct ohci *o)
 	if (o->done_count != 7 && o->done_count)
 		o->done_count--;
 
-	for (unsigned k = 0; k < OHCI_PORTS; k++) {
+	for (unsigned k = 0; k < o->ports; k++) {
 		if (o->reset_frames[k] && --o->reset_frames[k] == 0) {
 			o->port[k] = (o->port[k] & ~(PORT_PRS | PORT_PSS)) | PORT_PES | PORT_PRSC;
 			if (o->dev[k])
@@ -649,16 +651,17 @@ void ohci_init(struct ohci *o, struct mem *mem)
 {
 	memset(o, 0, sizeof *o);
 	o->mem = mem;
+	o->ports = OHCI_PORTS;
 	reset_hc(o);
 	o->control = HCFS_RESET << CTL_HCFS_SHIFT;     /* (a hardware reset leaves it in USBRESET) */
 	o->rh_a = RHA_DEFAULT;
-	for (unsigned k = 0; k < OHCI_PORTS; k++)
+	for (unsigned k = 0; k < OHCI_MAX_PORTS; k++)
 		o->port[k] = PORT_PPS;
 }
 
 void ohci_free(struct ohci *o)
 {
-	for (unsigned k = 0; k < OHCI_PORTS; k++) {
+	for (unsigned k = 0; k < OHCI_MAX_PORTS; k++) {
 		struct usb_device *d = ohci_disconnect(o, k);
 		if (d)
 			d->ops->destroy(d);
@@ -669,10 +672,14 @@ void ohci_free(struct ohci *o)
 
 bool ohci_connect(struct ohci *o, unsigned k, struct usb_device *d)
 {
-	if (k >= OHCI_PORTS || o->dev[k])
+	if (k >= OHCI_MAX_PORTS || o->dev[k])
 		return false;
 	if (!o->work && !(o->work = calloc(1, sizeof *o->work)))
 		return false;
+	if (k >= o->ports) {
+		o->ports = k + 1;
+		o->rh_a = (o->rh_a & ~0xFFu) | o->ports;
+	}
 	o->dev[k] = d;
 	o->ever = true;
 	d->log = o->log;
@@ -681,9 +688,14 @@ bool ohci_connect(struct ohci *o, unsigned k, struct usb_device *d)
 	return true;
 }
 
+void ohci_wake(struct ohci *o)
+{
+	o->busy = true;
+}
+
 struct usb_device *ohci_disconnect(struct ohci *o, unsigned k)
 {
-	struct usb_device *d = k < OHCI_PORTS ? o->dev[k] : NULL;
+	struct usb_device *d = k < o->ports ? o->dev[k] : NULL;
 	if (!d)
 		return NULL;
 	give_up_all(o, d, 0);
@@ -698,7 +710,7 @@ struct usb_device *ohci_disconnect(struct ohci *o, unsigned k)
 
 struct usb_device *ohci_device(const struct ohci *o, unsigned k)
 {
-	return k < OHCI_PORTS ? o->dev[k] : NULL;
+	return k < o->ports ? o->dev[k] : NULL;
 }
 
 bool ohci_waiting(const struct ohci *o)
@@ -706,7 +718,7 @@ bool ohci_waiting(const struct ohci *o)
 	for (unsigned k = 0; o->work && k < OHCI_ASYNC; k++)
 		if (o->work->async[k].used)
 			return true;
-	for (unsigned k = 0; k < OHCI_PORTS; k++)
+	for (unsigned k = 0; k < o->ports; k++)
 		if (o->dev[k] && o->dev[k]->waiting)
 			return true;
 	return false;
@@ -750,7 +762,7 @@ static uint32_t reg_read(struct ohci *o, uint32_t reg)
 	case HC_RH_B: return o->rh_b;
 	case HC_RH_STATUS: return o->rh_status;
 	default:
-		if (reg >= HC_RH_PORT && reg < HC_RH_PORT + 4 * OHCI_PORTS)
+		if (reg >= HC_RH_PORT && reg < HC_RH_PORT + 4 * o->ports)
 			return port_read(o, (reg - HC_RH_PORT) / 4);
 		return 0;
 	}
@@ -804,7 +816,7 @@ static void rh_status_write(struct ohci *o, uint32_t v)
 		o->rh_status &= ~RHS_DRWE;
 	o->rh_status &= ~(v & RHS_OCIC);
 	if (!(o->rh_a & RHA_NPS)) {     /* global power: every port not switched on its own */
-		for (unsigned k = 0; k < OHCI_PORTS; k++) {
+		for (unsigned k = 0; k < o->ports; k++) {
 			if ((o->rh_a & RHA_PSM) && (o->rh_b & (1u << (k + 17))))
 				continue;
 			if (v & RHS_LPSC)
@@ -832,7 +844,7 @@ static void reg_write(struct ohci *o, uint32_t reg, uint32_t v, uint32_t mask)
 		}
 		if (hcfs(o) == HCFS_RESET && was != HCFS_RESET) {      /* reset signalled on the bus */
 			bool any = false;
-			for (unsigned k = 0; k < OHCI_PORTS; k++) {
+			for (unsigned k = 0; k < o->ports; k++) {
 				any |= o->dev[k] != NULL;
 				reset_port(o, k);
 			}
@@ -888,7 +900,7 @@ static void reg_write(struct ohci *o, uint32_t reg, uint32_t v, uint32_t mask)
 		rh_status_write(o, v & mask);
 		return;
 	default:
-		if (reg >= HC_RH_PORT && reg < HC_RH_PORT + 4 * OHCI_PORTS)
+		if (reg >= HC_RH_PORT && reg < HC_RH_PORT + 4 * o->ports)
 			port_write(o, (reg - HC_RH_PORT) / 4, v & mask);
 		return;         /* (read-only: revision, done head, frame remaining/number) */
 	}
@@ -980,7 +992,7 @@ uint64_t ohci_next_interrupt(const struct ohci *o)
 	if (hcfs(o) != HCFS_OPERATIONAL)
 		return UINT64_MAX;
 	bool resetting = false;
-	for (unsigned k = 0; k < OHCI_PORTS; k++)
+	for (unsigned k = 0; k < o->ports; k++)
 		resetting |= o->reset_frames[k] != 0;
 	if (o->ever && (o->busy || o->done_head || resetting))
 		return o->frame_start + frame_length(o);

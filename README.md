@@ -588,8 +588,8 @@ every other box of Blue's that is taller than the window, such as Settings.
   hides its pointer, as games do (see [Keyboard and mouse](#keyboard-and-mouse)).
 - **Right button as a Control-click** sets whether your right mouse button
   (or a trackpad's two-finger click) is a Control-click, for contextual menus,
-  or does nothing (see [Keyboard and mouse](#keyboard-and-mouse)). Blue
-  remembers the choice.
+  or the Mac's second button, for games that use one (see
+  [Keyboard and mouse](#keyboard-and-mouse)). Blue remembers the choice.
 - **Controllers** lists the game controllers connected, and which mapping
   they follow; its checkbox turns them off, and **Mappings…** sets what
   their buttons, sticks and triggers do (see
@@ -786,7 +786,8 @@ clicks on the scroll bar's arrows would scroll it, a line for each step
 of the wheel (sideways too). Where there's no scroll bar under the
 pointer (the desktop, a game), and without Blue Enhancements, the wheel
 presses the arrow keys instead, a press for each line. In a game that has
-the mouse (below), the right button and the wheel do nothing.
+the mouse (below), the right button is the Mac's second button and the wheel
+turns the USB mouse's wheel.
 
 The Mac's pointer follows yours. When Mac OS hides its pointer for a
 moment, as games do, Blue captures the mouse, so that its movements go to
@@ -1364,7 +1365,7 @@ or CI), `blue boot` says so and stops: run it with `--headless`.
 | `--seamless` | Floats Mac OS's windows over your desktop once the Finder and Blue Enhancements are running (see [Seamless mode](#seamless-mode)). |
 | `--no-sound` | Doesn't play the Mac's sound. |
 | `--no-mic` | Mac OS records silence: Blue never opens your microphone (see [Sound](#sound)). |
-| `--no-right-click` | The right mouse button does nothing, instead of being a Control-click (see [Keyboard and mouse](#keyboard-and-mouse)). |
+| `--no-right-click` | The right mouse button is the Mac's second button (a USB mouse's), instead of a Control-click (see [Keyboard and mouse](#keyboard-and-mouse)). |
 | `--mic-file FILE.wav` | Mac OS's microphone hears this WAV file, over and over, instead of yours, in any run (for tests). |
 | `--no-net` | Leaves the Mac's Ethernet unplugged. |
 | `--no-printer` | Leaves out the printer at 10.0.2.5 that Mac OS prints to over LPR (queue `blue`; see [Printing](#printing)). |

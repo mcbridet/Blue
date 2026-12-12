@@ -111,11 +111,12 @@ In the window, the GUI key (Command on a Mac keyboard, the Windows or
 Super key on a PC's) is Mac OS's Command key, Alt is Option, and Control
 is Control. The left mouse button is the Mac's; the right one is a
 Control-click (Control pressed, a click, Control let go), for Mac OS 8's
-contextual menus, while the Mac's cursor shows (a game that has the mouse,
-below, gets nothing from it), unless that's turned off (Blue's menu, or
-`--no-right-click`): then it does nothing, though a press made before it was
-turned off still comes up, so Control never stays down (`right_click_acts()`
-in `src/mouse.h`). The scroll wheel's turns come in parts of
+contextual menus, while the Mac's cursor shows, unless that's turned off
+(Blue's menu, or `--no-right-click`) or a game has the mouse (below): then
+it's the second button of the Mac's USB mouse (below), which games that read
+a USB mouse's buttons see. A press made before the option was turned off still
+comes up as it began, so Control never stays down (`right_click_acts()` in
+`src/mouse.h`). The scroll wheel's turns come in parts of
 a line (SDL's precise amounts, SDL 2.0.18 and later: a mouse wheel's
 notch a line, a trackpad's two-finger scrolling in tenths), up and down
 (and left and right for a sideways wheel) as the host has them, natural
@@ -150,12 +151,33 @@ macOS keeps its own (Command-Tab, Command-Space, the screenshot keys).
 The Mac's cursor goes where the host pointer is (the low-memory mouse
 globals are set, as SheepShaver does), until Mac OS has had its cursor
 hidden for 0.3 s, as games hide it: then the pointer is captured and its
-motion goes to the ADB mouse, which is where InputSprocket and games read
-it (Unreal Tournament's mouse didn't move otherwise), until the cursor
-shows again. Control-Option (Ctrl+Alt) lets the pointer go, as does
+motion goes to the USB mouse once Mac OS is reading it (below), else to the ADB mouse,
+which is where InputSprocket and games read it (Unreal Tournament's mouse
+didn't move otherwise), until the cursor shows again. Control-Option (Ctrl+Alt) lets the pointer go, as does
 switching away from the window; a click in the window captures it again
 (the guest doesn't get that click), and so does the cursor showing and
 hiding again. The window's title says so while it's captured.
+
+### The USB mouse
+
+A run in a window (in real time, not scripted) plugs a mouse of Blue's own into
+the USB controller (`src/usbmouse.c`, `BLUE_USB_MOUSE=1` does it for any
+run): a HID boot-interface mouse with three buttons and a wheel, on a third
+root hub port that's only for it (`OHCI_MOUSE_PORT`; the two external ports are
+for devices of yours, see [devices.md](devices.md#usb)). Mac OS finds it as it would
+a mouse of the time, and when it has begun reading it (a transfer on its
+interrupt endpoint, `usbmouse_active()`), the buttons go there as well as
+to the ADB mouse that the Mac has anyway: the left button (and the middle one,
+which only a USB mouse has), the right one when it isn't a Control-click, and,
+while a game has the mouse, its motion and the wheel's lines (the wheel
+otherwise is the guest tools' or the arrow keys, above). Until Mac OS reads it, or
+without Mac OS's USB support, everything is the ADB mouse's, as before.
+Its reports are 4 bytes (buttons, x, y, wheel), motion beyond 127 in a report
+going in the next; button changes are kept in order, so a quick press and release
+are two reports. A script has `usbbutton N [down|up]` (0 left, 1 right, 2
+middle; no word is a press and a release), `usbmotion DX DY` and `usbwheel N`
+for it, which plug the mouse in for the run, as `BLUE_USB_MOUSE` does.
+`tests/test_usbmouse.c` has its descriptors, polling and reports.
 
 ## Game controllers
 

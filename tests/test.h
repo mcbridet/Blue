@@ -73,6 +73,7 @@ void test_ohci(void);
 void test_usb(void);
 void test_usbhost(void);
 void test_usbremote(void);
+void test_usbmouse(void);
 
 /* (test_usbhost.c's, for test_usbremote.c) */
 struct usb_device;

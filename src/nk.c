@@ -61,6 +61,7 @@
 #include "startup.h"
 #include "tools.h"
 #include "usbhost.h"
+#include "usbmouse.h"
 #include "usbremote.h"
 #include "usbmsd.h"
 #include "via.h"
@@ -591,7 +592,7 @@ struct machine {
 	uint64_t cursor_hidden_ns;      /* host time Mac OS's cursor was hidden (0: it's shown) */
 	bool scripted;                  /* input comes from a script (coordinates assume its screen) */
 	bool control_click;             /* the host's secondary button is down, as a Control-click */
-	bool right_click_off;           /* ... the secondary button does nothing (--no-right-click, the menu, [mouse] right-click) */
+	bool right_click_off;           /* ... the secondary button is the USB mouse's right one (--no-right-click, the menu, [mouse] right-click) */
 	/* game controllers (see pads_ready()) */
 	struct pad pad;
 	bool pads_off;                  /* ... the menu turned them off */
@@ -688,6 +689,8 @@ struct machine {
 		int port;
 	} usb_waiting[OHCI_PORTS];
 	unsigned usb_waiting_count;
+	struct usb_device *usbmouse;    /* built-in 3-button + wheel USB mouse on OHCI_MOUSE_PORT */
+	int usb_wheel_rem;              /* fractional WHEEL_LINE remainder for usbmouse */
 	struct printer printer;         /* the virtual printer at 10.0.2.5, which a restart keeps (its jobs are on the host) */
 	/* the Mac's serial port, on the SCC's channel B where the infrared port was (see serial_setup()) */
 	bool serial_on;                 /* it's there: a host device was chosen for it (the run isn't in instruction time) */
@@ -3678,7 +3681,7 @@ static void menu_action(struct machine *m, enum ui_action action, const char *pa
 		char err[1200];
 		m->right_click_off = !m->right_click_off;
 		m->settings->right_click_off = m->right_click_off;
-		printf("mouse: the right button %s\n", m->right_click_off ? "does nothing" : "is a Control-click");
+		printf("mouse: the right button %s\n", m->right_click_off ? "is the Mac's second button" : "is a Control-click");
 		if (m->settings_path[0] && settings_save(m->settings, m->settings_path, err, sizeof err))
 			printf("mouse: the setting can't be kept: %s\n", err);
 		fflush(stdout);
@@ -3937,8 +3940,9 @@ static void display_frame(struct machine *m, uint64_t now)
 		}
 		unsigned n = video_copy_changes(&m->video, f->pixels, f->changed, rows, all, !m->window_compare);
 		if (m->seamless_active) {
-			bool btn = m->cuda.adb.button_count ? m->cuda.adb.buttons[m->cuda.adb.button_count - 1]
-							    : m->cuda.adb.button;
+			bool btn = (m->cuda.adb.button_count ? m->cuda.adb.buttons[m->cuda.adb.button_count - 1]
+							     : m->cuda.adb.button) ||
+				   usbmouse_buttons(m->usbmouse) != 0;
 			seamless_update(&m->seamless, &m->mem, f->pixels, f->changed, all, w, rows, bpp, rb,
 					m->host_focused, btn, m->seamless_show_desktop);
 			display_frame_mask(m->display, m->seamless.mask, m->seamless.row_words, m->seamless.rects,
@@ -4119,13 +4123,21 @@ static void display_input(struct machine *m, uint64_t now)
 		case DISPLAY_EVENT_MOUSE_MOVE:
 			if (m->scripted)
 				break;
-			if (m->mouse_captured)
-				adb_mouse_move(&m->cuda.adb, ev.dx, ev.dy);
-			else
+			if (m->mouse_captured) {
+				if (usbmouse_active(m->usbmouse)) {
+					if (usbmouse_move(m->usbmouse, ev.dx, ev.dy)) {
+						ohci_wake(&m->ohci);
+						m->dev_dirty = true;
+					}
+				} else {
+					adb_mouse_move(&m->cuda.adb, ev.dx, ev.dy);
+				}
+			} else {
 				move_mouse_to(m, ev.x, ev.y);
+			}
 			break;
 		case DISPLAY_EVENT_MOUSE_BUTTON:
-			if ((ev.button != 0 && ev.button != 2) || m->scripted)
+			if (ev.button < 0 || ev.button > 2 || m->scripted)
 				break;
 			if (m->mouse_released && ev.down) {
 				/* a click takes the pointer back (and isn't the guest's, if that captures it) */
@@ -4135,29 +4147,69 @@ static void display_input(struct machine *m, uint64_t now)
 					break;
 			}
 			if (ev.button == 2) {
-				/* the secondary button: a Control-click (a contextual menu), unless a game has the mouse, or it's
-				 * off (it does nothing; one pressed before it was turned off still comes up) */
-				if (!right_click_acts(m->right_click_off, m->control_click, ev.down, m->mouse_captured))
+				/* the secondary button: a Control-click on the desktop when enabled, else a real USB right-click
+				 * (a press that began as a Control-click still releases Control cleanly) */
+				if (right_click_acts(m->right_click_off, m->control_click, ev.down, m->mouse_captured)) {
+					m->control_click = ev.down;
+					if (!m->mouse_captured)
+						move_mouse_to(m, ev.x, ev.y);
+					if (ev.down)
+						adb_key(&m->cuda.adb, ADB_CONTROL, true);
+					adb_mouse_button(&m->cuda.adb, ev.down);
+					if (!ev.down)
+						adb_key(&m->cuda.adb, ADB_CONTROL, false);
+					fast_start_input(m, -1, ev.down);
 					break;
-				m->control_click = ev.down;
-				if (!m->mouse_captured)
-					move_mouse_to(m, ev.x, ev.y);
-				if (ev.down)
-					adb_key(&m->cuda.adb, ADB_CONTROL, true);
-				adb_mouse_button(&m->cuda.adb, ev.down);
-				if (!ev.down)
-					adb_key(&m->cuda.adb, ADB_CONTROL, false);
-				fast_start_input(m, -1, ev.down);
+				}
+				if ((m->right_click_off || m->mouse_captured || (usbmouse_buttons(m->usbmouse) & 2)) &&
+				    usbmouse_active(m->usbmouse)) {
+					if (!m->mouse_captured)
+						move_mouse_to(m, ev.x, ev.y);
+					if (usbmouse_button(m->usbmouse, 1, ev.down)) {
+						ohci_wake(&m->ohci);
+						m->dev_dirty = true;
+					}
+					fast_start_input(m, -1, ev.down);
+				}
+				break;
+			}
+			if (ev.button == 1) {
+				if (usbmouse_active(m->usbmouse) || (usbmouse_buttons(m->usbmouse) & 4)) {
+					if (!m->mouse_captured)
+						move_mouse_to(m, ev.x, ev.y);
+					if (usbmouse_button(m->usbmouse, 2, ev.down)) {
+						ohci_wake(&m->ohci);
+						m->dev_dirty = true;
+					}
+					fast_start_input(m, -1, ev.down);
+				}
 				break;
 			}
 			if (!m->mouse_captured)
 				move_mouse_to(m, ev.x, ev.y);
-			adb_mouse_button(&m->cuda.adb, ev.down);
+			if (usbmouse_active(m->usbmouse) || (usbmouse_buttons(m->usbmouse) & 1)) {
+				if (usbmouse_button(m->usbmouse, 0, ev.down)) {
+					ohci_wake(&m->ohci);
+					m->dev_dirty = true;
+				}
+			} else {
+				adb_mouse_button(&m->cuda.adb, ev.down);
+			}
 			fast_start_input(m, -1, ev.down);
 			break;
-		case DISPLAY_EVENT_WHEEL:       /* (where the Mac's cursor shows) */
-			if (m->scripted || m->mouse_captured || m->paused)
+		case DISPLAY_EVENT_WHEEL:
+			if (m->scripted || m->paused)
 				break;
+			if (m->mouse_captured) {
+				m->usb_wheel_rem += ev.dy;
+				int ticks = m->usb_wheel_rem / WHEEL_LINE;
+				m->usb_wheel_rem -= ticks * WHEEL_LINE;
+				if (ticks && usbmouse_active(m->usbmouse) && usbmouse_wheel(m->usbmouse, ticks)) {
+					ohci_wake(&m->ohci);
+					m->dev_dirty = true;
+				}
+				break;
+			}
 			wheel_in(m, ev.dx, ev.dy);
 			break;
 		case DISPLAY_EVENT_PAD_ADDED:   /* (a scripted run's are the script's own virtual ones: see pad_script()) */
@@ -4342,6 +4394,8 @@ static int script_load(struct script *s, const char *path)
 			sscanf(rest, " %lf %lf", &dx, &dy);
 			e.a = (int)lround(dx * WHEEL_LINE);
 			e.b = (int)lround(dy * WHEEL_LINE);
+		} else if (strcmp(e.cmd, "usbbutton") == 0) {
+			sscanf(rest, " %d %15s", &e.a, e.arg);
 		} else if (strcmp(e.cmd, "pad") == 0) {
 			/* pad N plug [NAME], pad N unplug, pad N button NAME down|up, pad N axis NAME VALUE */
 			e.a = -1;
@@ -4456,6 +4510,27 @@ static void script_run(struct machine *m, struct script *s)
 		} else if (strcmp(e->cmd, "up") == 0) {
 			adb_mouse_button(&m->cuda.adb, false);
 			fast_start_input(m, -1, false);
+		} else if (strcmp(e->cmd, "usbbutton") == 0) {
+			bool down = strcmp(e->arg, "up") != 0;
+			if (usbmouse_button(m->usbmouse, (unsigned)e->a, down)) {
+				ohci_wake(&m->ohci);
+				m->dev_dirty = true;
+			}
+			if (!e->arg[0] && usbmouse_button(m->usbmouse, (unsigned)e->a, false)) {
+				ohci_wake(&m->ohci);
+				m->dev_dirty = true;
+			}
+			fast_start_input(m, -1, down);
+		} else if (strcmp(e->cmd, "usbmotion") == 0) {
+			if (usbmouse_move(m->usbmouse, e->a, e->b)) {
+				ohci_wake(&m->ohci);
+				m->dev_dirty = true;
+			}
+		} else if (strcmp(e->cmd, "usbwheel") == 0) {
+			if (usbmouse_wheel(m->usbmouse, e->a)) {
+				ohci_wake(&m->ohci);
+				m->dev_dirty = true;
+			}
 		} else if (strcmp(e->cmd, "key") == 0) {
 			bool down = strcmp(e->arg, "up") != 0;
 			adb_key(&m->cuda.adb, (uint8_t)e->a, down);
@@ -6583,9 +6658,9 @@ static void restart_from(struct machine *m, struct nk_boot_options *opt, const s
 static int restart_machine(struct machine *m, struct nk_boot_options *opt)
 {
 	static struct machine old;
-	struct usb_device *usb[OHCI_PORTS];     /* (USB devices stay plugged in) */
+	struct usb_device *usb[OHCI_MAX_PORTS]; /* (USB devices stay plugged in) */
 
-	for (unsigned k = 0; k < OHCI_PORTS; k++)
+	for (unsigned k = 0; k < OHCI_MAX_PORTS; k++)
 		usb[k] = ohci_disconnect(&m->ohci, k);
 	printer_detach(&m->printer);    /* (its jobs and converters go on; the next machine puts it on the network again) */
 	old = *m;
@@ -6699,9 +6774,10 @@ static int restart_machine(struct machine *m, struct nk_boot_options *opt)
 		return -1;
 	m->boot_ns = host_ns();
 	m->boot_keys_seen = hold_c;     /* (C held as it restarted was dealt with there: only one pressed after is looked for) */
-	for (unsigned k = 0; k < OHCI_PORTS; k++)
+	for (unsigned k = 0; k < OHCI_MAX_PORTS; k++)
 		if (usb[k])
 			ohci_connect(&m->ohci, k, usb[k]);
+	m->usbmouse = usb[OHCI_MOUSE_PORT];
 	m->install.check.apple_kept = old.install.check.apple_kept;
 	tools_startup(m, opt);
 	m->cpu.icount = old.cpu.icount;
@@ -6836,10 +6912,14 @@ int nk_boot(const struct rom *rom, const struct nk_boot_options *options)
 	printf("boot: emulator entry 0x%08X, emulator data 0x%08X, dispatch table 0x%08X, %u MB RAM\n",
 	       m.cpu.pc, m.cpu.gpr[3], m.cpu.gpr[4], m.ram_size >> 20);
 
+	bool script_usbmouse = false;
 	for (size_t k = 0; k < script.count; k++) {     /* (a script's clipboard stands in for the host's) */
 		m.clip.enabled |= strcmp(script.ev[k].cmd, "clipboard") == 0 ||
 				  strcmp(script.ev[k].cmd, "print-clipboard") == 0;
 		m.wheel.enabled |= strcmp(script.ev[k].cmd, "wheel") == 0;
+		script_usbmouse |= strcmp(script.ev[k].cmd, "usbbutton") == 0 ||
+				   strcmp(script.ev[k].cmd, "usbmotion") == 0 ||
+				   strcmp(script.ev[k].cmd, "usbwheel") == 0;
 	}
 	m.wheel.enabled |= opt->window && opt->realtime && !m.scripted;
 	m.helper.seamless_enabled = opt->seamless || (opt->window && opt->realtime && !m.scripted);
@@ -6847,6 +6927,13 @@ int nk_boot(const struct rom *rom, const struct nk_boot_options *options)
 		m.helper.seamless = true;
 
 	usb_startup(&m, opt);           /* (before the Mac's clock starts: the password for a device may take a while) */
+	if ((opt->window && opt->realtime && !m.scripted) || script_usbmouse || getenv("BLUE_USB_MOUSE")) {
+		m.usbmouse = usbmouse_open();
+		if (m.usbmouse && !ohci_connect(&m.ohci, OHCI_MOUSE_PORT, m.usbmouse)) {
+			m.usbmouse->ops->destroy(m.usbmouse);
+			m.usbmouse = NULL;
+		}
+	}
 	m.start_ns = host_ns();
 	m.idle_sleep = opt->realtime && !opt->no_idle;
 	if (opt->realtime && !opt->no_fast_start)

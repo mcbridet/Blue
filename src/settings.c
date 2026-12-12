@@ -1018,7 +1018,7 @@ size_t settings_format(const struct settings *s, char *out, size_t size)
 		    "output = %s\n", m->sound ? "on" : "off");
 	PUT("\n[mouse]\n"
 	    "# The right mouse button (or a trackpad's two-finger click) as a Control-click, for\n"
-	    "# contextual menus, or off: it does nothing\n"
+	    "# contextual menus, or off: it's the Mac's second button, as a USB mouse's, for games\n"
 	    "right-click = %s\n", s->right_click_off ? "off" : "on");
 	bool recent = false;
 	for (unsigned k = 0; k < SETTINGS_RECENTS; k++)

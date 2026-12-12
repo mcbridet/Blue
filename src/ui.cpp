@@ -1163,7 +1163,8 @@ static enum ui_action menu(struct ui *u, const struct ui_state *s, const struct 
 		if (checkbox("Right button as a Control-click", &right_click))
 			action = UI_RIGHT_CLICK;
 		tip("The Mac has a one-button mouse: your right button (or a trackpad's two-finger click) is a "
-		    "Control-click, for contextual menus. Off, it does nothing");
+		    "Control-click, for contextual menus. Off, it's the Mac's second button, as a USB mouse's, for "
+		    "games that use one");
 	}
 	if (s->pads) {
 		separator();
@@ -1839,8 +1840,8 @@ static void launch_settings(struct ui *u, const struct ui_state *s, const struct
 	 */
 	static const float every_mac = 290;
 	static const char right_why[] = "The Mac has a one-button mouse: your right button (or a trackpad's two-finger "
-					"click) is a Control-click, for contextual menus. Off, it does nothing. The same for "
-					"every Mac";
+					"click) is a Control-click, for contextual menus. Off, it's the Mac's second button, as a "
+					"USB mouse's, for games that use one. The same for every Mac";
 	static const char mic_why[] = "Mac OS records from your computer's microphone, which Blue opens only while Mac OS "
 				      "records (your computer may ask first). Off, Mac OS records silence. The same for "
 				      "every Mac";

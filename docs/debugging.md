@@ -86,6 +86,7 @@ with `#` are comments):
 | `modem recv TEXT` | the far end sends TEXT (the rest of the line: `\r`, `\n`, `\\` and `\xHH` stand for a CR, a newline, a backslash and any byte) |
 | `modem hangup` | the far end hangs up |
 | `mic play FILE`, `mic stop` | the microphone hears a WAV file (the rest of the line), once from its start, as Mac OS records; or nothing more |
+| `usbbutton N [down\|up]`, `usbmotion DX DY`, `usbwheel N` | Blue's own [USB mouse](window.md#the-usb-mouse): its button N (0 left, 1 right, 2 middle) pressed, let go, or both with no word; it moved; its wheel turned N lines (up positive). A script with any of them plugs the mouse in |
 | `usb connect FILE`, `usb disconnect [PORT]` | the USB test disk, with the image FILE (the rest of the line), plugged into a free USB port; unplugged (the test disks, or the device in port 1 or 2) |
 
 Times can be seconds of host time since the start instead, written with
@@ -333,6 +334,7 @@ and doesn't read it.
 | `BLUE_LOG_GL=1` | logs every OpenGL call |
 | `BLUE_LOG_LIBS=1` | the file SDL2, libslirp and libusb were loaded from |
 | `BLUE_LIBUSB=FILE` | loads this libusb-1.0 rather than Blue's own or the system's (the tests' stand-in for it: `build/libusb-mock.so`); never in the USB helper running as root |
+| `BLUE_USB_MOUSE=1` | plugs Blue's [USB mouse](window.md#the-usb-mouse) in for a run that isn't in a window in real time (those have it) |
 | `BLUE_USB_HELPER_TEST=1` | (macOS) starts the USB helper as you, without asking for a password (it can then take only what you could: for the tests, with the stand-in's `BLUE_LIBUSB_MOCK_HELD`; see [above](#the-usb-test-disk)) |
 | `BLUE_LOG_MODEM=1` | the modem's commands, results and calls |
 | `BLUE_LOG_MP=1` | Multiprocessing Services' calls, task switches, timers and software interrupts |

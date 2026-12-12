@@ -34,6 +34,7 @@ int main(int argc, char **argv)
 		{ "usb", test_usb },
 		{ "usbhost", test_usbhost },
 		{ "usbremote", test_usbremote },
+		{ "usbmouse", test_usbmouse },
 		{ "drivers", test_drivers },
 		{ "net", test_net },
 		{ "hfs", test_hfs },

@@ -30,7 +30,9 @@
 #include "usb.h"
 
 #define OHCI_SIZE 0x1000u
-#define OHCI_PORTS 2
+#define OHCI_PORTS 2                    /* the Mac's two external USB ports */
+#define OHCI_MOUSE_PORT 2               /* internal port for Blue's built-in USB mouse */
+#define OHCI_MAX_PORTS 3
 #define OHCI_BIT_HZ 12000000u           /* full-speed bit times per second */
 #define OHCI_ASYNC 32                   /* transfers in flight at once */
 
@@ -58,12 +60,13 @@ struct ohci {
 	uint32_t fm_interval, periodic_start, ls_threshold;
 	uint16_t fm_number;
 	bool frt;                       /* frame remaining toggle */
-	uint32_t rh_a, rh_b, rh_status, port[OHCI_PORTS];
+	unsigned ports;                 /* active root hub ports (OHCI_PORTS, or OHCI_MAX_PORTS with the built-in mouse) */
+	uint32_t rh_a, rh_b, rh_status, port[OHCI_MAX_PORTS];
 	uint64_t now;                   /* current time in bit times */
 	uint64_t frame_start;           /* when the current frame began (while operational) */
 	unsigned long frames;           /* frames counted */
-	struct usb_device *dev[OHCI_PORTS];     /* what's plugged into each port, or NULL */
-	unsigned reset_frames[OHCI_PORTS];      /* frames until a port's reset finishes */
+	struct usb_device *dev[OHCI_MAX_PORTS]; /* what's plugged into each port, or NULL */
+	unsigned reset_frames[OHCI_MAX_PORTS];  /* frames until a port's reset finishes */
 	uint8_t done_count;             /* frames until the done queue is written back (7: none due) */
 	bool ever;                      /* a device has been connected: frames service the lists */
 	bool busy;                      /* the last frame had TDs to service (not just ones in flight) */
@@ -76,8 +79,11 @@ struct ohci {
 void ohci_init(struct ohci *o, struct mem *mem);
 void ohci_free(struct ohci *o);        /* (disconnecting and destroying the devices) */
 
-/* Plugs a device into port k (0 or 1); false if one's there. */
+/* Plugs a device into port k (0..OHCI_MAX_PORTS-1); false if one's there. */
 bool ohci_connect(struct ohci *o, unsigned k, struct usb_device *d);
+
+/* Marks the controller busy so a completed pending transfer retires at the next frame. */
+void ohci_wake(struct ohci *o);
 
 /* Unplugs port k's device, its transfers given up; it's returned (NULL: none) for the caller to destroy. */
 struct usb_device *ohci_disconnect(struct ohci *o, unsigned k);
