@@ -52,7 +52,7 @@ Ghostscript that makes the PDFs comes with Blue.app and the AppImages.
 | **LPR to a virtual printer** | PostScript, from LaserWriter 8 | A PostScript renderer on the host |
 | ImageWriter on the serial port | ImageWriter escape codes and bitmaps | Mac OS offering a Printer Port; the driver isn't installed |
 | StyleWriter on the serial port | Apple's own raster format | Undocumented |
-| A virtual LaserWriter on AppleTalk | PostScript | An AppleTalk responder in Blue, which isn't there ([appletalk.md](appletalk.md)) |
+| A virtual LaserWriter on AppleTalk | PostScript | An AppleTalk responder in Blue, which isn't there |
 
 The first is the way to start: it needs neither the serial port nor AppleTalk, it works with the
 driver every install has, and the host half the others need (a job in, a PDF, the dialog) is the same.
@@ -163,7 +163,7 @@ way a Mac of the time printed. The StyleWriter's raster format would need taking
 
 Once the Chooser could find a printer by AppleTalk (NBP), LaserWriter 8 would print to it with no
 set-up at all. It needs an AppleTalk responder *inside Blue* (DDP, NBP, ATP and PAP), which is
-not the bridge to a real network that [appletalk.md](appletalk.md) plans, and it
+not a bridge to a real network, and it
 ends in the same PostScript and the same host half. It is the nicest to use and the most to build.
 
 ## Open questions
