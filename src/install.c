@@ -256,7 +256,7 @@ static const char *joint(unsigned k, unsigned n)
 	return k == 0 ? "" : k + 1 == n ? " and " : ", ";
 }
 
-#define PRINTER_HINT " (select it and choose Set Default Printer in the Printing menu to print with it)"
+#define PRINTER_HINT " (choose Set Default Printer in the Printing menu to use it)"
 #define ABOUT "They make the screen follow the window, share the clipboard and accelerate 3D, and a desktop printer, " \
 	      INSTALL_PRINTER_NAME ", goes on the Desktop for printing from Mac OS."
 #define APPLE_GOES " Apple's OpenGL libraries go to \"" DISABLED_NAME "\": Blue's take their place."
@@ -1622,16 +1622,20 @@ static void report(struct install *in, struct ndrv_call *c)
 			n += r[u].done && !said[u] && (u == t || (plain && r[u].replaced == r[t].replaced &&
 								  r[u].dir == r[t].dir && !strcmp(r[u].old_name, tool_name(u))));
 		add(s, len, "%s%s ", k++ ? " and " : "", r[t].replaced ? "updated" : "installed");
+		const bool count = plain && n > 3;      /* (the names of a long list are the tools'; "7 guest tools" will do) */
+		if (count)
+			add(s, len, "%u guest tools", n);
 		for (unsigned u = t, j = 0; u < TOOLS_FILES; u++) {
 			if (!r[u].done || said[u] || (u != t && (!plain || r[u].replaced != r[t].replaced ||
 								 r[u].dir != r[t].dir || strcmp(r[u].old_name, tool_name(u)))))
 				continue;
-			add(s, len, "%s%s", joint(j++, n), tool_name(u));
+			if (!count)
+				add(s, len, "%s%s", joint(j++, n), tool_name(u));
 			if (!plain)
 				add(s, len, " (\"%s\")", r[u].old_name);
 			said[u] = true;
 		}
-		add(s, len, " in \"%s:%s\"", in->check.system, r[t].folder);
+		add(s, len, " in \"%s\"", r[t].folder);
 	}
 	/* Apple's OpenGL libraries */
 	unsigned moved = 0;
@@ -1640,10 +1644,14 @@ static void report(struct install *in, struct ndrv_call *c)
 	in->check.apple_kept |= moved && in->apple_restoring;  /* (the user's choice: see install_begin()) */
 	if (moved) {
 		add(s, len, "%s%s Apple's ", s[0] ? "; " : "", in->apple_restoring ? "put" : "moved");
-		for (unsigned k = 0, j = 0; k < INSTALL_APPLE_GL; k++)
-			if (in->apple_moved[k].moved)
-				add(s, len, "%s%s", joint(j++, moved), apple_names[k]);
-		add(s, len, " %s \"%s:%s\"", in->apple_restoring ? "back in" : "to", in->check.system,
+		if (moved == INSTALL_APPLE_GL) {
+			add(s, len, "OpenGL libraries");
+		} else {
+			for (unsigned k = 0, j = 0; k < INSTALL_APPLE_GL; k++)
+				if (in->apple_moved[k].moved)
+					add(s, len, "%s%s", joint(j++, moved), apple_names[k]);
+		}
+		add(s, len, " %s \"%s\"", in->apple_restoring ? "back in" : "to",
 		    in->apple_restoring ? in->ext_name : in->disabled_name);
 	}
 	for (unsigned k = 0; k < INSTALL_APPLE_GL; k++)
@@ -1651,7 +1659,7 @@ static void report(struct install *in, struct ndrv_call *c)
 			add(s, len, "%scouldn't move Apple's %s: %s", s[0] ? "; " : "", apple_names[k],
 			    error_text(in->apple_moved[k].error, buf, sizeof buf));
 	if (in->printer_done)
-		add(s, len, "%sput the desktop printer \"" INSTALL_PRINTER_NAME "\" on the Desktop" PRINTER_HINT, s[0] ? "; " : "");
+		add(s, len, "%sput the printer \"" INSTALL_PRINTER_NAME "\" on the Desktop" PRINTER_HINT, s[0] ? "; " : "");
 	else if (in->printer_error)
 		add(s, len, "%scouldn't put the desktop printer \"" INSTALL_PRINTER_NAME "\" on the Desktop (%s): %s",
 		    s[0] ? "; " : "", in->printer_doing, error_text(in->printer_error, buf, sizeof buf));

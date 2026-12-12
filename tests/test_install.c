@@ -663,8 +663,8 @@ static void test_installer(void)
 	CHECK(!find(DISABLED, "Blue installing") && !find(EXTENSIONS, "Blue installing"));
 	CHECK_EQ(fs.opened, 0);
 	CHECK(fs.flushes == 1 && fs.restarts == 1 && in.restarting);
-	CHECK(strcmp(in.news, "installed Blue Enhancements in \"Test:System Folder:Extensions\" and updated "
-			      "Blue 3D Engine (\"Old 3D\") in \"Test:System Folder:Extensions (Disabled)\"; put the desktop printer \"Blue Printer\" on the Desktop (select it and choose Set Default Printer in the Printing menu to print with it). Mac OS is "
+	CHECK(strcmp(in.news, "installed Blue Enhancements in \"Extensions\" and updated "
+			      "Blue 3D Engine (\"Old 3D\") in \"Extensions (Disabled)\"; put the printer \"Blue Printer\" on the Desktop (choose Set Default Printer in the Printing menu to use it). Mac OS is "
 			      "restarting.") == 0);
 }
 
@@ -715,7 +715,7 @@ static void test_installer_errors(void)
 	CHECK(!find(EXTENSIONS, "Blue installing"));
 	CHECK_EQ(fs.opened, 0);
 	CHECK(fs.flushes == 0 && fs.restarts == 0 && !in.restarting);
-	CHECK(strcmp(in.news, "installed Blue Enhancements in \"Test:System Folder:Extensions\"; couldn't update "
+	CHECK(strcmp(in.news, "installed Blue Enhancements in \"Extensions\"; couldn't update "
 			      "Blue 3D Engine (writing it): the disk is full. Blue Enhancements starts with Mac OS next "
 			      "time.") == 0);
 
@@ -742,7 +742,7 @@ static void test_installer_errors(void)
 	run_installer(&in);
 	CHECK(same_as(find(EXTENSIONS, "Blue 3D Engine"), TOOLS_3D_ENGINE));
 	CHECK(fs.flushes == 1 && fs.restarts == 0 && !in.restarting);
-	CHECK(strcmp(in.news, "installed Blue Enhancements and Blue 3D Engine in \"Test:System Folder:Extensions\"; put the desktop printer \"Blue Printer\" on the Desktop (select it and choose Set Default Printer in the Printing menu to print with it); "
+	CHECK(strcmp(in.news, "installed Blue Enhancements and Blue 3D Engine in \"Extensions\"; put the printer \"Blue Printer\" on the Desktop (choose Set Default Printer in the Printing menu to use it); "
 			      "couldn't restart Mac OS: there isn't enough memory. Restart Mac OS to use them.") == 0);
 }
 
@@ -799,7 +799,7 @@ static void test_installer_quit(void)
 	CHECK(install_idle(&in, &w));
 	run_installer(&in);
 	CHECK(same_as(find(EXTENSIONS, "Blue Helper"), TOOLS_ENHANCEMENTS));
-	CHECK(strcmp(in.news, "updated Blue Enhancements (\"Blue Helper\") in \"Test:System Folder:Extensions\"; put the desktop printer \"Blue Printer\" on the Desktop (select it and choose Set Default Printer in the Printing menu to print with it). "
+	CHECK(strcmp(in.news, "updated Blue Enhancements (\"Blue Helper\") in \"Extensions\"; put the printer \"Blue Printer\" on the Desktop (choose Set Default Printer in the Printing menu to use it). "
 			      "Mac OS is restarting.") == 0);
 	CHECK_EQ(fs.restarts, 1);
 
@@ -893,8 +893,8 @@ static void test_installer_busy(void)
 	CHECK(same_as(find(EXTENSIONS, "Blue 3D Engine"), TOOLS_3D_ENGINE));
 	CHECK(!find(EXTENSIONS, "Blue installing"));
 	CHECK(fs.flushes == 1 && fs.restarts == 1 && in.restarting);
-	CHECK(strcmp(in.news, "updated Blue Enhancements in \"Test:System Folder:Extensions\" and installed Blue 3D "
-			      "Engine in \"Test:System Folder:Extensions\"; put the desktop printer \"Blue Printer\" on the Desktop (select it and choose Set Default Printer in the Printing menu to print with it). Mac OS is restarting.") == 0);
+	CHECK(strcmp(in.news, "updated Blue Enhancements in \"Extensions\" and installed Blue 3D "
+			      "Engine in \"Extensions\"; put the printer \"Blue Printer\" on the Desktop (choose Set Default Printer in the Printing menu to use it). Mac OS is restarting.") == 0);
 
 	/* in use for good (it never starts): the installer goes in again after a while, once, and says so */
 	memset(&fs, 0, sizeof fs);
@@ -965,9 +965,7 @@ static void test_installer_apple(void)
 	run_installer(&in);
 	for (unsigned t = 0; t < TOOLS_FILES; t++)
 		CHECK(same_as(find(EXTENSIONS, tools[t].name), t));
-	CHECK(strcmp(in.news, "installed Blue Enhancements, Blue 3D Engine, Blue OpenGL Library, Blue OpenGL Memory, "
-			      "Blue OpenGL Utility, Blue Pippin Library and Blue Game Controllers in \"Test:System "
-			      "Folder:Extensions\"; put the desktop printer \"Blue Printer\" on the Desktop (select it and choose Set Default Printer in the Printing menu to print with it). Mac OS is restarting.") == 0);
+	CHECK(strcmp(in.news, "installed 7 guest tools in \"Extensions\"; put the printer \"Blue Printer\" on the Desktop (choose Set Default Printer in the Printing menu to use it). Mac OS is restarting.") == 0);
 	h.running = true;
 
 	struct item items[12] = { folder(SYSTEM, EXTENSIONS, "Extensions"),
@@ -989,8 +987,7 @@ static void test_installer_apple(void)
 	for (unsigned k = 0; k < 3; k++)
 		CHECK(find(DISABLED, names[k]) && !find(EXTENSIONS, names[k]));
 	CHECK(strcmp(in.news, "installed Blue OpenGL Library, Blue OpenGL Memory and Blue OpenGL Utility in "
-			      "\"Test:System Folder:Extensions\"; moved Apple's OpenGLLibrary, OpenGLMemory and OpenGLUtility "
-			      "to \"Test:System Folder:Extensions (Disabled)\"; put the desktop printer \"Blue Printer\" on the Desktop (select it and choose Set Default Printer in the Printing menu to print with it). Mac OS is restarting.") == 0);
+			      "\"Extensions\"; moved Apple's OpenGL libraries to \"Extensions (Disabled)\"; put the printer \"Blue Printer\" on the Desktop (choose Set Default Printer in the Printing menu to use it). Mac OS is restarting.") == 0);
 	CHECK_EQ(fs.restarts, 1);
 
 	/* Blue's deleted (the user's doing): Apple's back, Blue's not installed */
@@ -1011,8 +1008,7 @@ static void test_installer_apple(void)
 	for (unsigned k = 0; k < 3; k++)
 		CHECK(find(EXTENSIONS, names[k]) && !find(DISABLED, names[k]));
 	CHECK(!find(EXTENSIONS, tools[TOOLS_GL_LIBRARY].name));
-	CHECK(strcmp(in.news, "put Apple's OpenGLLibrary, OpenGLMemory and OpenGLUtility back in "
-			      "\"Test:System Folder:Extensions\". Mac OS is restarting.") == 0);
+	CHECK(strcmp(in.news, "put Apple's OpenGL libraries back in \"Extensions\". Mac OS is restarting.") == 0);
 	CHECK_EQ(fs.restarts, 2);
 	/* ... after which Blue's aren't offered again, in this run */
 	CHECK(in.check.apple_kept);
@@ -1035,10 +1031,9 @@ static void test_installer_apple(void)
 	CHECK(idle_until_diverted(&in, &h, &tb));
 	run_installer(&in);
 	CHECK(find(DISABLED, names[0]) && find(EXTENSIONS, names[1]) && find(DISABLED, names[2]));
-	CHECK(strstr(in.news, "; moved Apple's OpenGLLibrary and OpenGLUtility to \"Test:System Folder:Extensions "
-			      "(Disabled)\"; couldn't move Apple's OpenGLMemory: something of that name is in the way; put the desktop "
-			      "printer \"Blue Printer\" on the Desktop (select it and choose Set Default Printer in the "
-			      "Printing menu to print with it).") !=
+	CHECK(strstr(in.news, "; moved Apple's OpenGLLibrary and OpenGLUtility to \"Extensions (Disabled)\"; "
+			      "couldn't move Apple's OpenGLMemory: something of that name is in the way; put the "
+			      "printer \"Blue Printer\" on the Desktop (choose Set Default Printer in the Printing menu to use it).") !=
 	      NULL);
 	CHECK(fs.flushes == 0 && fs.restarts == 0);
 }
@@ -1105,7 +1100,7 @@ static void test_installer_printer(void)
 	CHECK(same_as(find(EXTENSIONS, "Blue Enhancements"), TOOLS_ENHANCEMENTS));
 	CHECK_EQ(fs.opened, 0);
 	CHECK(fs.flushes == 1 && fs.restarts == 1 && in.restarting);
-	CHECK(strstr(in.news, "; put the desktop printer \"Blue Printer\" on the Desktop (select it and choose Set Default Printer in the Printing menu to print with it). Mac OS is restarting.") != NULL);
+	CHECK(strstr(in.news, "; put the printer \"Blue Printer\" on the Desktop (choose Set Default Printer in the Printing menu to use it). Mac OS is restarting.") != NULL);
 
 	/* an item of that name is left alone, and not mentioned */
 	memset(&fs, 0, sizeof fs);
