@@ -1592,7 +1592,7 @@ static void test_index(void)
 	glf_pixel_store(&st, 0x0CF5, 4);
 	drawn();
 	CHECK(idx(20, 10) == 9 && idx(21, 10) == 13);           /* (shifted left by 2, plus 5; kept to 8 bits) */
-	CHECK(idx(20, 11) == (5 + 4 * 250 & 255) && idx(21, 11) == (5 + 4 * 77 & 255));
+	CHECK(idx(20, 11) == ((5 + 4 * 250) & 255) && idx(21, 11) == ((5 + 4 * 77) & 255));
 	CHECK_EQ(idx(30, 10), 99);
 	/* an accumulation buffer isn't for indexes */
 	target.accum_bits = 8;

@@ -1001,7 +1001,7 @@ static float aa_offset(int k)
 	return ((float)k + 0.5f) / (float)RASTER_AA - 0.5f;
 }
 
-float raster_aa_cover(const float e[3][4], unsigned own, float x, float y)
+float raster_aa_cover(float e[3][4], unsigned own, float x, float y)
 {
 	/* a pixel is a square of half-diagonal 0.7072 about its center: wholly in or out of an edge's side */
 	float v[3];
@@ -1032,7 +1032,7 @@ float raster_aa_cover(const float e[3][4], unsigned own, float x, float y)
 }
 
 static void tri_rows_aa(struct raster_target *t, const struct raster_state *s, const struct tri *T, unsigned flags,
-			const float e[3][4], unsigned own)
+			float e[3][4], unsigned own)
 {
 	bool ztest = s->z_func != RASTER_Z_NONE, stencil = s->stencil_func != RASTER_Z_NONE && t->stencil;
 	const unsigned na = flags & F_TEX ? A_MAX : A_PLAIN;

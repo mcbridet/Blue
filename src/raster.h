@@ -307,7 +307,7 @@ unsigned raster_gl_fragments(const struct raster_state *s, const struct raster_c
 #define RASTER_AA 16
 bool raster_aa_edges(const struct raster_vertex *v0, const struct raster_vertex *v1, const struct raster_vertex *v2,
 		     float e[3][4], unsigned *own);
-float raster_aa_cover(const float e[3][4], unsigned own, float x, float y);
+float raster_aa_cover(float e[3][4], unsigned own, float x, float y);
 
 /* A vertex's values (but x and y) t of the way from a's to b's, as raster_gl_fragments()'s fragments have them */
 void raster_lerp_vertex(struct raster_vertex *out, const struct raster_vertex *a, const struct raster_vertex *b,
