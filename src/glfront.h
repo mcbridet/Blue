@@ -86,6 +86,9 @@ enum { GL_POINT_SMOOTH = 0x0B10, GL_LINE_SMOOTH = 0x0B20, GL_CULL_FACE = 0x0B44,
        GL_POLYGON_OFFSET_LINE = 0x2A02, GL_POLYGON_OFFSET_FILL = 0x8037, GL_STENCIL_TEST = 0x0B90,
        GL_LINE_STIPPLE = 0x0B24, GL_POLYGON_SMOOTH = 0x0B41, GL_POLYGON_STIPPLE = 0x0B42, GL_INDEX_LOGIC_OP = 0x0BF1,
        GL_COLOR_LOGIC_OP = 0x0BF2 };
+/* Color buffers for glDrawBuffer and glReadBuffer (and GL_NONE, 0) */
+enum { GL_FRONT_LEFT = 0x0400, GL_FRONT_RIGHT, GL_BACK_LEFT, GL_BACK_RIGHT, GL_LEFT = 0x0406, GL_RIGHT,
+       GL_AUX0 = 0x0409, GL_AUX3 = 0x040C };
 /* The accumulation buffer's operations (and GL_ADD) */
 enum { GL_ACCUM = 0x0100, GL_LOAD, GL_RETURN, GL_MULT };
 /* Logic operations: GL_CLEAR to GL_SET */
@@ -146,6 +149,7 @@ struct gl_vertex {
 	float user[GLF_CLIP_PLANES];            /* distances from the user clip planes (enabled ones) */
 	float edge;                             /* (polygon modes: the edge from this vertex to the next is drawn) */
 };
+/* (in color index mode a vertex's color is its index: red is index / 255, the rest 0 but alpha, 1) */
 
 /*
  * Indexes of the capabilities in gl_state.caps (glfront.c's table has their
@@ -231,6 +235,7 @@ struct gl_light {
 struct gl_material {
 	float ambient[4], diffuse[4], specular[4], emission[4];
 	float shininess;
+	float indexes[3];                       /* color index lighting's: ambient, diffuse, specular */
 };
 
 /* A texture coordinate's generation (s, t, r or q of a unit): GL_EYE_LINEAR... and its planes */
@@ -345,6 +350,20 @@ struct gl_state {
 	unsigned stipple_counter;               /* (the next line's first fragment's: see glf_vertex()) */
 	uint32_t polygon_stipple[32];           /* rows from the bottom, bit 31 - x % 32 for column x % 32 */
 	uint32_t logic_op;
+	/*
+	 * glDrawBuffer's and glReadBuffer's (as given: the colors of the target, front or back, are
+	 * one buffer; see glf_buffer())
+	 */
+	uint32_t draw_buffer, read_buffer;
+	/*
+	 * Color index mode (the pixel format's: opengl.c sets it): the color
+	 * buffers hold indexes, 8 bits each in the red byte of their pixels
+	 * (raster.h's 0xAARRGGBB); the current index, glClearIndex's, glIndexMask's,
+	 * and the fog's (GL_FOG_INDEX)
+	 */
+	bool index_mode;
+	float index, clear_index, fog_index;
+	uint32_t index_mask;
 	/* the accumulation buffer (glpixel.c's: see glf_accum()), as big as the drawable last was */
 	float clear_accum[4];                   /* r, g, b, a */
 	int16_t *accum;
@@ -423,6 +442,7 @@ struct gl_state {
 	 */
 	struct gl_combine combine[GLF_TEXTURE_UNITS];
 	float lod_bias[GLF_TEXTURE_UNITS];
+	unsigned long transformed;              /* vertices transformed and shaded (glf_transform()'s calls) */
 };
 
 /* Where a context's drawing goes: its buffers (NULL: nowhere), their size, the pixel format's bits */
@@ -431,6 +451,8 @@ struct gl_target {
 	int width, height;
 	unsigned depth_bits, alpha_bits, stencil_bits;
 	unsigned accum_bits;                    /* (each component's; 0: no accumulation buffer) */
+	unsigned aux_buffers;                   /* auxiliary color buffers (the surface's, as many) */
+	bool double_buffer;
 };
 
 /* OpenGL's initial state; the viewport and scissor box are set when there's a drawable (glf_viewport()) */
@@ -520,9 +542,16 @@ float *glf_top(struct gl_state *st);
 /* sin and cos of an angle in degrees: the same on every host */
 void glf_sincos(double degrees, double *s, double *c);
 
-/* glBegin; a vertex (object coordinates x, y, z, w) with the current attributes; glEnd */
+/*
+ * glBegin; a vertex (object coordinates x, y, z, w) with the current attributes; glEnd. A vertex is
+ * glf_transform()ed (to clip coordinates and shaded: it depends on the object coordinates, the current
+ * attributes and the state alone) and then glf_assemble()d into the primitive that's being made, so that
+ * a transformed vertex can be assembled again (glDrawElements' cache).
+ */
 void glf_begin(struct gl_state *st, uint32_t mode);
 void glf_vertex(struct gl_state *st, const struct gl_target *t, const float v[4]);
+void glf_transform(struct gl_state *st, const float obj[4], struct gl_vertex *v);
+void glf_assemble(struct gl_state *st, const struct gl_target *t, const struct gl_vertex *v);
 void glf_end(struct gl_state *st, const struct gl_target *t);
 
 /* glClear (GL_COLOR_BUFFER_BIT, GL_DEPTH_BUFFER_BIT and GL_STENCIL_BUFFER_BIT; the accumulation buffer's is taken) */
@@ -777,6 +806,28 @@ void glf_clear_accum_buffer(struct gl_state *st, const struct gl_target *t);
 
 /* glLogicOp */
 void glf_logic_op(struct gl_state *st, uint32_t op);
+
+/*
+ * Color index mode: glIndex, glClearIndex, glIndexMask (as glf_color_mask()). A color
+ * index as a vertex's red: its integer part wraps at 256, as the 8 bits it's kept in
+ * do, and it's divided by 255.
+ */
+void glf_index(struct gl_state *st, float index);
+void glf_clear_index(struct gl_state *st, float index);
+void glf_index_mask(struct gl_state *st, uint32_t mask);
+float glf_index_color(float index);
+
+
+/*
+ * glDrawBuffer and glReadBuffer: the target's color buffer (front or back,
+ * left: one buffer, shown when its frame is swapped) or an auxiliary one,
+ * or for drawing none; GL_INVALID_OPERATION for one the target doesn't have.
+ * glf_buffer() gives a mode's buffer as raster_state.buffer has it (0, or an
+ * auxiliary buffer's k + 1; -1 for none).
+ */
+void glf_draw_buffer(struct gl_state *st, const struct gl_target *t, uint32_t mode);
+void glf_read_buffer(struct gl_state *st, const struct gl_target *t, uint32_t mode);
+int glf_buffer(uint32_t mode);
 
 /* ---- evaluators (gleval.c) ---- */
 

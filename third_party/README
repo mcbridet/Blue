@@ -26,5 +26,12 @@ from upstream; only the files Blue builds or includes are kept:
 - dr_libs/: dr_mp3.h 0.7.5, commit f12e197fd462e4c22873fbd70d11b1d2f2c1dc3c
   (https://github.com/mackron/dr_libs, public domain or MIT-0). dr_mp3.c is
   Blue's: it builds dr_mp3's implementation.
+- libtess/: SGI's GLU tessellator (libtess), from Mesa's libGLU, commit
+  f53d1f436d946b81caa64df88a90a08fb768080e (https://gitlab.freedesktop.org/mesa/glu,
+  src/libtess/, SGI Free Software License B, in each file's header and
+  THIRD-PARTY-NOTICES.md), its sources unchanged and its README. GL/glu.h and
+  gluos.h are Blue's: what libtess takes from Mesa's, with its entry points
+  renamed (blue_gluNewTess and so on). OpenGLUtility's tessellators
+  (src/glutess.c) are built on it.
 - stb/: stb_vorbis.c 1.24, commit 9600522de53973336fa033a289858a4354cbb04c
   (https://github.com/nothings/stb, public domain or MIT).

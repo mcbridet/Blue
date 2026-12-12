@@ -174,7 +174,17 @@ void glf_copy(struct gl_state *to, const struct gl_state *from)
 	memcpy(client, to->client_stack, sizeof client);
 	struct gl_select select = to->select;   /* (and its render mode and records) */
 	struct gl_eval *eval = to->eval;        /* (evaluators' control points: in no attribute group) */
+	uint32_t draw = to->draw_buffer, read = to->read_buffer;        /* (its own buffers: its pixel format's) */
+	bool index_mode = to->index_mode;       /* (and its pixel format's color mode) */
+	int16_t *accum = to->accum;
+	int accum_width = to->accum_width, accum_height = to->accum_height;
 	*to = *from;
+	to->draw_buffer = draw;
+	to->read_buffer = read;
+	to->index_mode = index_mode;
+	to->accum = accum;
+	to->accum_width = accum_width;
+	to->accum_height = accum_height;
 	to->select = select;
 	to->eval = eval;
 	memcpy(to->attrib_stack, stack, sizeof stack);

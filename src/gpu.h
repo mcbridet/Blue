@@ -43,6 +43,9 @@ void gpu_close(struct gpu *g);          /* (NULL is fine) */
 
 /* A color and depth buffer of this size, cleared to 0; NULL if it can't be made (then gpu_failed()) */
 struct gpu_target *gpu_target_new(struct gpu *g, int width, int height);
+
+/* The same with `aux` auxiliary color buffers as well (raster_state.buffer 1 to aux), cleared to 0 too */
+struct gpu_target *gpu_target_new_aux(struct gpu *g, int width, int height, unsigned aux);
 void gpu_target_free(struct gpu *g, struct gpu_target *t);
 
 /* Copies one target's color and depth into another of the same size */
@@ -63,6 +66,21 @@ void gpu_wait(struct gpu *g);
  * raster_target's). False if the GPU has failed (`color` is then left alone).
  */
 bool gpu_read(struct gpu *g, struct gpu_target *t, uint32_t *color);
+
+/* The same for auxiliary color buffer k (from 0) */
+bool gpu_read_aux(struct gpu *g, struct gpu_target *t, unsigned k, uint32_t *color);
+
+/*
+ * The same in the background: what's recorded drawn into the target and then
+ * its pixels read into `color` (the states, commands and `color` must stay as
+ * they are until gpu_read_end() returns), while the caller goes on. False if
+ * the GPU has failed (nothing was started). gpu_read_end() waits for it:
+ * true if the GPU hasn't failed, and `color` is there. Any other call into
+ * the backend waits for it too, and may come first.
+ */
+bool gpu_draw_read_start(struct gpu *g, struct gpu_target *t, const struct raster_state *states,
+			 const struct raster_cmd *cmds, unsigned n, uint32_t *color);
+bool gpu_read_end(struct gpu *g);
 
 /*
  * The same for its depth (as raster.c keeps it, for states without

@@ -21,6 +21,8 @@ struct surface {
 	struct raster_target target;
 	struct gpu *gpu;                /* drawn by the GPU, into gpu_target (NULL: by raster.c) */
 	struct gpu_target *gpu_target;
+	unsigned naux;                  /* auxiliary color buffers (target.aux[0 .. naux - 1]) */
+	unsigned aux_new;               /* (bit k: the GPU's auxiliary buffer k is newer than the host's) */
 	struct surface_batch {
 		struct raster_cmd *cmds;
 		unsigned ncmds, cmds_cap;
@@ -28,6 +30,7 @@ struct surface {
 		unsigned nstates, states_cap;
 	} batch[2];
 	unsigned rec;                   /* the batch being recorded (the other may be drawing) */
+	bool reading;                   /* the GPU is drawing it and reading it back (see surface_finish_start()) */
 };
 
 /*
@@ -36,6 +39,9 @@ struct surface {
  * gpu becomes NULL and the surface is drawn in software.
  */
 bool surface_init(struct surface *s, int width, int height, struct gpu *gpu);
+
+/* The same with `aux` auxiliary color buffers (at most RASTER_AUX) as well, cleared to 0 too */
+bool surface_init_aux(struct surface *s, int width, int height, struct gpu *gpu, unsigned aux);
 void surface_free(struct surface *s);
 
 /*
@@ -58,6 +64,23 @@ bool surface_busy(const struct surface *s);
  * (surface_lose_gpu() has been done).
  */
 bool surface_finish(struct surface *s);
+
+/*
+ * After surface_finish(): auxiliary buffer k's pixels in target.aux[k] too
+ * (read back from the GPU, if it draws and drew in it since). False if that
+ * fails (then it's lost).
+ */
+bool surface_read_aux(struct surface *s, unsigned k);
+
+/*
+ * surface_finish() in two parts, so that the caller can do something else
+ * while the GPU draws and reads back (software drawing is all done in the
+ * second): the surface's commands, and its target's color, must stay as they
+ * are between them (nothing may be recorded, and nothing else done with the
+ * surface). surface_finish_end() is surface_finish()'s result.
+ */
+void surface_finish_start(struct surface *s);
+bool surface_finish_end(struct surface *s);
 
 /*
  * After surface_finish(): the depth and stencil buffers on the host too (the

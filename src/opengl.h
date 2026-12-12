@@ -34,6 +34,7 @@
 #define OPENGL_INSTANCES 16             /* processes using the library at once */
 
 struct opengl_instance;
+struct glu_state;
 
 struct opengl_context {
 	bool used;
@@ -42,6 +43,10 @@ struct opengl_context {
 	uint32_t format;                /* its pixel format's flags (PF_ in opengl.c) */
 	unsigned depth_bits, stencil_bits, pixel_size;
 	unsigned accum_bits, accum_alpha_bits;  /* (the accumulation buffer's: the generic renderer's) */
+	unsigned aux_buffers;           /* (its auxiliary color buffers, the generic renderer's too) */
+	uint32_t colormap[256];         /* (color index mode: 0x00RRGGBB for each index) */
+	uint32_t *shown;                /* (and the frame through it, when it's presented: as big as the surface) */
+	size_t shown_size;
 	uint32_t device;                /* its pixel format's GDevice (a full screen's) */
 	/* the drawable */
 	int kind;                       /* (DRAWABLE_ in opengl.c) */
@@ -123,13 +128,23 @@ struct opengl {
 	uint64_t prof_call_start, prof_wait_mark, prof_read_mark;      /* (where the counting's got to) */
 	uint64_t prof_gpu_mark[4];      /* (gpu_times()'s at the last frame) */
 	bool gpu_asked;
+	/*
+	 * Frames to the screen drawn by the GPU may go into guest memory later
+	 * (see opengl_frame_end()): set by a caller that makes the guest wait for
+	 * its frames, which then ends them. The context whose frame is waiting,
+	 * if one is; the host time the last one took to write
+	 */
+	bool defer_present;
+	struct opengl_context *pending;
+	bool frame_gpu;                 /* (the frame being shown is the GPU's) */
+	uint64_t present_ns;
 	struct opengl_instance inst[OPENGL_INSTANCES];
 	bool log;                       /* BLUE_LOG_GL: every call */
 	bool fps;                       /* BLUE_GL_FPS: the frame rate every second */
 	double fps_since, fps_drawing;
 	unsigned fps_frames;
 	unsigned char unimplemented[1024];      /* (said once each: OpenGLLibrary's functions) */
-	uint64_t glu_told;                      /* (... OpenGLUtility's) */
+	struct glu_state *glu;                  /* OpenGLUtility's tessellators and NURBS renderers (glu.h) */
 	unsigned long calls, recorded, contexts, frames, gpu_frames;
 	/* the last call swapped a frame to the screen (a port): its context's number from 1 (0: it didn't), its AGLContext */
 	unsigned shown;
@@ -139,6 +154,18 @@ struct opengl {
 
 void opengl_init(struct opengl *o, struct mem *mem);
 void opengl_free(struct opengl *o);
+
+/*
+ * With `defer_present`, aglSwapBuffers to the screen starts the GPU drawing the frame and reading
+ * it back and returns, leaving the frame to opengl_frame_end(), which waits for that and writes the frame
+ * into guest memory (every other call into the libraries ends it first, so no call sees the
+ * context otherwise). The caller that sets it makes the guest wait until the frame's turn after the
+ * swap (nk.c's frame pacing), so that reading back goes on meanwhile, and ends the frame a little before:
+ * opengl_frame_lead_ns() (host ns) of the turn, the time that takes.
+ */
+void opengl_frame_end(struct opengl *o);
+bool opengl_frame_pending(const struct opengl *o);
+uint64_t opengl_frame_lead_ns(const struct opengl *o);
 
 /* A call into each library (see ndrv.h): its function's entry, or the initialization or termination routine */
 void opengl_library_call(struct opengl *o, struct ndrv_call *c);

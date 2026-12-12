@@ -4,14 +4,17 @@
  * points, lines and bitmaps, copies, reading back), and within a tolerance
  * on a random scene (edges and filtering may round differently) and on
  * OpenGL's points and lines, logic ops and stipples; the levels LOD biases
- * and ranges pick, exactly. Skipped
+ * and ranges pick, exactly; antialiased triangles, auxiliary color buffers,
+ * and a surface going to software at an index mask the GPU can't do. Skipped
  * without OpenGL, unless BLUE_TEST_GPU=1.
  */
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 #include "../src/gpu.h"
 #include "../src/raster.h"
+#include "../src/surface.h"
 #include "test.h"
 
 #define W 64
@@ -88,7 +91,7 @@ static struct raster_cmd tri_cmd(unsigned state, struct raster_vertex a, struct 
 /* The commands drawn by raster.c into cpu_color */
 static void draw_cpu(const struct raster_state *states, const struct raster_cmd *cmds, unsigned n)
 {
-	struct raster_target t = { W, H, cpu_color, cpu_depth, NULL };
+	struct raster_target t = { W, H, cpu_color, cpu_depth, NULL, { NULL } };
 	raster_run(&t, states, cmds, n);
 }
 
@@ -341,7 +344,7 @@ static void test_random(struct gpu *g)
 		c->argb = 0xFF102030u;
 		c->z = 1;
 	}
-	struct raster_target cpu = { W, H, cpu_color, cpu_depth, NULL };
+	struct raster_target cpu = { W, H, cpu_color, cpu_depth, NULL, { NULL } };
 	raster_clear(&cpu, 0, 0, W, H, true, 0xFF000000u, true, 1);
 	draw_cpu(states, cmds, CMDS);
 	struct gpu_target *t = gpu_target_new(g, W, H);
@@ -654,6 +657,256 @@ static void test_gl(struct gpu *g)
 }
 
 /*
+ * Antialiased triangles (OpenGL's polygon smoothing): coverage counted by
+ * the same samples, so the same pixels but for a sample on an edge that
+ * rounds the other way: blended, textured, fogged, stippled, depth tested
+ * and with values carried past a triangle's edges
+ */
+static void test_aa(struct gpu *g)
+{
+	static uint32_t texels[4 * 4];
+	for (unsigned k = 0; k < 16; k++)
+		texels[k] = 0xFF000000u | (k % 4 * 64) << 16 | (k / 4 * 64) << 8 | 0x40;
+	struct raster_texture tx = { .levels = 1, .width = { 4 }, .height = { 4 }, .texels = { texels } };
+	enum { N = 5 };
+	struct raster_state s[N];
+	for (unsigned k = 0; k < N; k++) {
+		s[k] = plain();
+		s[k].smooth = true;
+		s[k].blend = RASTER_BLEND_FACTORS;
+		s[k].blend_src = RASTER_F_SRC_ALPHA;
+		s[k].blend_dst = RASTER_F_ONE_MINUS_SRC_ALPHA;
+		s[k].all_fragments = true;
+	}
+	s[1].blend_src = RASTER_F_SRC_ALPHA_SATURATE;           /* (the usual: with the target's alpha) */
+	s[1].blend_dst = RASTER_F_ONE;
+	s[2].unit[0].texture = &tx;                             /* textured, fogged */
+	s[2].stages = 1;
+	s[2].stage[0].arg[0][0] = s[2].stage[0].arg[1][0] = RASTER_TEXTURE0;
+	s[2].fog_mode = RASTER_FOG_LINEAR;
+	s[2].fog_start = 0.5f;
+	s[2].fog_end = 3;
+	s[2].fog_color[1] = 0.5f;
+	s[3].z_func = RASTER_Z_LT;                              /* depth tested, stippled */
+	s[3].z_write = true;
+	s[3].polygon_stippled = true;
+	for (int k = 0; k < 32; k++)
+		s[3].polygon_stipple[k] = 0xF0F0F0F0u >> (k % 3);
+	s[4].z_func = RASTER_Z_LT;
+	s[4].z_write = true;
+	s[4].perspective_z = true;
+	struct raster_cmd c[10];
+	memset(c, 0, sizeof c);
+	c[0] = clear_cmd(0xFF203040u, 1);
+	unsigned n = 1;
+	c[n++] = tri_cmd(0, vertex(3.3f, 4.6f, 0, 1, 0.5f, 0.25f), vertex(30.2f, 9.9f, 0, 0.2f, 1, 0.6f),
+			 vertex(12.7f, 28.1f, 0, 0.3f, 0.2f, 1), false);
+	c[n++] = tri_cmd(1, vertex(34, 3, 0, 1, 1, 0), vertex(60.5f, 5.25f, 0, 0, 1, 1), vertex(40.1f, 20.7f, 0, 1, 0, 1),
+			 false);
+	struct raster_vertex t[3] = { vertex(2.2f, 30.3f, 0, 1, 1, 1), vertex(27.4f, 33.1f, 0, 1, 1, 1),
+				      vertex(10.5f, 46.4f, 0, 1, 1, 1) };
+	t[0].tex[0][0] = 0;
+	t[0].tex[0][1] = 0;
+	t[1].tex[0][0] = 1;
+	t[2].tex[0][1] = 1;
+	for (int k = 0; k < 3; k++) {
+		t[k].tex[0][2] = 1;
+		t[k].fog = 0.5f * (float)(k + 1);
+	}
+	c[n++] = tri_cmd(2, t[0], t[1], t[2], true);
+	c[n++] = tri_cmd(3, vertex(32.5f, 22.1f, 0.5f, 0.2f, 0.9f, 0.3f), vertex(62.5f, 25.4f, 0.5f, 0.2f, 0.9f, 0.3f),
+			 vertex(45.3f, 47.7f, 0.5f, 0.2f, 0.9f, 0.3f), false);
+	/* (a nearer one over it, in z past 0 to 1 at its corners as extrapolated) */
+	c[n++] = tri_cmd(3, vertex(40.2f, 26.4f, 0.1f, 1, 0.1f, 0.1f), vertex(60.1f, 27.2f, 0.9f, 1, 0.1f, 0.1f),
+			 vertex(50.6f, 40.3f, 0.1f, 1, 0.1f, 0.1f), false);
+	/* (a sliver, a triangle past the target's edge) */
+	c[n++] = tri_cmd(0, vertex(1.5f, 1.5f, 0, 1, 1, 1), vertex(60.5f, 3.2f, 0, 1, 1, 1),
+			 vertex(1.5f, 3.9f, 0, 1, 1, 1), false);
+	c[n++] = tri_cmd(0, vertex(50.3f, 40.1f, 0, 0, 0, 1), vertex(90.7f, 44.2f, 0, 0, 1, 0),
+			 vertex(70.5f, 80.9f, 0, 1, 0, 0), false);
+	both(g, s, c, n);
+	if (getenv("BLUE_GPU_DEBUG"))
+		printf("gpu: antialiased triangles: %u pixels off by more than 1, %u by more than 3\n", differing(1),
+		       differing(3));
+	if (getenv("BLUE_GPU_DUMP"))
+		for (int y = 0; y < H; y++)
+			for (int x = 0; x < W; x++)
+				if (channel_diff(cpu_color[y * W + x], gpu_color[y * W + x]) > 3)
+					printf("%d,%d: cpu %08x gpu %08x\n", x, y, cpu_color[y * W + x],
+					       gpu_color[y * W + x]);
+	CHECK_EQ(differing(3), 0);
+	CHECK(differing(1) <= 8);
+	unsigned partial = 0;
+	for (unsigned k = 0; k < W * H; k++)
+		partial += cpu_color[k] != 0xFF203040u;
+	CHECK(partial > 1000);
+	/* in perspective z (the 1/w tested, and past the triangle's edges its plane carried on: below 0 as 1/w goes) */
+	c[0] = clear_cmd(0xFF203040u, raster_far(&s[4]));
+	c[0].state = 4;
+	n = 1;
+	struct raster_vertex p[3] = { vertex(14.2f, 14.1f, 0, 0.8f, 0.8f, 0.2f), vertex(25.2f, 15.1f, 0, 0.8f, 0.8f, 0.2f),
+				      vertex(19.9f, 26.6f, 0, 0.8f, 0.8f, 0.2f) };
+	for (int k = 0; k < 3; k++)
+		p[k].invw = 1 + 0.25f * (float)k;
+	c[n++] = tri_cmd(4, p[0], p[1], p[2], false);
+	for (int k = 0; k < 3; k++) {
+		p[k].x += 4.5f;
+		p[k].y += 3.5f;
+		p[k].invw = 3 - 0.5f * (float)k;
+		p[k].color[0][1] = 0.1f;
+	}
+	c[n++] = tri_cmd(4, p[0], p[1], p[2], false);
+	both(g, s, c, n);
+	CHECK_EQ(differing(3), 0);
+	gpu_texture_free(g, &tx);
+}
+
+/*
+ * Auxiliary color buffers: what raster.c draws in them (clears, triangles,
+ * a smooth line, pixels, the depth shared with the color's), read back from
+ * the GPU's
+ */
+static void test_aux(struct gpu *g)
+{
+	static uint32_t aux_color[2][W * H], aux_gpu[2][W * H], texels[4 * 4];
+	for (unsigned k = 0; k < 16; k++)
+		texels[k] = 0xFF000000u | (k % 4 * 64) << 16 | (k / 4 * 64) << 8 | 0x40;
+	struct raster_texture image = { .levels = 1, .width = { 4 }, .height = { 4 }, .texels = { texels } };
+	struct raster_state s[3] = { plain(), plain(), plain() };
+	for (unsigned k = 0; k < 3; k++) {
+		s[k].buffer = (uint8_t)k;
+		s[k].z_func = RASTER_Z_LT;
+		s[k].z_write = true;
+		s[k].blend = RASTER_BLEND_NONE;
+		s[k].all_fragments = true;
+	}
+	s[2].gl_points = true;
+	s[2].smooth = true;
+	s[2].width = 3;
+	s[2].blend = RASTER_BLEND_FACTORS;
+	s[2].blend_src = RASTER_F_SRC_ALPHA;
+	s[2].blend_dst = RASTER_F_ONE_MINUS_SRC_ALPHA;
+	struct raster_cmd c[10];
+	memset(c, 0, sizeof c);
+	unsigned n = 0;
+	for (unsigned k = 0; k < 3; k++) {
+		c[n] = clear_cmd(0xFF000000u | 0x102030u * (k + 1), 1);
+		c[n++].state = k;
+	}
+	c[n++] = tri_cmd(1, vertex(3.3f, 4.6f, 0.5f, 1, 0.5f, 0.25f), vertex(40.2f, 9.9f, 0.5f, 0.2f, 1, 0.6f),
+			 vertex(17.7f, 38.1f, 0.5f, 0.3f, 0.2f, 1), false);
+	c[n++] = tri_cmd(2, vertex(3.3f, 4.6f, 0.5f, 1, 1, 0), vertex(40.2f, 9.9f, 0.5f, 1, 1, 0),
+			 vertex(17.7f, 38.1f, 0.5f, 1, 1, 0), false);     /* (fails the depth the first wrote) */
+	c[n++] = tri_cmd(2, vertex(40.3f, 20.6f, 0.25f, 0, 1, 1), vertex(60.2f, 24.9f, 0.25f, 0, 1, 1),
+			 vertex(45.7f, 44.3f, 0.25f, 0, 1, 1), false);
+	c[n++] = tri_cmd(0, vertex(41.3f, 21.6f, 0.75f, 1, 0, 1), vertex(61.2f, 25.9f, 0.75f, 1, 0, 1),
+			 vertex(46.7f, 45.3f, 0.75f, 1, 0, 1), false);    /* (and the color buffer's: nearer already) */
+	c[n].kind = RASTER_CMD_LINE;
+	c[n].state = 2;
+	c[n].v[0] = vertex(2.5f, 44.5f, 0.1f, 1, 1, 1);
+	c[n].v[1] = vertex(36.5f, 30.5f, 0.1f, 1, 1, 1);
+	n++;
+	c[n].kind = RASTER_CMD_PIXELS;
+	c[n].state = 1;
+	c[n].pixels = RASTER_PIXELS_COLOR;
+	c[n].image = &image;
+	c[n].v[0] = vertex(20, 40, 0.2f, 1, 1, 1);
+	c[n].v[1].x = 3;
+	c[n].v[1].y = -3;
+	n++;
+	/* raster.c's */
+	static uint32_t main_cpu[W * H];
+	struct raster_target t = { W, H, main_cpu, cpu_depth, NULL, { aux_color[0], aux_color[1] } };
+	raster_run(&t, s, c, n);
+	/* the GPU's */
+	struct gpu_target *gt = gpu_target_new_aux(g, W, H, 2);
+	CHECK(gt != NULL);
+	if (!gt)
+		return;
+	gpu_start(g, gt, s, c, n);
+	CHECK(gpu_read(g, gt, gpu_color));
+	CHECK(gpu_read_aux(g, gt, 0, aux_gpu[0]));
+	CHECK(gpu_read_aux(g, gt, 1, aux_gpu[1]));
+	CHECK(!gpu_read_aux(g, gt, 2, aux_gpu[1]));
+	unsigned off[3] = { 0, 0, 0 }, drawn = 0;
+	for (unsigned k = 0; k < W * H; k++) {
+		off[0] += channel_diff(main_cpu[k], gpu_color[k]) > 3;
+		off[1] += channel_diff(aux_color[0][k], aux_gpu[0][k]) > 3;
+		off[2] += channel_diff(aux_color[1][k], aux_gpu[1][k]) > 3;
+		drawn += aux_color[0][k] != 0xFF204060u || aux_color[1][k] != 0xFF306090u;
+	}
+	CHECK(off[0] == 0 && off[1] == 0 && off[2] == 0);
+	CHECK(drawn > 400);
+	CHECK_EQ(main_cpu[10 * W + 10], 0xFF102030u);
+	gpu_target_free(g, gt);
+	gpu_texture_free(g, &image);
+}
+
+/*
+ * A state that leaves some of a color's bits (an index's mask) is more than
+ * the GPU's color mask can do: a surface drawing on the GPU is read back
+ * and drawn in software from the command on, and comes out as a software
+ * surface's does
+ */
+static void test_partial_mask(struct gpu *g)
+{
+	struct surface gpu_surface, soft;
+	CHECK(surface_init_aux(&gpu_surface, W, H, g, 1));
+	CHECK(surface_init_aux(&soft, W, H, NULL, 1));
+	CHECK(gpu_surface.gpu != NULL && soft.gpu == NULL);
+	struct raster_state s[4] = { plain(), plain(), plain(), plain() };
+	for (unsigned k = 0; k < 4; k++) {
+		s[k].z_func = RASTER_Z_LT;
+		s[k].z_write = true;
+		s[k].blend = RASTER_BLEND_NONE;
+	}
+	s[1].color_keep = 0xFFF0FFFFu;                          /* (the red byte's high nibble kept) */
+	s[2].color_keep = 0xFF0FFFFFu;
+	s[2].buffer = 1;
+	s[3].color_keep = 0xFFFFFFFFu;
+	for (int pass = 0; pass < 2; pass++) {
+		struct surface *sf = pass ? &soft : &gpu_surface;
+		for (unsigned k = 0; k < 6; k++) {
+			unsigned state = k < 2 ? 0 : k < 3 ? 1 : k < 4 ? 0 : k < 5 ? 2 : 3;
+			struct raster_cmd *c = surface_cmd(sf, &s[state], k == 0 ? RASTER_CMD_CLEAR : RASTER_CMD_TRIANGLE);
+			CHECK(c != NULL);
+			if (!c)
+				continue;
+			if (k == 0) {
+				c->rect[2] = W;
+				c->rect[3] = H;
+				c->clear_color = c->clear_depth = true;
+				c->argb = 0xFF8090A0u;
+				c->z = 1;
+				continue;
+			}
+			float x = 4.5f + 7 * (float)k;
+			c->v[0] = vertex(x, 3.3f, 0.5f - 0.05f * (float)k, 0.9f, 0.3f, 0.1f);
+			c->v[1] = vertex(x + 22.5f, 9.1f, 0.5f - 0.05f * (float)k, 0.9f, 0.3f, 0.1f);
+			c->v[2] = vertex(x + 3.1f, 40.6f, 0.5f - 0.05f * (float)k, 0.9f, 0.3f, 0.1f);
+			if (pass == 0 && k == 1)
+				CHECK(sf->gpu != NULL);                 /* (still on the GPU until the partial mask) */
+		}
+		CHECK(surface_finish(sf));
+		CHECK(surface_read_depth(sf));
+		CHECK(surface_read_aux(sf, 0));
+	}
+	CHECK(gpu_surface.gpu == NULL && soft.gpu == NULL);
+	unsigned off = 0, drawn = 0, aux = 0;
+	for (unsigned k = 0; k < W * H; k++) {
+		off += channel_diff(gpu_surface.target.color[k], soft.target.color[k]) > 3 ||
+		       gpu_surface.target.depth[k] != soft.target.depth[k] ||
+		       channel_diff(gpu_surface.target.aux[0][k], soft.target.aux[0][k]) > 0;
+		drawn += (soft.target.color[k] & 0x00F00000u) != (0xFF8090A0u & 0x00F00000u);
+		aux += soft.target.aux[0][k] != 0;
+	}
+	CHECK_EQ(off, 0);
+	CHECK(drawn > 300 && aux > 100);
+	surface_free(&gpu_surface);
+	surface_free(&soft);
+}
+
+/*
  * GL_EXT_texture_lod_bias: squares whose level of detail is the same at
  * every pixel (32 texels over 12, 6 and 20 pixels), on either unit or both,
  * and a line, biased up and down: the same levels as raster.c's, exactly
@@ -815,6 +1068,217 @@ static void test_lod_range(struct gpu *g)
 	CHECK(seen == 0x2B);                    /* (levels 0, 1, 3 and 5) */
 }
 
+/*
+ * Frames drawn and read back in the background (surface_finish_start() and _end()): the same pixels as
+ * surface_finish()'s, which software surfaces' two parts give too; frames in a row with the target's color
+ * buffer kept apart; and a failed job found at the end, the frame lost and the surface drawn in software
+ */
+static void record_scene(struct surface *s, unsigned frame)
+{
+	struct raster_state st = plain();
+	st.z_func = RASTER_Z_LT;
+	st.z_write = true;
+	st.blend = RASTER_BLEND_NONE;
+	struct raster_cmd *c = surface_cmd(s, &st, RASTER_CMD_CLEAR);
+	CHECK(c != NULL);
+	c->rect[2] = W;
+	c->rect[3] = H;
+	c->clear_color = c->clear_depth = true;
+	c->argb = 0xFF102030u;
+	c->z = 1;
+	for (unsigned k = 0; k < 40; k++) {
+		float x = (float)((k * 11 + frame * 5) % 50), y = (float)((k * 7 + frame * 3) % 36), z = 0.9f - 0.02f * (float)k;
+		c = surface_cmd(s, &st, RASTER_CMD_TRIANGLE);
+		CHECK(c != NULL);
+		float r = (float)(k % 3) / 2, gr = (float)(k % 5) / 4, b = (float)(k % 7) / 6;
+		c->v[0] = vertex(x, y, z, r, gr, b);
+		c->v[1] = vertex(x + 14, y + 2, z, gr, b, r);
+		c->v[2] = vertex(x + 3, y + 12, z, b, r, gr);
+	}
+}
+
+static void test_background_read(struct gpu *g)
+{
+	struct surface sync, async, soft;
+	CHECK(surface_init(&sync, W, H, g) && surface_init(&async, W, H, g) && surface_init(&soft, W, H, NULL));
+	CHECK(sync.gpu && async.gpu);
+	for (unsigned frame = 0; frame < 4; frame++) {
+		record_scene(&sync, frame);
+		record_scene(&async, frame);
+		record_scene(&soft, frame);
+		CHECK(surface_finish(&sync));
+		surface_finish_start(&async);
+		surface_finish_start(&soft);
+		CHECK(surface_finish_end(&async) && surface_finish_end(&soft));
+		CHECK(!surface_pending(&async) && !surface_busy(&async));
+		CHECK(!memcmp(sync.target.color, async.target.color, sizeof cpu_color));
+		unsigned off = 0;
+		for (unsigned k = 0; k < W * H; k++)
+			off += channel_diff(soft.target.color[k], async.target.color[k]) > 12;
+		CHECK(off < W * H / 30);
+	}
+	/* a frame with nothing recorded after one that read back: the target as it was */
+	surface_finish_start(&async);
+	CHECK(surface_finish_end(&async));
+	CHECK(!memcmp(sync.target.color, async.target.color, sizeof cpu_color));
+	/* another surface's frame meanwhile waits for the background one */
+	record_scene(&sync, 9);
+	record_scene(&async, 9);
+	surface_finish_start(&async);
+	CHECK(surface_finish(&sync));
+	CHECK(surface_finish_end(&async));
+	CHECK(!memcmp(sync.target.color, async.target.color, sizeof cpu_color));
+	surface_free(&sync);
+	surface_free(&async);
+	surface_free(&soft);
+}
+
+static void test_background_failure(void)
+{
+	setenv("BLUE_GPU_FAIL", "3", 1);
+	struct gpu *g = gpu_open(true);
+	unsetenv("BLUE_GPU_FAIL");
+	if (!g || !gpu_ready(g, NULL)) {
+		gpu_close(g);
+		return;
+	}
+	struct surface s;
+	CHECK(surface_init(&s, W, H, g));                       /* job 1 */
+	record_scene(&s, 0);
+	CHECK(surface_finish(&s));                              /* 2 */
+	record_scene(&s, 1);
+	surface_finish_start(&s);                               /* 3: fails */
+	CHECK(!surface_finish_end(&s));
+	CHECK(s.gpu == NULL && gpu_failed(g));
+	record_scene(&s, 2);                                    /* (drawn in software from here) */
+	CHECK(surface_finish(&s));
+	surface_free(&s);
+	gpu_close(g);
+}
+
+/*
+ * BLUE_GL_BENCH=1: what the swap costs the emulation thread, speed rather than a test. A 640 x 480 frame of
+ * depth-tested shaded triangles (3 times over) drawn on the GPU and read back, then the guest naps for
+ * the rest of the frame's 16.7 ms (paced), or goes straight on to the next frame (unpaced); the
+ * time the thread is held up by drawing and reading back, in ms (mean, median, 90th percentile): all in
+ * surface_finish(), or from surface_finish_start() until the guest has napped
+ * and surface_finish_end().
+ */
+enum { BENCH_W = 640, BENCH_H = 480, BENCH_FRAMES = 240 };
+
+static uint64_t bench_now(void)
+{
+	struct timespec ts;
+	clock_gettime(CLOCK_MONOTONIC, &ts);
+	return (uint64_t)ts.tv_sec * 1000000000u + (uint64_t)ts.tv_nsec;
+}
+
+static void bench_sleep_until(uint64_t t)
+{
+	uint64_t now = bench_now();
+	if (t > now) {
+		struct timespec ts = { (time_t)((t - now) / 1000000000u), (long)((t - now) % 1000000000u) };
+		nanosleep(&ts, NULL);
+	}
+}
+
+static int bench_cmp(const void *a, const void *b)
+{
+	double x = *(const double *)a, y = *(const double *)b;
+	return x < y ? -1 : x > y;
+}
+
+static void bench_record(struct surface *s, unsigned frame, bool textured, const struct raster_texture *tx)
+{
+	struct raster_state st;
+	memset(&st, 0, sizeof st);
+	st.z_func = RASTER_Z_LT;
+	st.z_write = true;
+	st.blend = RASTER_BLEND_NONE;
+	st.width = 1;
+	st.clip_right = BENCH_W;
+	st.clip_bottom = BENCH_H;
+	if (textured) {
+		st.unit[0].texture = tx;
+		st.unit[0].min_filter = RASTER_LINEAR_MIPMAP_NEAREST;
+		st.unit[0].mag_filter = RASTER_LINEAR;
+		raster_rave_stages(&st, 0);
+	}
+	struct raster_cmd *c = surface_cmd(s, &st, RASTER_CMD_CLEAR);
+	c->rect[2] = BENCH_W;
+	c->rect[3] = BENCH_H;
+	c->clear_color = c->clear_depth = true;
+	c->argb = 0xFF102030u;
+	c->z = 1;
+	for (unsigned k = 0; k < 1600; k++) {
+		float x = (float)((k * 37 + frame * 3) % 580), y = (float)((k * 53 + frame) % 420), z = 0.9f - 0.0005f * (float)k;
+		c = surface_cmd(s, &st, RASTER_CMD_TRIANGLE);
+		c->textured = textured;
+		float r = (float)(k % 3) / 2, gr = (float)(k % 5) / 4, b = (float)(k % 7) / 6;
+		c->v[0] = vertex(x, y, z, r, gr, b);
+		c->v[1] = vertex(x + 110, y + 10, z, gr, b, r);
+		c->v[2] = vertex(x + 30, y + 90, z, b, r, gr);
+		for (int j = 0; j < 3; j++) {
+			c->v[j].tex[0][0] = j == 1;
+			c->v[j].tex[0][1] = j == 2;
+			c->v[j].tex[0][2] = 1;
+		}
+	}
+}
+
+static void bench_frames(struct gpu *g, const char *name, bool background, bool paced)
+{
+	static uint32_t texels[64 * 64];
+	for (unsigned k = 0; k < 64 * 64; k++)
+		texels[k] = (k / 64 + k % 64) % 2 ? 0xFFE0E0E0u : 0xFF204080u;
+	struct raster_texture tx = { .levels = 1, .width = { 64 }, .height = { 64 }, .texels = { texels } };
+	struct surface s;
+	CHECK(surface_init(&s, BENCH_W, BENCH_H, g));
+	static double held[BENCH_FRAMES];
+	uint64_t period = 16667000u, next = bench_now() + period, draw0, read0, u0, u1;
+	double sum = 0;
+	for (unsigned frame = 0; frame < BENCH_FRAMES + 30; frame++) {
+		bench_record(&s, frame, true, &tx);
+		uint64_t t0 = bench_now();
+		if (background) {
+			surface_finish_start(&s);
+			uint64_t t1 = bench_now();
+			bench_sleep_until(t1 + 8000000u);       /* (the guest naps: a frame's pacing) */
+			uint64_t t2 = bench_now();
+			CHECK(surface_finish_end(&s));
+			uint64_t t3 = bench_now();
+			if (frame >= 30)
+				held[frame - 30] = 1e-6 * (double)(t1 - t0 + t3 - t2);
+		} else {
+			CHECK(surface_finish(&s));
+			if (frame >= 30)
+				held[frame - 30] = 1e-6 * (double)(bench_now() - t0);
+		}
+		if (frame == 29)
+			gpu_times(g, &draw0, &read0, &u0, &u1);
+		if (paced) {
+			bench_sleep_until(next);
+			next += period;
+		}
+	}
+	uint64_t draw1, read1;
+	gpu_times(g, &draw1, &read1, &u0, &u1);
+	for (unsigned k = 0; k < BENCH_FRAMES; k++)
+		sum += held[k];
+	qsort(held, BENCH_FRAMES, sizeof held[0], bench_cmp);
+	printf("gpu bench: %-34s held up %.2f / %.2f / %.2f ms (GPU thread: drawing %.2f, reading back %.2f ms a frame)\n", name,
+	       sum / BENCH_FRAMES, held[BENCH_FRAMES / 2], held[BENCH_FRAMES * 9 / 10],
+	       1e-6 * (double)(draw1 - draw0) / BENCH_FRAMES, 1e-6 * (double)(read1 - read0) / BENCH_FRAMES);
+	surface_free(&s);
+}
+
+static void bench(struct gpu *g)
+{
+	bench_frames(g, "all at the swap, paced", false, true);
+	bench_frames(g, "in the background, paced", true, true);
+	bench_frames(g, "all at the swap, unpaced", false, false);
+}
+
 /* A failed job: everything after it is refused, and freeing still works */
 static void test_failure(void)
 {
@@ -859,9 +1323,16 @@ void test_gpu(void)
 	test_blend_factors(g);
 	test_pipeline(g);
 	test_gl(g);
+	test_aa(g);
+	test_aux(g);
+	test_partial_mask(g);
 	test_lod_bias(g);
 	test_lod_range(g);
+	test_background_read(g);
+	if (getenv("BLUE_GL_BENCH"))
+		bench(g);
 	CHECK(!gpu_failed(g));
 	gpu_close(g);
 	test_failure();
+	test_background_failure();
 }

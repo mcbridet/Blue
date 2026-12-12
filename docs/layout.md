@@ -11,7 +11,7 @@ src/      be.h, lzss.c, rom.c + parcels.c, mem.c (flat 4 GB guest space, its pag
           Services, NanoKernel 2's), priv.c (supervisor mode: the skeleton key),
           bootinfo.c + devtree.c (Trampoline replacement, device tree),
           rtas.c (clock/NVRAM/power/PCI configuration), mmio.c, macio.c,
-          dbdma.c, via.c, cuda.c, adb.c, scc.c (serial), serial.c (the Mac's serial port, on the host's), burgundy.c (sound), ohci.c (USB), pci.c
+          dbdma.c, via.c, cuda.c, adb.c, scc.c (serial), serial.c (the Mac's serial port, on the host's), burgundy.c (sound), ohci.c (USB), usbmouse.c (the built-in USB mouse), pci.c
           (configuration space), nvram.c (devices), pad.c (game
           controllers as the keyboard and mouse), settings.c (Blue's
           settings file: the pads' mappings, sound input, the right button), mouse.h
@@ -44,7 +44,7 @@ src/      be.h, lzss.c, rom.c + parcels.c, mem.c (flat 4 GB guest space, its pag
           glarray.c + glattrib.c (their fixed-function front end: textures, lighting and the rest of each
           vertex's work, client arrays, the attribute stacks), gllist.c (display lists),
           glpixel.c (the pixel paths), glselect.c (selection and feedback),
-          gleval.c (evaluators), glu.c (OpenGLUtility, as SGI's GLU), gltest.c (their test application),
+          gleval.c (evaluators), glu.c + glutess.c + glunurbs.c (OpenGLUtility, as SGI's GLU), gltest.c (their test application),
           surface.c + region.c + raster.c + gpu.c + gl.c (the 3D backend:
           drawing, in software and with OpenGL, and presenting),
           seamless.c + seamless_host.h + seamless_mac.m + seamless_linux.c
@@ -87,6 +87,8 @@ site/     the website (index.html, style.css, main.js, its icons)
           workflows/pages.yml (publishes site/)
 third_party/imgui/  Dear ImGui 1.93.0 (MIT; its core files only, as released)
 third_party/fonts/  ChicagoFLF 2.1 (public domain; its notice in README there)
+third_party/libtess/  SGI's polygon tessellator (OpenGLUtility's; SGI Free Software
+                    License B, from Mesa's libGLU)
 third_party/libchdr/, bzip2/, lzfse/, lzma/, dr_libs/, stb/  image formats'
           libraries (CHD, bzip2, LZFSE, LZMA2, MP3, Ogg Vorbis; README there)
 tests/fixtures/  small images the tests read (README there: how each was made)

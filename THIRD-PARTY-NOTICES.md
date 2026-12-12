@@ -47,11 +47,15 @@ Public domain; its author's statement, from the font's own name table:
 > created ChicagoFLF and CheckboxFLF. You are free to use them as you wish.
 > I consider those two in the public domain.
 
-### OpenGL Utility library (`src/glu.c`)
+### OpenGL Utility library (`src/glu.c`, `src/glutess.c`, `src/glunurbs.c`, `third_party/libtess/`)
 
 Blue's OpenGLUtility follows SGI's GLU (1.2, and 1.3 as in Mesa's libGLU) in
 its algorithms and results: its matrices, image scaling and mipmaps, and
-quadrics. SGI's GLU is under this licence:
+quadrics. Its tessellators are SGI's own libtess, unchanged, in
+`third_party/libtess/` (from Mesa's libGLU, https://gitlab.freedesktop.org/mesa/glu,
+commit f53d1f436d946b81caa64df88a90a08fb768080e; the `GL/glu.h` and `gluos.h`
+there, and `src/glutess.c` that calls it, are Blue's). Its NURBS renderers are
+Blue's, drawing what SGI's libnurbs does but not by its code. SGI's GLU is under this licence:
 
 SGI FREE SOFTWARE LICENSE B (Version 2.0, Sept. 18, 2008)
 Copyright (C) 1991-2000 Silicon Graphics, Inc. All Rights Reserved.

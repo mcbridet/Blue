@@ -35,10 +35,11 @@ any extension does: Blue Enhancements runs, programs find the 3D engine
 and Blue's OpenGL, and nothing is offered. If anything goes wrong, Mac
 OS doesn't restart, and the box says what. This works on Mac OS 8.5, 8.6,
 9.1 and 9.2.2 installed on disk images. The outcome is shown (the box stays
-through the restart, until OK) and printed:
+through the restart, until OK) and printed, short: a long list of tools is
+counted, and folders are named without the volume and System Folder:
 
 ```
-tools: installed Blue Enhancements, Blue 3D Engine, Blue OpenGL Library, Blue OpenGL Memory, Blue OpenGL Utility, Blue Pippin Library and Blue Game Controllers in "Macintosh HD:System Folder:Extensions"; put the desktop printer "Blue Printer" on the Desktop (select it and choose Set Default Printer in the Printing menu to print with it). Mac OS is restarting.
+tools: installed 7 guest tools in "Extensions"; put the printer "Blue Printer" on the Desktop (choose Set Default Printer in the Printing menu to use it). Mac OS is restarting.
 ```
 
 With the tools, the installer puts the desktop printer Blue Printer on the Desktop (see
@@ -57,7 +58,7 @@ Apple's back (Put Back and Restart) instead of installing Blue's, and
 Blue's aren't offered again for the rest of the run. Checked on 9.2.2:
 
 ```
-tools: installed Blue OpenGL Library, Blue OpenGL Memory and Blue OpenGL Utility in "MacOS9Lives:System Folder:Extensions"; moved Apple's OpenGLLibrary, OpenGLMemory and OpenGLUtility to "MacOS9Lives:System Folder:Extensions (Disabled)". Mac OS is restarting.
+tools: installed Blue OpenGL Library, Blue OpenGL Memory and Blue OpenGL Utility in "Extensions"; moved Apple's OpenGL libraries to "Extensions (Disabled)". Mac OS is restarting.
 ```
 
 Nothing is offered when the startup disk is a CD, an image attached
@@ -330,8 +331,9 @@ fixed function, and it draws with the 3D engine's backend, on the GPU in
 real time and in software otherwise, into the context's window (clipped
 to its regions), the screen or an offscreen buffer, when it's swapped.
 They do AGL (ATI's accelerated "Rage 128 OpenGL Engine" as on Mac OS 9,
-and, for pixel formats with an accumulation buffer, which only Apple's
-software renderer offered, that one, "Generic", drawn the same way but
+and, for pixel formats with an accumulation buffer, auxiliary buffers or
+colour indexes, which only Apple's software renderer offered, that one,
+"Generic", drawn the same way but
 with Apple's strings; their pixel formats and renderer info; contexts
 laid out as Apple's, with their dispatch tables; drawables, swaps, swap
 and buffer rectangles) and, of
@@ -340,7 +342,8 @@ lines, triangles, quads and polygons with their colours, transformed,
 clipped, culled, flat or smooth shaded, depth tested, blended or by logic
 ops, alpha tested, masked and scissored in the viewport; points and lines
 by OpenGL's rules (wide, antialiased, stippled, textured), the polygon
-stipple, the accumulation buffer, 16-bit drawables dithered, Apple's
+stipple, antialiased polygons, the accumulation buffer, auxiliary buffers,
+colour index (through a colour map), 16-bit drawables dithered, Apple's
 specular vector, the texture LOD bias and texture environment combine
 extensions; textures
 (objects, 1D and 2D images in every format and type, parameters, two
@@ -355,14 +358,13 @@ pixel transfer (`src/glpixel.c`); `glReadPixels`, `glCopyTexImage` and
 `glGetTexImage`; 3D textures; clears, strings, errors and queries;
 OpenGLMemory's allocations; and OpenGLUtility, done on the host as SGI's
 GLU does it (`src/glu.c`: the matrices, `gluProject`, scaled images and
-mipmaps, quadrics); selection and feedback (`src/glselect.c`);
+mipmaps, quadrics; tessellators, `src/glutess.c`; NURBS, `src/glunurbs.c`); selection and feedback (`src/glselect.c`);
 evaluators (`src/gleval.c`); `aglSetFullScreen` (the Display Manager
 switches the screen to the size asked for, and back when the drawable
 goes) and `aglUseFont` (QuickDraw draws the glyphs, as with Apple's).
-They leave out OpenGLUtility's tessellators and NURBS (they draw nothing),
-antialiased polygons (`GL_POLYGON_SMOOTH` is kept, not drawn), auxiliary
-buffers and colour index; S3TC and paletted textures aren't offered (nor
-were they by Apple's for a Rage 128). An OpenGLLibrary installed by an older version of Blue is left
+Antialiased polygons, auxiliary buffers and colour index are there too. S3TC
+and paletted textures aren't offered (nor were they by Apple's for a
+Rage 128). An OpenGLLibrary installed by an older version of Blue is left
 alone, and Blue says to update it.
 Unreal Tournament's OpenGL build (on the UT CD, `Extras:OpenGL UT.sea`)
 and Quake III Arena's demo play with them, on the GPU and in software.

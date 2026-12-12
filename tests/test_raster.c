@@ -4,8 +4,8 @@
  * recorded commands on helper threads, at once or in background batches,
  * which must give exactly the pixels of drawing them one at a time.
  * OpenGL's points and lines (as Mesa's llvmpipe draws them, but for its
- * ties), their stipple and coverage; logic ops; the polygon stipple; the
- * levels a LOD bias and range pick.
+ * ties), their stipple and coverage; antialiased triangles' coverage;
+ * logic ops; the polygon stipple; the levels a LOD bias and range pick.
  */
 #include <math.h>
 #include <stdlib.h>
@@ -22,7 +22,7 @@ static float depth_a[W * H], depth_b[W * H], depth_c[W * H];
 
 static struct raster_target target(uint32_t *color, float *depth)
 {
-	return (struct raster_target){ W, H, color, depth, NULL };
+	return (struct raster_target){ W, H, color, depth, NULL, { NULL } };
 }
 
 static struct raster_state plain(void)
@@ -727,6 +727,172 @@ static void test_gl_smooth(void)
 	CHECK(partial > 40 && full > 20);
 }
 
+/* The area of the triangle (a, b, c) */
+static double area_of(const struct raster_vertex *a, const struct raster_vertex *b, const struct raster_vertex *c)
+{
+	double d = ((double)b->x - a->x) * ((double)c->y - a->y) - ((double)c->x - a->x) * ((double)b->y - a->y);
+	return d < 0 ? -d / 2 : d / 2;
+}
+
+/* A vertex at (x, y) (down, as the rasterizer's) */
+static struct raster_vertex pt(float x, float y)
+{
+	return vertex(x, y, 0, 1, 1, 1);
+}
+
+/* Antialiased triangles: the coverage of pixels by the samples, and what's drawn with it */
+static void test_aa(void)
+{
+	/* the coverage summed over the pixels is the area (a sample is 1/256 of a pixel), whichever way round */
+	static const float tri[4][6] = { { 3.3f, 4.6f, 40.2f, 9.9f, 17.7f, 38.1f }, { 10, 10, 30, 10, 10, 30 },
+					 { 5.5f, 5.5f, 6.5f, 5.5f, 5.5f, 6.5f }, { 2.1f, 40.3f, 60.7f, 41.9f, 31.4f, 3.2f } };
+	for (unsigned k = 0; k < 4; k++)
+		for (unsigned flip = 0; flip < 2; flip++) {
+			struct raster_vertex a = pt(tri[k][0], tri[k][1]), b = pt(tri[k][2], tri[k][3]),
+					     c = pt(tri[k][4], tri[k][5]);
+			float e[3][4];
+			unsigned own;
+			CHECK(raster_aa_edges(&a, flip ? &c : &b, flip ? &b : &c, e, &own));
+			double sum = 0;
+			for (int y = 0; y < H; y++)
+				for (int x = 0; x < W; x++)
+					sum += raster_aa_cover(e, own, (float)x + 0.5f, (float)y + 0.5f);
+			double area = area_of(&a, &b, &c);
+			CHECK(fabs(sum - area) < 0.004 * area + 0.05);
+		}
+	struct raster_vertex flat = pt(1, 1), flat2 = pt(2, 2), flat3 = pt(3, 3);
+	float e[3][4];
+	unsigned own;
+	CHECK(!raster_aa_edges(&flat, &flat2, &flat3, e, &own));
+
+	/* a rectangle of two triangles, added (src and dst one) from black: each pixel's share, the diagonal's whole */
+	struct raster_target t = target(color_a, depth_a);
+	struct raster_state s = plain();
+	s.blend = RASTER_BLEND_FACTORS;
+	s.blend_src = RASTER_F_SRC_ALPHA;
+	s.blend_dst = RASTER_F_ONE;
+	s.smooth = true;
+	struct raster_vertex q[4] = { pt(10.25f, 5.5f), pt(30.25f, 5.5f), pt(30.25f, 20.75f), pt(10.25f, 20.75f) };
+	for (int k = 0; k < 4; k++) {
+		q[k].color[0][0] = q[k].color[0][1] = q[k].color[0][2] = 1;
+		q[k].color[0][3] = 1;
+	}
+	raster_clear(&t, 0, 0, W, H, true, 0xFF000000u, true, 1);
+	raster_triangle(&t, &s, &q[0], &q[1], &q[2], false);
+	raster_triangle(&t, &s, &q[0], &q[2], &q[3], false);
+	CHECK_EQ(color_a[10 * W + 20] & 255, 255);                /* (inside) */
+	CHECK_EQ(color_a[10 * W + 10], 0xFF000000u | 0x010101u * 191);      /* x from 10.25: 3/4 of the pixel */
+	CHECK_EQ(color_a[10 * W + 30], 0xFF000000u | 0x010101u * 64);       /* to 30.25: 1/4 (its center is outside) */
+	CHECK_EQ(color_a[5 * W + 20], 0xFF000000u | 0x010101u * 128);       /* from 5.5: 1/2 */
+	CHECK_EQ(color_a[20 * W + 20], 0xFF000000u | 0x010101u * 191);      /* to 20.75: 3/4 */
+	CHECK_EQ(color_a[5 * W + 10], 0xFF000000u | 0x010101u * 96);       /* 3/4 by 1/2: 3/8 */
+	CHECK_EQ(color_a[4 * W + 20], 0xFF000000u);
+	CHECK_EQ(color_a[10 * W + 9], 0xFF000000u);
+	CHECK_EQ(color_a[21 * W + 20], 0xFF000000u);
+	CHECK_EQ(color_a[10 * W + 31], 0xFF000000u);
+	/* (a square whose diagonal runs corner to corner of its pixels: every pixel of it is whole) */
+	struct raster_vertex d[4] = { pt(4, 4), pt(24, 4), pt(24, 24), pt(4, 24) };
+	for (int k = 0; k < 4; k++)
+		d[k].color[0][0] = d[k].color[0][1] = d[k].color[0][2] = d[k].color[0][3] = 1;
+	raster_clear(&t, 0, 0, W, H, true, 0xFF000000u, true, 1);
+	raster_triangle(&t, &s, &d[0], &d[1], &d[2], false);
+	raster_triangle(&t, &s, &d[0], &d[2], &d[3], false);
+	unsigned wrong = 0;
+	for (int y = 0; y < H; y++)
+		for (int x = 0; x < W; x++)
+			wrong += (color_a[y * W + x] & 255) != (x >= 4 && x < 24 && y >= 4 && y < 24 ? 255 : 0);
+	CHECK_EQ(wrong, 0);
+
+	/*
+	 * Values at pixel centres, carried past the edges: a gradient in red
+	 * along x, drawn over the pixels the triangle touches, 0.5 where a pixel
+	 * is half covered; depth stays within 0 to 1
+	 */
+	struct raster_vertex g[3] = { pt(10, 10.75f), pt(30, 10.75f), pt(10, 30.75f) };
+	g[0].color[0][0] = 0;
+	g[1].color[0][0] = 1;
+	g[2].color[0][0] = 0;
+	for (int k = 0; k < 3; k++) {
+		g[k].color[0][1] = g[k].color[0][2] = 0;
+		g[k].z = 0.25f * (float)k;
+	}
+	s.blend = RASTER_BLEND_NONE;
+	s.all_fragments = true;
+	s.z_func = RASTER_Z_LT;
+	s.z_write = true;
+	raster_clear(&t, 0, 0, W, H, true, 0xFF000000u, true, 1);
+	raster_triangle(&t, &s, &g[0], &g[1], &g[2], false);
+	CHECK_EQ(color_a[20 * W + 12] >> 16 & 255, 32);         /* (x = 12.5: 0.125 of the way) */
+	CHECK(color_a[9 * W + 20] == 0xFF000000u);              /* (out of reach) */
+	CHECK_EQ(color_a[10 * W + 15] >> 24, 64);               /* (a quarter of the pixel, its center above the edge) */
+	CHECK(depth_a[20 * W + 12] > 0 && depth_a[20 * W + 12] < 0.5f);
+	CHECK(depth_a[10 * W + 15] <= 1 && depth_a[10 * W + 15] >= 0 && depth_a[10 * W + 15] < 1);
+}
+
+/*
+ * Auxiliary color buffers: a state's buffer says which color buffer its
+ * commands draw in (depth and stencil are the target's own); a buffer the
+ * target hasn't is left alone
+ */
+static void test_aux(void)
+{
+	static uint32_t aux_a[W * H], aux_b[W * H];
+	struct raster_target t = target(color_a, depth_a);
+	t.aux[0] = aux_a;
+	t.aux[1] = aux_b;
+	memset(aux_a, 0, sizeof aux_a);
+	memset(aux_b, 0, sizeof aux_b);
+	struct raster_state s[4] = { plain(), plain(), plain(), plain() };
+	for (int k = 0; k < 4; k++) {
+		s[k].z_func = RASTER_Z_LT;
+		s[k].z_write = true;
+		s[k].buffer = (uint8_t)k;               /* (the colors, aux 0, aux 1, a third it hasn't) */
+	}
+	struct raster_cmd c[9];
+	memset(c, 0, sizeof c);
+	for (int k = 0; k < 4; k++) {                   /* (each buffer cleared to its own color) */
+		c[k].kind = RASTER_CMD_CLEAR;
+		c[k].state = (unsigned)k;
+		c[k].rect[2] = W;
+		c[k].rect[3] = H;
+		c[k].clear_color = true;
+		c[k].clear_depth = k == 0;
+		c[k].argb = 0xFF000000u | 0x11u << (8 * (unsigned)k);
+		c[k].z = 1;
+	}
+	/* a triangle in aux 0 (z 0.5); the same place in aux 1, where the depth it wrote fails it; elsewhere in aux 1 */
+	static const struct {
+		unsigned state;
+		float x, y;
+	} tris[5] = { { 1, 4, 4 }, { 2, 4, 4 }, { 2, 44, 4 }, { 3, 4, 4 }, { 0, 44, 4 } };
+	for (int k = 0; k < 5; k++) {
+		c[4 + k].kind = RASTER_CMD_TRIANGLE;
+		c[4 + k].state = tris[k].state;
+		c[4 + k].v[0] = vertex(tris[k].x, tris[k].y, 0.5f, 1, 1, 1);
+		c[4 + k].v[1] = vertex(tris[k].x + 16, tris[k].y, 0.5f, 1, 1, 1);
+		c[4 + k].v[2] = vertex(tris[k].x, tris[k].y + 16, 0.5f, 1, 1, 1);
+	}
+	raster_run(&t, s, c, 9);
+	CHECK_EQ(color_a[5 * W + 5], 0xFF000011u);              /* (cleared: nothing drawn there) */
+	CHECK_EQ(aux_a[5 * W + 5], 0xFFFFFFFFu);
+	CHECK_EQ(aux_a[40 * W + 60], 0xFF001100u);
+	CHECK_EQ(aux_b[5 * W + 5], 0xFF110000u);                /* (the depth the first wrote is shared) */
+	CHECK_EQ(aux_b[5 * W + 45], 0xFFFFFFFFu);
+	CHECK_EQ(color_a[5 * W + 45], 0xFF000011u);             /* (the colors' triangle there failed the depth test) */
+	CHECK_EQ(depth_a[5 * W + 5], 0.5f);
+	CHECK_EQ(depth_a[40 * W + 60], 1.0f);                   /* (the third buffer's triangle drew nothing) */
+	/* and in the background, in batches: the same */
+	static uint32_t keep[2][W * H];
+	memcpy(keep[0], aux_a, sizeof keep[0]);
+	memcpy(keep[1], aux_b, sizeof keep[1]);
+	memset(aux_a, 0, sizeof aux_a);
+	memset(aux_b, 0, sizeof aux_b);
+	raster_clear(&t, 0, 0, W, H, true, 0, true, 1);
+	raster_start(&t, s, c, 9);
+	raster_wait();
+	CHECK(!memcmp(keep[0], aux_a, sizeof keep[0]) && !memcmp(keep[1], aux_b, sizeof keep[1]));
+}
+
 /* Logic ops: the color's bits with the target's, then the color mask */
 static void test_logic(void)
 {
@@ -840,7 +1006,7 @@ static void test_lod_bias(void)
 	} cases[] = { { 0, 1 }, { 1, 2 }, { 2.3f, 4 }, { -1, 0 }, { -3, 0 }, { 0.2f, 2 }, { 20, 5 } };
 	for (unsigned k = 0; k < sizeof cases / sizeof cases[0]; k++) {
 		struct raster_state s = biased(&tx, cases[k].bias);
-		raster_clear(&(struct raster_target){ W, H, color_a, depth_a, NULL }, 0, 0, W, H, true, 0, true, 1);
+		raster_clear(&(struct raster_target){ W, H, color_a, depth_a, NULL, { NULL } }, 0, 0, W, H, true, 0, true, 1);
 		textured_square(&s, 4, 4, 12, false);
 		CHECK_EQ(color_a[10 * W + 10], level_color[cases[k].level]);
 		textured_square(&s, 30, 4, 12, true);
@@ -921,6 +1087,8 @@ void test_raster(void)
 	test_gl_lines();
 	test_gl_stipple();
 	test_gl_smooth();
+	test_aa();
+	test_aux();
 	test_logic();
 	test_polygon_stipple();
 	test_lod_bias();

@@ -11,10 +11,11 @@ IMGUI_FLAGS := -std=c++17 -fno-exceptions -fno-rtti -DIMGUI_DISABLE_OBSOLETE_FUN
 LDFLAGS ?= -g
 BUILD := build
 
-LIB_SRC := src/adb.c src/audio.c src/audiodec.c src/burgundy.c src/bootinfo.c src/browser.c src/raster.c src/rave.c src/cdaudio.c src/cdformats.c src/cdimage.c src/cdrom.c src/chooser.c src/clip.c src/clock.c src/cuda.c src/dbdma.c src/density.c src/devtree.c src/display.c src/disk.c src/dmg.c src/drives.c src/env.c src/floppy.c src/font.c src/gl.c src/glarray.c src/glattrib.c src/gleval.c src/glfront.c src/gllight.c src/gllist.c src/glpixel.c src/glselect.c src/gltest.c src/gltex.c src/glu.c src/gpu.c src/hfs.c src/hfsread.c src/hostlib.c src/icon.c src/install.c src/isp.c src/jit.c src/jit_a64.c src/jit_x86.c src/launcher.c src/lpr.c src/lzss.c src/machinecfg.c src/macio.c src/mem.c src/mic.c src/mmio.c src/modem.c src/modemnet.c src/mp.c src/ndrv.c src/net.c src/nk.c src/nvram.c src/ofnvram.c src/ohci.c src/opengl.c src/parcels.c src/pad.c src/pci.c src/perf.c src/pippin.c src/png.c src/ppc.c src/ppc_fp.c src/printdialog.c src/printer.c src/priv.c src/putaway.c src/region.c src/rom.c src/rsrc.c src/rtas.c src/scc.c src/seamless.c src/seamless_linux.c src/serial.c src/settings.c src/share.c src/startup.c src/surface.c src/tools.c src/usb.c src/usbhost.c src/usbmouse.c src/usbmsd.c src/via.c src/video.c src/welcome.c src/wheel.c
+LIB_SRC := src/adb.c src/audio.c src/audiodec.c src/burgundy.c src/bootinfo.c src/browser.c src/raster.c src/rave.c src/cdaudio.c src/cdformats.c src/cdimage.c src/cdrom.c src/chooser.c src/clip.c src/clock.c src/cuda.c src/dbdma.c src/density.c src/devtree.c src/display.c src/disk.c src/dmg.c src/drives.c src/env.c src/floppy.c src/font.c src/gl.c src/glarray.c src/glattrib.c src/gleval.c src/glfront.c src/gllight.c src/gllist.c src/glpixel.c src/glselect.c src/gltest.c src/gltex.c src/glu.c src/glunurbs.c src/glutess.c src/gpu.c src/hfs.c src/hfsread.c src/hostlib.c src/icon.c src/install.c src/isp.c src/jit.c src/jit_a64.c src/jit_x86.c src/launcher.c src/lpr.c src/lzss.c src/machinecfg.c src/macio.c src/mem.c src/mic.c src/mmio.c src/modem.c src/modemnet.c src/mp.c src/ndrv.c src/net.c src/nk.c src/nvram.c src/ofnvram.c src/ohci.c src/opengl.c src/parcels.c src/pad.c src/pci.c src/perf.c src/pippin.c src/png.c src/ppc.c src/ppc_fp.c src/printdialog.c src/printer.c src/priv.c src/putaway.c src/region.c src/rom.c src/rsrc.c src/rtas.c src/scc.c src/seamless.c src/seamless_linux.c src/serial.c src/settings.c src/share.c src/startup.c src/surface.c src/tools.c src/usb.c src/usbhost.c src/usbmouse.c src/usbmsd.c src/via.c src/video.c src/welcome.c src/wheel.c
 IMGUI_SRC := third_party/imgui/imgui.cpp third_party/imgui/imgui_draw.cpp third_party/imgui/imgui_tables.cpp third_party/imgui/imgui_widgets.cpp
 # CD and disk image formats: libchdr (MAME's CHD, with the LZMA decoder, miniz and zstd's decoder it carries),
-# bzip2, lzfse's decoder, the LZMA SDK's LZMA2 decoder (for xz), dr_mp3 and stb_vorbis (dr_flac is libchdr's)
+# bzip2, lzfse's decoder, the LZMA SDK's LZMA2 decoder (for xz), dr_mp3 and stb_vorbis (dr_flac is libchdr's), and
+# SGI's tessellator (libtess) for OpenGLUtility
 CHDR_SRC := $(addprefix third_party/libchdr/src/libchdr_,bitstream.c cdrom.c chd.c codec_avhuff.c codec_cdfl.c \
 	    codec_cdlz.c codec_cdzl.c codec_cdzs.c codec_flac.c codec_huff.c codec_lzma.c codec_zlib.c codec_zstd.c \
 	    flac.c huffman.c) third_party/libchdr/deps/lzma-26.02/src/LzmaDec.c \
@@ -22,7 +23,8 @@ CHDR_SRC := $(addprefix third_party/libchdr/src/libchdr_,bitstream.c cdrom.c chd
 THIRD_SRC := $(CHDR_SRC) $(addprefix third_party/bzip2/,blocksort.c bzlib.c compress.c crctable.c decompress.c \
 	     huffman.c randtable.c) $(addprefix third_party/lzfse/,lzfse_decode.c lzfse_decode_base.c lzfse_fse.c \
 	     lzvn_decode_base.c) third_party/lzma/LzmaDec.c third_party/lzma/Lzma2Dec.c third_party/dr_libs/dr_mp3.c \
-	     third_party/stb/stb_vorbis.c
+	     third_party/stb/stb_vorbis.c $(addprefix third_party/libtess/,dict.c geom.c memalloc.c mesh.c normal.c \
+	     priorityq.c render.c sweep.c tess.c tessmono.c)
 THIRD_H := $(shell find third_party -name '*.h' -not -path '*/imgui/*')
 # (miniz without what Blue doesn't use, the same everywhere it's included; bzip2 without stdio; libchdr's own
 # settings, but for dr_flac, which cue sheets' FLAC tracks use too: with its checks and binary-search seeking)
@@ -122,6 +124,8 @@ $(BUILD)/third_party/%.o: third_party/%.c $(THIRD_H)
 	$(CC) $(THIRD_CFLAGS) $(THIRD_DEFS) -c -o $@ $<
 
 $(BUILD)/third_party/libchdr/src/libchdr_flac.o: THIRD_DEFS += -DVERIFY_BLOCK_CRC=0
+# (libtess is K&R-era C, whose empty parameter lists C23 reads as (void); its GL/glu.h is Blue's, before any system's)
+$(BUILD)/third_party/libtess/%.o: THIRD_DEFS += -std=gnu11 -Ithird_party/libtess
 
 $(BUILD)/audiodec.o $(BUILD)/cdformats.o $(BUILD)/dmg.o: $(THIRD_H)
 $(BUILD)/audiodec.o $(BUILD)/cdformats.o $(BUILD)/dmg.o: CFLAGS += $(THIRD_DEFS)

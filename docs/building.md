@@ -45,6 +45,8 @@ make test       # unit tests; the ROM test uses ./MOS.rom or $BLUE_TEST_ROM if p
                 # the GPU test any OpenGL 3.3 there is (else it's skipped)
 BLUE_JIT_PROGRAMS=200000 build/blue-tests jit    # longer JIT-vs-interpreter fuzzing
 tools/jit-timing.sh     # times the JIT here (its benchmark, the CD boots there are) into a log
+BLUE_GL_BENCH=1 build/blue-tests glfront   # glDrawElements' cost a vertex (see 3d.md)
+BLUE_GL_BENCH=1 build/blue-tests gpu       # what the swap costs the emulation thread with the GPU (see 3d.md)
 ```
 
 `build/blue-tests NAME` runs one suite of the tests (`jit`, `opengl`,

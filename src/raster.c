@@ -972,6 +972,96 @@ static ALWAYS_INLINE void tri_rows(struct raster_target *t, const struct raster_
 	}
 }
 
+/* ---- antialiased triangles --------------------------------------------------- */
+
+bool raster_aa_edges(const struct raster_vertex *v0, const struct raster_vertex *v1, const struct raster_vertex *v2,
+		     float e[3][4], unsigned *own)
+{
+	float area2 = (v1->x - v0->x) * (v2->y - v0->y) - (v2->x - v0->x) * (v1->y - v0->y);
+	if (!(area2 != 0) || !isfinite(area2))
+		return false;
+	const struct raster_vertex *v[3] = { v0, area2 > 0 ? v1 : v2, area2 > 0 ? v2 : v1 };
+	*own = 0;
+	for (int i = 0; i < 3; i++) {
+		const struct raster_vertex *p = v[(i + 1) % 3], *q = v[(i + 2) % 3];
+		float dx = q->x - p->x, dy = q->y - p->y;
+		e[i][0] = -dy;
+		e[i][1] = dx;
+		e[i][2] = p->x;
+		e[i][3] = p->y;
+		if (dy < 0 || (dy == 0 && dx > 0))
+			*own |= 1u << i;
+	}
+	return true;
+}
+
+/* (the offsets of RASTER_AA samples across a pixel from its center) */
+static float aa_offset(int k)
+{
+	return ((float)k + 0.5f) / (float)RASTER_AA - 0.5f;
+}
+
+float raster_aa_cover(const float e[3][4], unsigned own, float x, float y)
+{
+	/* a pixel is a square of half-diagonal 0.7072 about its center: wholly in or out of an edge's side */
+	float v[3];
+	bool whole = true;
+	for (int i = 0; i < 3; i++) {
+		v[i] = e[i][0] * (x - e[i][2]) + e[i][1] * (y - e[i][3]);
+		float d = v[i] / sqrtf(e[i][0] * e[i][0] + e[i][1] * e[i][1]);
+		if (d < -0.7072f)
+			return 0;
+		whole &= d >= 0.7072f;
+	}
+	if (whole)
+		return 1;
+	unsigned n = 0;
+	for (int j = 0; j < RASTER_AA; j++) {
+		float oy = aa_offset(j);
+		for (int k = 0; k < RASTER_AA; k++) {
+			float ox = aa_offset(k);
+			bool in = true;
+			for (int i = 0; i < 3 && in; i++) {
+				float s = (v[i] + e[i][0] * ox) + e[i][1] * oy;
+				in = s > 0 || (s == 0 && own >> i & 1);
+			}
+			n += in;
+		}
+	}
+	return (float)n / (float)(RASTER_AA * RASTER_AA);
+}
+
+static void tri_rows_aa(struct raster_target *t, const struct raster_state *s, const struct tri *T, unsigned flags,
+			const float e[3][4], unsigned own)
+{
+	bool ztest = s->z_func != RASTER_Z_NONE, stencil = s->stencil_func != RASTER_Z_NONE && t->stencil;
+	const unsigned na = flags & F_TEX ? A_MAX : A_PLAIN;
+	flags |= F_COVER;
+	for (int y = T->y0; y < T->y1; y++) {
+		float py = (float)y + 0.5f;
+		size_t row = (size_t)y * (size_t)t->width;
+		uint32_t pattern = flags & F_STIPPLE ? s->polygon_stipple[(uint32_t)(t->height - 1 - y) & 31u] : 0;
+		for (int x = T->x0; x < T->x1; x++) {
+			if (flags & F_STIPPLE && !(pattern >> (31u - ((uint32_t)x & 31u)) & 1))
+				continue;
+			float px = (float)x + 0.5f;
+			float cover = raster_aa_cover(e, own, px, py);
+			if (!(cover > 0))
+				continue;
+			float a[A_MAX];
+			for (unsigned k = 0; k < na; k++)
+				a[k] = T->a0[k] + T->ax[k] * (px - T->ox) + T->ay[k] * (py - T->oy);
+			a[A_COVER] = cover;
+			float depth = s->perspective_z ? -a[A_W] : clamp01(a[A_Z]);
+			size_t i = row + (size_t)x;
+			if (stencil)
+				stenciled(t, s, i, a, &T->sh, flags, depth);
+			else if (!ztest || z_pass(s->z_func, depth, t->depth[i]))
+				fragment(t, s, i, a, &T->sh, flags, depth);
+		}
+	}
+}
+
 /* (the variants that are seldom drawn: the flags looked at as it goes) */
 static void tri_rows_any(struct raster_target *t, const struct raster_state *s, const struct tri *T, unsigned flags)
 {
@@ -989,6 +1079,13 @@ static void triangle(struct raster_target *t, const struct prepared *p, const in
 		return;
 	unsigned flags = (textured ? F_TEX : 0) | (s->fog_mode != RASTER_FOG_NONE ? F_FOG : 0) |
 			 (s->polygon_stippled ? F_STIPPLE : 0);
+	if (s->smooth) {
+		float e[3][4];
+		unsigned own;
+		if (raster_aa_edges(v0, v1, v2, e, &own))
+			tri_rows_aa(t, s, &T, flags, e, own);
+		return;
+	}
 	switch (flags) {
 	case 0: tri_rows(t, s, &T, 0); break;
 	case F_TEX: tri_rows(t, s, &T, F_TEX); break;
@@ -1539,13 +1636,19 @@ static struct {
 } pool = { .once = PTHREAD_ONCE_INIT, .mu = PTHREAD_MUTEX_INITIALIZER, .go = PTHREAD_COND_INITIALIZER,
 	   .done = PTHREAD_COND_INITIALIZER };
 
-static void run_band(struct raster_target *t, const struct raster_state *states, const struct raster_cmd *cmds,
+static void run_band(struct raster_target *target, const struct raster_state *states, const struct raster_cmd *cmds,
 		     unsigned n, int y0, int y1)
 {
 	struct prepared p = { .s = NULL };
 	for (unsigned k = 0; k < n; k++) {
 		const struct raster_cmd *c = &cmds[k];
 		const struct raster_state *s = &states[c->state];
+		struct raster_target cur = *target, *t = &cur;
+		if (s->buffer) {                /* (an auxiliary color buffer: the rest is the target's) */
+			if (s->buffer > RASTER_AUX || !target->aux[s->buffer - 1])
+				continue;
+			cur.color = target->aux[s->buffer - 1];
+		}
 		const int rows[2] = { s->clip_top > y0 ? s->clip_top : y0, s->clip_bottom < y1 ? s->clip_bottom : y1 };
 		if (rows[0] >= rows[1])
 			continue;

@@ -5707,6 +5707,20 @@ static bool frame_shown(struct machine *m, const struct ndrv_call *c, const unsi
 /* The guest made the call it waits in again (see frame_shown()) */
 static const char *frame_wait(struct machine *m)
 {
+	if (opengl_frame_pending(&m->opengl)) {
+		/*
+		 * OpenGL's frame is being drawn and read back by the GPU meanwhile, and goes into
+		 * guest memory a little before it's due (the window shows it then)
+		 */
+		uint64_t lead = ns_to_tb(opengl_frame_lead_ns(&m->opengl));
+		if (guest_now(m) + lead < m->frame_due) {
+			uint64_t t0 = host_ns();
+			blue_naps(m, m->frame_due - lead, false);
+			m->opengl.prof_pace += host_ns() - t0;
+			return NULL;
+		}
+		opengl_frame_end(&m->opengl);
+	}
 	if (guest_now(m) >= m->frame_due) {
 		m->frame_due = 0;
 		m->cpu.pc += 4;         /* (its results have been in place since it ended the frame) */
@@ -5818,6 +5832,7 @@ static const char *host_call(struct machine *m, uint32_t selector)
 	case HOSTCALL_TOOLS_GL:
 		if (m->frame_due && cpu->pc == m->frame_pc && cpu->gpr[1] == m->frame_sp)
 			return frame_wait(m);
+		m->opengl.defer_present = m->realtime;  /* (the guest waits for its frames: see frame_wait()) */
 		opengl_library_call(&m->opengl, &c);
 		break;
 	case HOSTCALL_TOOLS_GLM:
@@ -5890,6 +5905,8 @@ static const char *host_call(struct machine *m, uint32_t selector)
 	if (selector == HOSTCALL_TOOLS_GL && c.done && m->opengl.shown &&
 	    frame_paced(m, RAVE_MAX_CONTEXTS + (m->opengl.shown - 1) % GL_FRAME_SOURCES, m->opengl.shown_id))
 		return NULL;
+	if (selector == HOSTCALL_TOOLS_GL)
+		opengl_frame_end(&m->opengl);   /* (the guest doesn't wait for its turn: it goes in now) */
 	if (transfer)
 		return NULL;            /* (... until transfer_wait() does) */
 	cpu->pc += 4;

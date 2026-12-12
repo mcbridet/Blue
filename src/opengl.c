@@ -99,6 +99,7 @@ enum { AGL_NO_ERROR, AGL_BAD_ATTRIBUTE = 10000, AGL_BAD_PROPERTY, AGL_BAD_PIXELF
 #define AGL_SINGLEBUFFER_BIT 0x4u
 #define AGL_DOUBLEBUFFER_BIT 0x8u
 #define AGL_0_BIT 0x1u
+#define AGL_INDEX8_BIT 0x20000000u
 #define AGL_8_BIT 0x80u
 #define AGL_16_BIT 0x400u
 #define AGL_24_BIT 0x800u
@@ -184,9 +185,10 @@ enum { D_MAGIC = 0, D_VERSION = 4, D_CURRENT = OPENGL_DATA_CURRENT, D_RECORD = O
 /*
  * A pixel format's words: magic, next, flags, depth, stencil and pixel
  * sizes, its device (a list of one), its accumulation buffer's sizes (each
- * component's, alpha's: the generic renderer's)
+ * component's, alpha's: the generic renderer's), and the number of
+ * auxiliary buffers (the generic renderer's too)
  */
-enum { PF_MAGIC = 0, PF_NEXT = 4, PF_FLAGS = 8, PF_DEPTH = 12, PF_STENCIL = 16, PF_PIXEL = 20, PF_DEVICE = 24,
+enum { PF_MAGIC = 0, PF_AUX = 4, PF_FLAGS = 8, PF_DEPTH = 12, PF_STENCIL = 16, PF_PIXEL = 20, PF_DEVICE = 24,
        PF_ACCUM = 28 };
 #define PF_DOUBLE 0x01u
 #define PF_WINDOW 0x02u
@@ -196,6 +198,7 @@ enum { PF_MAGIC = 0, PF_NEXT = 4, PF_FLAGS = 8, PF_DEPTH = 12, PF_STENCIL = 16, 
 #define PF_ALL_RENDERERS 0x20u
 #define PF_POLICY_MASK 0x1C0u           /* (minimum 0x40, maximum 0x80, closest 0x100) */
 #define PF_GENERIC 0x200u               /* (the generic renderer's) */
+#define PF_INDEX 0x400u                 /* (color index mode: indexes of 8 bits, through a color map) */
 
 #define NO_ERROR_STRING "no error"
 #define UNKNOWN_ERROR_STRING "no such error code"
@@ -770,6 +773,7 @@ static uint32_t data_of(const struct opengl *o, const struct opengl_instance *in
 static void free_context(struct opengl *o, struct opengl_context *x)
 {
 	free(x->list);
+	free(x->shown);
 	if (x->has_surface)
 		surface_free(&x->surface);
 	glf_detach(&x->st, o->gpu);
@@ -799,9 +803,11 @@ static void free_instance(struct opengl *o, struct opengl_instance *in)
 
 void opengl_free(struct opengl *o)
 {
+	o->pending = NULL;              /* (its surface is freed with the rest, which waits for the GPU) */
 	for (unsigned k = 0; k < OPENGL_INSTANCES; k++)
 		if (o->inst[k].toc)
 			free_instance(o, &o->inst[k]);
+	glu_free(o);
 	if (o->prof)
 		fclose(o->prof);
 	o->prof = NULL;
@@ -945,7 +951,7 @@ static bool fit_drawable(struct opengl *o, struct opengl_context *x)
 		return true;
 	if (x->has_surface)
 		surface_free(&x->surface);
-	x->has_surface = surface_init(&x->surface, w, h, gpu_of(o));
+	x->has_surface = surface_init_aux(&x->surface, w, h, gpu_of(o), x->aux_buffers);
 	if (!x->has_surface)
 		return false;
 	x->width = w;
@@ -999,31 +1005,57 @@ static void profile_frame(struct opengl *o, struct opengl_context *x)
 	x->prof_primitives = x->st.primitives;
 }
 
-/* The frame drawn so far, into the drawable (but for the swap rectangle's outside) */
-static void show(struct opengl *o, struct opengl_context *x)
+/*
+ * The frame drawn so far, into the drawable (but for the swap rectangle's
+ * outside). If `defer` and the GPU draws it, its drawing and reading back
+ * go on in the background and the frame goes into guest memory at
+ * opengl_frame_end() (see there); else it's done here.
+ */
+static void frame_end(struct opengl *o, struct opengl_context *x);
+
+static double seconds(void)
+{
+	struct timespec ts;
+	clock_gettime(CLOCK_MONOTONIC, &ts);
+	return (double)ts.tv_sec + 1e-9 * (double)ts.tv_nsec;
+}
+
+static void show(struct opengl *o, struct opengl_context *x, bool defer)
 {
 	if (!x->has_surface || x->kind == DRAWABLE_NONE)
 		return;
-	struct timespec t0, t1;
+	double t0 = o->fps ? seconds() : 0;
+	o->frame_gpu = x->surface.gpu != NULL;
+	surface_finish_start(&x->surface);
 	if (o->fps)
-		clock_gettime(CLOCK_MONOTONIC, &t0);
-	bool gpu = x->surface.gpu != NULL;
-	if (!surface_finish(&x->surface))
+		o->fps_drawing += seconds() - t0;
+	if (defer && o->frame_gpu) {
+		o->pending = x;
+		return;
+	}
+	frame_end(o, x);
+}
+
+/* The frame's drawing done and its pixels on the host (surface_finish_end()), counted, then into the drawable */
+static void frame_end(struct opengl *o, struct opengl_context *x)
+{
+	o->pending = NULL;
+	double t0 = o->fps ? seconds() : 0;
+	if (!surface_finish_end(&x->surface))
 		lose_gpu(o);
 	else if (x->surface.gpu)
 		o->gpu_frames++;
 	free_retired(o);
 	if (o->fps) {                   /* (BLUE_GL_FPS: the frame rate, every second of host time) */
-		clock_gettime(CLOCK_MONOTONIC, &t1);
-		double now = (double)t1.tv_sec + 1e-9 * (double)t1.tv_nsec;
-		o->fps_drawing += now - ((double)t0.tv_sec + 1e-9 * (double)t0.tv_nsec);
+		double now = seconds();
+		o->fps_drawing += now - t0;
 		o->fps_frames++;
 		if (!o->fps_since) {
 			o->fps_since = now;
 		} else if (now - o->fps_since >= 1) {
 			double span = now - o->fps_since;
 			printf("opengl: %.1f frames/s %s, waiting for drawing %.0f%% of the time\n", o->fps_frames / span,
-			       gpu ? "on the GPU" : "in software", 100 * o->fps_drawing / span);
+			       o->frame_gpu ? "on the GPU" : "in software", 100 * o->fps_drawing / span);
 			fflush(stdout);
 			o->fps_since = now;
 			o->fps_frames = 0;
@@ -1068,10 +1100,51 @@ static void show(struct opengl *o, struct opengl_context *x)
 		d.region_x = x->origin_x;
 		d.region_y = x->origin_y;
 	}
-	uint64_t t2 = o->prof ? now_ns() : 0;
-	surface_present(&x->surface, o->mem, &d, l, t, r, b);
+	uint64_t t2 = now_ns();
+	if (x->format & PF_INDEX) {             /* (indexes: shown as the colors the context's color map gives them) */
+		size_t n = (size_t)x->width * (size_t)x->height;
+		if (x->shown_size < n) {
+			free(x->shown);
+			x->shown = malloc(n * 4);
+			x->shown_size = x->shown ? n : 0;
+		}
+		if (!x->shown)
+			return;
+		const uint32_t *index = x->surface.target.color;
+		for (size_t k = 0; k < n; k++)
+			x->shown[k] = 0xFF000000u | x->colormap[index[k] >> 16 & 255];
+		struct surface mapped = x->surface;
+		mapped.target.color = x->shown;
+		surface_present(&mapped, o->mem, &d, l, t, r, b);
+	} else {
+		surface_present(&x->surface, o->mem, &d, l, t, r, b);
+	}
+	uint64_t t3 = now_ns();
+	o->present_ns = t3 - t2;
 	if (o->prof)
-		o->prof_present += now_ns() - t2;
+		o->prof_present += o->present_ns;
+}
+
+void opengl_frame_end(struct opengl *o)
+{
+	if (!o->pending)
+		return;
+	struct opengl_context *x = o->pending;
+	frame_end(o, x);
+	if (o->prof)
+		profile_frame(o, x);
+}
+
+bool opengl_frame_pending(const struct opengl *o)
+{
+	return o->pending != NULL;
+}
+
+/* A frame's pixels are written a little before it's due: for the writing, and for the nap's overshoot */
+uint64_t opengl_frame_lead_ns(const struct opengl *o)
+{
+	uint64_t lead = 2 * o->present_ns + 1500000u;
+	return lead < 2000000u ? 2000000u : lead > 6000000u ? 6000000u : lead;
 }
 
 /* ---- arguments ------------------------------------------------------------------------ */
@@ -1136,7 +1209,9 @@ static void not_yet(struct opengl *o, unsigned fn)
 static struct gl_target target_of(struct opengl_context *x)
 {
 	return (struct gl_target){ x->has_surface ? &x->surface : NULL, x->width, x->height, x->depth_bits,
-				   x->pixel_size == 32 ? 8 : 0, x->stencil_bits, x->accum_bits };
+				   x->pixel_size == 32 && !(x->format & PF_INDEX) ? 8 : 0, x->stencil_bits, x->accum_bits,
+				   x->aux_buffers,
+				   (x->format & PF_DOUBLE) != 0 };
 }
 
 static float clampf(float v)
@@ -1187,7 +1262,7 @@ static void set_attrib(struct opengl *o, struct opengl_context *x, unsigned fn, 
 		break;
 	case A_EDGEFLAG: st->edge_flag = a[0].u != 0; break;
 	case A_FOGCOORD: st->fog_coord = v[0]; break;
-	case A_INDEX: break;                    /* (there's no color index mode) */
+	case A_INDEX: glf_index(st, v[0]); break;
 	case A_RASTERPOS: glf_raster_pos(st, v); break;
 	case A_EVALCOORD: {
 		struct gl_target t = target_of(x);
@@ -1227,10 +1302,13 @@ static unsigned gl_get(struct opengl_context *x, uint32_t pname, double *v)
 	switch (pname) {
 	case GL_DOUBLEBUFFER: v[0] = (x->format & PF_DOUBLE) != 0; return 1;
 	case GL_MAX_TEXTURE_SIZE: v[0] = GLF_MAX_TEXTURE_SIZE; return 1;
-	case GL_RED_BITS: case GL_GREEN_BITS: case GL_BLUE_BITS: v[0] = deep ? 8 : 5; return 1;
-	case GL_ALPHA_BITS: v[0] = deep ? 8 : 0; return 1;
+	case GL_RED_BITS: case GL_GREEN_BITS: case GL_BLUE_BITS:
+		v[0] = x->format & PF_INDEX ? 0 : deep ? 8 : 5;
+		return 1;
+	case GL_ALPHA_BITS: v[0] = deep && !(x->format & PF_INDEX) ? 8 : 0; return 1;
 	case GL_DEPTH_BITS: v[0] = x->depth_bits; return 1;
 	case GL_STENCIL_BITS: v[0] = x->stencil_bits; return 1;
+	case 0x0C00: v[0] = x->aux_buffers; return 1;                           /* GL_AUX_BUFFERS */
 	case 0x0D58: case 0x0D59: case 0x0D5A: v[0] = x->accum_bits; return 1;  /* GL_ACCUM_RED_BITS... */
 	case 0x0D5B: v[0] = x->accum_alpha_bits; return 1;                      /* GL_ACCUM_ALPHA_BITS */
 	case 0x0B30: v[0] = x->list_mode; return 1;             /* GL_LIST_MODE */
@@ -1424,7 +1502,11 @@ static void tex_image(struct opengl *o, struct opengl_context *x, bool sub, uint
 /* The context's drawing done, its pixels on the host (and its depth and stencil, if those are to be read) */
 static void finish(struct opengl *o, struct opengl_context *x, bool depth)
 {
-	if (x->has_surface && (!surface_finish(&x->surface) || (depth && !surface_read_depth(&x->surface))))
+	if (!x->has_surface)
+		return;
+	int aux = glf_buffer(x->st.read_buffer);         /* (the buffer glReadBuffer names, if auxiliary) */
+	if (!surface_finish(&x->surface) || (depth && !surface_read_depth(&x->surface)) ||
+	    (aux > 0 && !surface_read_aux(&x->surface, (unsigned)aux - 1)))
 		lose_gpu(o);
 }
 
@@ -1600,7 +1682,8 @@ static void compile_element(struct opengl_context *x, int32_t i)
 	static const struct {
 		unsigned array, fn, n;
 	} calls[] = { { GLF_ARRAY_COLOR, F_glColor4f, 4 }, { GLF_ARRAY_SECONDARY, F_glSecondaryColor3fEXT, 3 },
-		      { GLF_ARRAY_NORMAL, F_glNormal3f, 3 }, { GLF_ARRAY_VERTEX, F_glVertex4f, 4 } };
+		      { GLF_ARRAY_INDEX, F_glIndexf, 1 }, { GLF_ARRAY_NORMAL, F_glNormal3f, 3 },
+		      { GLF_ARRAY_VERTEX, F_glVertex4f, 4 } };
 	for (unsigned k = 0; k < sizeof calls / sizeof calls[0]; k++)
 		if (e.has >> calls[k].array & 1) {
 			for (unsigned j = 0; j < calls[k].n; j++)
@@ -1926,7 +2009,7 @@ static uint32_t gl_call(struct opengl *o, struct opengl_context *x, unsigned fn,
 	case F_glFlush:
 	case F_glFinish:
 		if (!(x->format & PF_DOUBLE))
-			show(o, x);
+			show(o, x, false);
 		return 0;
 	/* textures */
 	case F_glBindTexture: glf_bind_texture(st, a[0].u, a[1].u); return 0;
@@ -2209,9 +2292,10 @@ static uint32_t gl_call(struct opengl *o, struct opengl_context *x, unsigned fn,
 		glf_get_tex_image(st, a[0].u, a[1].i, a[2].u, a[3].u, out);
 		return 0;
 	}
-	case F_glReadBuffer:
-	case F_glDrawBuffer:
-		return 0;                       /* (one buffer to draw in and read: the back buffer, shown when swapped) */
+	case F_glClearIndex: glf_clear_index(st, a[0].f); return 0;
+	case F_glIndexMask: glf_index_mask(st, a[0].u); return 0;
+	case F_glReadBuffer: glf_read_buffer(st, &t, a[0].u); return 0;
+	case F_glDrawBuffer: glf_draw_buffer(st, &t, a[0].u); return 0;
 	case F_glClientActiveTextureARB:
 		if (a[0].u - GL_TEXTURE0_ARB < GLF_TEXTURE_UNITS)
 			st->client_active_texture = a[0].u - GL_TEXTURE0_ARB;
@@ -2587,18 +2671,20 @@ static uint32_t renderer_info_at(struct opengl *o, struct opengl_instance *in, u
 
 /*
  * aglChoosePixelFormat(): RGBA in the device's 16 or 32 bits, single or
- * double buffered, depth to 32 bits, stencil to 8, no auxiliary or stereo
- * buffers; no 8-bit devices. ATI's renderer, accelerated, as Apple's had it
- * (but offscreen too); or, for an accumulation buffer, which only Apple's
- * generic software renderer offered (RGB or ARGB, 8 or 16 bits each), that
- * one, unless an accelerated renderer (or ATI's) is asked for, or a full
- * screen.
+ * double buffered, depth to 32 bits, stencil to 8, no stereo buffers; no
+ * 8-bit devices. Without AGL_RGBA, color index (of 8 bits, the generic
+ * renderer's, drawn as indexes and shown through a color map; no
+ * accumulation buffer). ATI's renderer, accelerated, as Apple's had it (but
+ * offscreen too); or, for an accumulation buffer or auxiliary buffers (up to
+ * 4), which only Apple's generic software renderer offered (RGB or ARGB, 8
+ * or 16 bits each), that one, unless an accelerated renderer (or ATI's) is
+ * asked for, or a full screen.
  */
 static uint32_t choose_pixel_format(struct opengl *o, struct opengl_instance *in, uint32_t devices, int32_t ndev,
 				    uint32_t attribs)
 {
 	struct mem *m = o->mem;
-	uint32_t flags = PF_WINDOW, depth = 0, stencil = 0, pixel = 0, accum = 0, accum_alpha = 0, id = 0;
+	uint32_t flags = PF_WINDOW, depth = 0, stencil = 0, pixel = 0, accum = 0, accum_alpha = 0, id = 0, aux = 0;
 	bool rgba = false, accelerated = false;
 	for (unsigned k = 0; k < 256; k++) {
 		if (!readable(m, attribs + 4 * k, 4)) {
@@ -2635,9 +2721,12 @@ static uint32_t choose_pixel_format(struct opengl *o, struct opengl_instance *in
 		case AGL_CLOSEST_POLICY: flags |= 0x100; break;
 		case AGL_STEREO:
 			return 0;
-		case AGL_LEVEL: case AGL_AUX_BUFFERS: case AGL_SAMPLE_BUFFERS_ARB: case AGL_SAMPLES_ARB:
+		case AGL_LEVEL: case AGL_SAMPLE_BUFFERS_ARB: case AGL_SAMPLES_ARB:
 			if (v)
 				return 0;       /* (none of those) */
+			break;
+		case AGL_AUX_BUFFERS:
+			aux = v;
 			break;
 		case AGL_ACCUM_RED_SIZE: case AGL_ACCUM_GREEN_SIZE: case AGL_ACCUM_BLUE_SIZE:
 			accum = v > accum ? v : accum;
@@ -2665,12 +2754,14 @@ static uint32_t choose_pixel_format(struct opengl *o, struct opengl_instance *in
 			return 0;
 		}
 	}
-	if (!rgba || depth > 32 || stencil > 8 || accum > 16 || accum_alpha > 16)
+	if (depth > 32 || stencil > 8 || accum > 16 || accum_alpha > 16 || aux > RASTER_AUX)
 		return 0;
-	if (accum || accum_alpha || id == GENERIC_ID) {
+	if (!rgba && (pixel > 8 || accum || accum_alpha))
+		return 0;                       /* (indexes of 8 bits, and no accumulation buffer of indexes) */
+	if (accum || accum_alpha || aux || id == GENERIC_ID || !rgba) {
 		if (accelerated || id == RENDERER_ID || flags & PF_FULLSCREEN)
 			return 0;       /* (no such renderer) */
-		flags |= PF_GENERIC;
+		flags |= PF_GENERIC | (rgba ? 0 : PF_INDEX);
 		accum = accum > 8 || accum_alpha > 8 ? 16 : accum || accum_alpha ? 8 : 0;
 		accum_alpha = accum_alpha ? accum : 0;
 	}
@@ -2717,6 +2808,7 @@ static uint32_t choose_pixel_format(struct opengl *o, struct opengl_instance *in
 		mem_w32(m, pf + PF_PIXEL, pixel);
 		mem_w32(m, pf + PF_DEVICE, device);
 		mem_w32(m, pf + PF_ACCUM, accum << 8 | accum_alpha);
+		mem_w32(m, pf + PF_AUX, aux);
 		return pf;
 	}
 	agl_error(in, AGL_BAD_ALLOC);
@@ -2730,19 +2822,23 @@ static bool describe_pixel_format(const struct mem *m, uint32_t pf, uint32_t att
 	bool generic = flags & PF_GENERIC;
 	switch (attrib) {
 	case AGL_ALL_RENDERERS: *v = (flags & PF_ALL_RENDERERS) != 0; break;
-	case AGL_BUFFER_SIZE: case AGL_PIXEL_SIZE: *v = (int32_t)pixel; break;
+	case AGL_PIXEL_SIZE: *v = (int32_t)pixel; break;
+	case AGL_BUFFER_SIZE: *v = flags & PF_INDEX ? 8 : (int32_t)pixel; break;
 	case AGL_ACCUM_RED_SIZE: case AGL_ACCUM_GREEN_SIZE: case AGL_ACCUM_BLUE_SIZE: *v = (int32_t)(accum >> 8); break;
 	case AGL_ACCUM_ALPHA_SIZE: *v = (int32_t)(accum & 0xFF); break;
-	case AGL_LEVEL: case AGL_STEREO: case AGL_AUX_BUFFERS: case AGL_SAMPLE_BUFFERS_ARB: case AGL_SAMPLES_ARB:
-	case AGL_VIRTUAL_SCREEN:
+	case AGL_LEVEL: case AGL_STEREO: case AGL_SAMPLE_BUFFERS_ARB: case AGL_SAMPLES_ARB: case AGL_VIRTUAL_SCREEN:
 		*v = 0;
 		break;
+	case AGL_AUX_BUFFERS: *v = (int32_t)mem_r32(m, pf + PF_AUX); break;
 	case AGL_ROBUST: case AGL_BACKING_STORE: case AGL_MP_SAFE: case AGL_MULTISCREEN: *v = generic; break;
 	case AGL_ACCELERATED: *v = !generic; break;
-	case AGL_RGBA: case AGL_SINGLE_RENDERER: case AGL_COMPLIANT: *v = 1; break;
+	case AGL_RGBA: *v = !(flags & PF_INDEX); break;
+	case AGL_SINGLE_RENDERER: case AGL_COMPLIANT: *v = 1; break;
 	case AGL_DOUBLEBUFFER: *v = (flags & PF_DOUBLE) != 0; break;
-	case AGL_RED_SIZE: case AGL_GREEN_SIZE: case AGL_BLUE_SIZE: *v = pixel == 32 ? 8 : 5; break;
-	case AGL_ALPHA_SIZE: *v = pixel == 32 ? 8 : 0; break;
+	case AGL_RED_SIZE: case AGL_GREEN_SIZE: case AGL_BLUE_SIZE:
+		*v = flags & PF_INDEX ? 0 : pixel == 32 ? 8 : 5;
+		break;
+	case AGL_ALPHA_SIZE: *v = pixel == 32 && !(flags & PF_INDEX) ? 8 : 0; break;
 	case AGL_DEPTH_SIZE: *v = (int32_t)mem_r32(m, pf + PF_DEPTH); break;
 	case AGL_STENCIL_SIZE: *v = (int32_t)mem_r32(m, pf + PF_STENCIL); break;
 	case AGL_MINIMUM_POLICY: *v = (flags & 0x40) != 0; break;
@@ -2761,8 +2857,8 @@ static bool describe_pixel_format(const struct mem *m, uint32_t pf, uint32_t att
 /*
  * aglDescribeRenderer(): ATI's (0), the generic one's (1): its flags,
  * accumulation modes and stencil as Mac OS 9.2.2's gldGetRendererInfo()
- * gives them (but for the auxiliary buffers, which Blue hasn't); its
- * colors and depths as ATI's here
+ * gives them (the generic renderer's 4 auxiliary buffers too); its colors
+ * and depths as ATI's here
  */
 static bool describe_renderer(unsigned renderer, uint32_t prop, int32_t *v)
 {
@@ -2772,14 +2868,17 @@ static bool describe_renderer(unsigned renderer, uint32_t prop, int32_t *v)
 	case AGL_OFFSCREEN: case AGL_WINDOW: case AGL_COMPLIANT: *v = 1; break;
 	case AGL_FULLSCREEN: case AGL_ACCELERATED: *v = !generic; break;
 	case AGL_ROBUST: case AGL_BACKING_STORE: case AGL_MP_SAFE: case AGL_MULTISCREEN: *v = generic; break;
-	case AGL_MIN_LEVEL: case AGL_MAX_LEVEL: case AGL_MAX_AUX_BUFFERS:
+	case AGL_MIN_LEVEL: case AGL_MAX_LEVEL:
 		*v = 0;
 		break;
+	case AGL_MAX_AUX_BUFFERS: *v = generic ? RASTER_AUX : 0; break;
 	case AGL_ACCUM_MODES:
 		*v = generic ? AGL_RGB888_BIT | AGL_ARGB8888_BIT | AGL_RGB161616_BIT | AGL_ARGB16161616_BIT : 0;
 		break;
 	case AGL_BUFFER_MODES: *v = AGL_MONOSCOPIC_BIT | AGL_SINGLEBUFFER_BIT | AGL_DOUBLEBUFFER_BIT; break;
-	case AGL_COLOR_MODES: *v = AGL_RGB555_BIT | AGL_RGB888_BIT | AGL_ARGB8888_BIT; break;
+	case AGL_COLOR_MODES:
+		*v = (int32_t)(AGL_RGB555_BIT | AGL_RGB888_BIT | AGL_ARGB8888_BIT | (generic ? AGL_INDEX8_BIT : 0));
+		break;
 	case AGL_DEPTH_MODES: *v = AGL_0_BIT | AGL_16_BIT | AGL_24_BIT | AGL_32_BIT; break;
 	case AGL_STENCIL_MODES: *v = AGL_0_BIT | AGL_8_BIT; break;
 	case AGL_VIDEO_MEMORY: *v = VIDEO_MEMORY; break;
@@ -2788,6 +2887,27 @@ static bool describe_renderer(unsigned renderer, uint32_t prop, int32_t *v)
 	default: return false;
 	}
 	return true;
+}
+
+/*
+ * Mac OS's standard 8-bit palette (clut 8), a color index context's color
+ * map until it sets entries (AGL_COLORMAP_ENTRY): a cube of six levels a
+ * component from white (0 to 214, blue changing fastest), ten steps each of
+ * red, green, blue and gray, and black last
+ */
+static void system_palette(uint32_t map[256])
+{
+	static const uint8_t ramp[10] = { 0xEE, 0xDD, 0xBB, 0xAA, 0x88, 0x77, 0x55, 0x44, 0x22, 0x11 };
+	for (unsigned k = 0; k < 215; k++)
+		map[k] = (uint32_t)(255 - 51 * (k / 36)) << 16 | (uint32_t)(255 - 51 * (k / 6 % 6)) << 8 |
+			 (uint32_t)(255 - 51 * (k % 6));
+	for (unsigned k = 0; k < 10; k++) {
+		map[215 + k] = (uint32_t)ramp[k] << 16;
+		map[225 + k] = (uint32_t)ramp[k] << 8;
+		map[235 + k] = ramp[k];
+		map[245 + k] = (uint32_t)ramp[k] * 0x010101u;
+	}
+	map[255] = 0;
 }
 
 static struct opengl_context *new_context(struct opengl *o, struct opengl_instance *in, uint32_t pf,
@@ -2812,8 +2932,15 @@ static struct opengl_context *new_context(struct opengl *o, struct opengl_instan
 	x->device = mem_r32(m, pf + PF_DEVICE);
 	x->accum_bits = mem_r32(m, pf + PF_ACCUM) >> 8;
 	x->accum_alpha_bits = mem_r32(m, pf + PF_ACCUM) & 0xFF;
+	x->aux_buffers = mem_r32(m, pf + PF_AUX);
 	x->swap_interval = 0;
 	glf_init(&x->st);
+	if (!(x->format & PF_DOUBLE))
+		x->st.draw_buffer = x->st.read_buffer = GL_FRONT;
+	if (x->format & PF_INDEX) {
+		x->st.index_mode = true;
+		system_palette(x->colormap);
+	}
 	if (!glf_attach(&x->st, share ? &share->st : NULL)) {
 		memset(x, 0, sizeof *x);
 		return NULL;
@@ -3392,16 +3519,18 @@ static uint32_t agl_call(struct opengl *o, struct ndrv_call *c, struct opengl_in
 		return 1;
 	case F_aglGetVirtualScreen:
 		return 0;
-	case F_aglSwapBuffers:
-		show(o, x);
+	case F_aglSwapBuffers: {
+		bool screen = x->kind == DRAWABLE_PORT || x->kind == DRAWABLE_FULL_SCREEN;
+		show(o, x, screen && o->defer_present);
 		/* (for the screen: paced by its refresh, see nk.c) */
-		if (x->kind == DRAWABLE_PORT || x->kind == DRAWABLE_FULL_SCREEN) {
-			if (o->prof)
+		if (screen) {
+			if (o->prof && !o->pending)
 				profile_frame(o, x);
 			o->shown = 1 + (unsigned)(in - o->inst) * OPENGL_CONTEXTS + (unsigned)(x - in->ctx);
 			o->shown_id = x->guest;
 		}
 		return 0;
+	}
 	case F_aglEnable:
 	case F_aglDisable:
 	case F_aglIsEnabled: {
@@ -3427,9 +3556,28 @@ static uint32_t agl_call(struct opengl *o, struct ndrv_call *c, struct opengl_in
 		int32_t *v = a[1].u == AGL_SWAP_RECT ? x->swap_rect : a[1].u == AGL_BUFFER_RECT ? x->buffer_rect :
 			     a[1].u == AGL_SWAP_INTERVAL ? &x->swap_interval : NULL;
 		unsigned n = a[1].u == AGL_SWAP_RECT || a[1].u == AGL_BUFFER_RECT ? 4 : 1;
+		if (!v && a[1].u == AGL_COLORMAP_ENTRY) {       /* (index, red, green, blue: each 0 to 255) */
+			if (!(fn == F_aglSetInteger ? readable(m, a[2].u, 16) : writable(m, a[2].u, 16))) {
+				agl_error(in, AGL_BAD_POINTER);
+				return 0;
+			}
+			uint32_t k = mem_r32(m, a[2].u);
+			if (!(x->format & PF_INDEX))
+				return 1;               /* (no color map: RGBA) */
+			if (k > 255) {
+				agl_error(in, AGL_BAD_VALUE);
+				return 0;
+			}
+			if (fn == F_aglSetInteger)
+				x->colormap[k] = (mem_r32(m, a[2].u + 4) & 255) << 16 |
+						 (mem_r32(m, a[2].u + 8) & 255) << 8 | (mem_r32(m, a[2].u + 12) & 255);
+			else
+				for (unsigned c = 0; c < 3; c++)
+					mem_w32(m, a[2].u + 4 + 4 * c, x->colormap[k] >> (16 - 8 * c) & 255);
+			return 1;
+		}
 		if (!v) {
-			if (a[1].u == AGL_SWAP_LIMIT || a[1].u == AGL_COLORMAP_ENTRY || a[1].u == AGL_RASTERIZATION ||
-			    a[1].u == AGL_STATE_VALIDATION) {
+			if (a[1].u == AGL_SWAP_LIMIT || a[1].u == AGL_RASTERIZATION || a[1].u == AGL_STATE_VALIDATION) {
 				if (fn == F_aglGetInteger)
 					put_word(m, a[2].u, 0);
 				return 1;
@@ -3476,6 +3624,7 @@ static void library_call(struct opengl *o, struct ndrv_call *c);
 
 void opengl_library_call(struct opengl *o, struct ndrv_call *c)
 {
+	opengl_frame_end(o);            /* (a frame waiting to go into guest memory comes first) */
 	if (!o->prof) {
 		library_call(o, c);
 		return;
@@ -3708,6 +3857,7 @@ static void utility_call(struct opengl *o, struct ndrv_call *c);
 
 void opengl_utility_call(struct opengl *o, struct ndrv_call *c)
 {
+	opengl_frame_end(o);
 	if (!o->prof) {
 		utility_call(o, c);
 		return;

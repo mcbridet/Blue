@@ -10,8 +10,13 @@
 
 bool surface_init(struct surface *s, int width, int height, struct gpu *gpu)
 {
+	return surface_init_aux(s, width, height, gpu, 0);
+}
+
+bool surface_init_aux(struct surface *s, int width, int height, struct gpu *gpu, unsigned aux)
+{
 	memset(s, 0, sizeof *s);
-	if (width <= 0 || height <= 0 || width > 4096 || height > 4096)
+	if (width <= 0 || height <= 0 || width > 4096 || height > 4096 || aux > RASTER_AUX)
 		return false;
 	size_t n = (size_t)width * (size_t)height;
 	s->target.width = width;
@@ -19,12 +24,18 @@ bool surface_init(struct surface *s, int width, int height, struct gpu *gpu)
 	s->target.color = calloc(n, 4);
 	s->target.depth = calloc(n, sizeof(float));
 	s->target.stencil = calloc(n, 1);
-	if (!s->target.color || !s->target.depth || !s->target.stencil) {
+	for (unsigned k = 0; k < aux; k++)
+		s->target.aux[k] = calloc(n, 4);
+	s->naux = aux;
+	bool ok = s->target.color && s->target.depth && s->target.stencil;
+	for (unsigned k = 0; k < aux; k++)
+		ok = ok && s->target.aux[k];
+	if (!ok) {
 		surface_free(s);
 		return false;
 	}
 	if (gpu) {
-		s->gpu_target = gpu_target_new(gpu, width, height);
+		s->gpu_target = gpu_target_new_aux(gpu, width, height, aux);
 		s->gpu = s->gpu_target ? gpu : NULL;
 	}
 	return true;
@@ -41,6 +52,7 @@ void surface_lose_gpu(struct surface *s)
 {
 	if (s->gpu_target)
 		gpu_target_free(s->gpu, s->gpu_target);
+	s->reading = false;
 	s->gpu = NULL;
 	s->gpu_target = NULL;
 }
@@ -52,6 +64,8 @@ void surface_free(struct surface *s)
 	free(s->target.color);
 	free(s->target.depth);
 	free(s->target.stencil);
+	for (unsigned k = 0; k < RASTER_AUX; k++)
+		free(s->target.aux[k]);
 	for (int k = 0; k < 2; k++) {
 		free(s->batch[k].cmds);
 		free(s->batch[k].states);
@@ -103,9 +117,28 @@ static bool push_state(struct surface_batch *b, const struct raster_state *st, u
 	return true;
 }
 
+/* Whether the GPU can leave the colors' bits as they are: whole channels (glColorMask's), not an index's some */
+static bool gpu_masks(uint32_t keep)
+{
+	for (int shift = 0; shift < 32; shift += 8) {
+		uint32_t bits = keep >> shift & 255;
+		if (bits != 0 && bits != 255)
+			return false;
+	}
+	return true;
+}
+
 struct raster_cmd *surface_cmd(struct surface *s, const struct raster_state *state, uint8_t kind)
 {
+	if (s->gpu && !gpu_masks(state->color_keep) && surface_finish(s) && surface_read_depth(s)) {
+		/* (drawn so far, and its buffers read back: on from here in software, which can) */
+		for (unsigned k = 0; k < s->naux && s->gpu; k++)
+			surface_read_aux(s, k);
+		surface_lose_gpu(s);
+	}
 	struct surface_batch *b = &s->batch[s->rec];
+	if (state->buffer && state->buffer <= RASTER_AUX)
+		s->aux_new |= 1u << (state->buffer - 1);
 	if (b->ncmds >= SURFACE_BATCH) {
 		uint64_t t0 = now_ns();
 		draw_batch(s, b);
@@ -143,25 +176,54 @@ bool surface_busy(const struct surface *s)
 	return s->batch[0].ncmds || s->batch[1].ncmds;
 }
 
-bool surface_finish(struct surface *s)
+void surface_finish_start(struct surface *s)
+{
+	if (!s->gpu)
+		return;                 /* (drawn in software when it ends) */
+	uint64_t t0 = now_ns();
+	const struct surface_batch *b = &s->batch[s->rec];
+	s->reading = gpu_draw_read_start(s->gpu, s->gpu_target, b->states, b->cmds, b->ncmds, s->target.color);
+	atomic_fetch_add(&waited_ns, now_ns() - t0);
+}
+
+bool surface_finish_end(struct surface *s)
 {
 	uint64_t t0 = now_ns();
-	draw_batch(s, &s->batch[s->rec]);
-	surface_wait(s);
-	uint64_t t1 = now_ns();
-	atomic_fetch_add(&waited_ns, t1 - t0);
+	bool read = true;
+	if (s->gpu) {
+		read = s->reading && gpu_read_end(s->gpu);
+		s->reading = false;
+		atomic_fetch_add(&read_ns, now_ns() - t0);
+	} else {
+		draw_batch(s, &s->batch[s->rec]);
+		surface_wait(s);
+		atomic_fetch_add(&waited_ns, now_ns() - t0);
+	}
 	for (int k = 0; k < 2; k++) {
 		s->batch[k].ncmds = 0;
 		s->batch[k].nstates = 0;
 	}
-	if (!s->gpu)
-		return true;
-	bool read = gpu_read(s->gpu, s->gpu_target, s->target.color);
-	atomic_fetch_add(&read_ns, now_ns() - t1);
 	if (read)
 		return true;
 	surface_lose_gpu(s);
 	return false;
+}
+
+bool surface_read_aux(struct surface *s, unsigned k)
+{
+	if (k >= s->naux || !(s->aux_new >> k & 1))
+		return true;
+	s->aux_new &= ~(1u << k);
+	if (!s->gpu || gpu_read_aux(s->gpu, s->gpu_target, k, s->target.aux[k]))
+		return true;
+	surface_lose_gpu(s);
+	return false;
+}
+
+bool surface_finish(struct surface *s)
+{
+	surface_finish_start(s);
+	return surface_finish_end(s);
 }
 
 bool surface_read_depth(struct surface *s)

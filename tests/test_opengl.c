@@ -10,7 +10,9 @@
  * software and on the GPU, and (on Linux) by Mesa's OpenGL in its
  * compatibility profile, the reference (and SGI's GLU, Mesa's libGLU, if
  * BLUE_TEST_GLU is where it is); selection's and feedback's records,
- * against Mesa's too.
+ * against Mesa's too. Auxiliary buffers' and color index pixel formats,
+ * and scenes with polygon smoothing, auxiliary buffers and color index
+ * (which Mesa can't draw as these do: software against the GPU).
  */
 #include <math.h>
 #include <stdlib.h>
@@ -47,7 +49,7 @@
 #define LM_MAIN_DEVICE 0x08A4u
 
 /* AGL's and OpenGL's numbers */
-enum { AGL_NONE, AGL_RGBA = 4, AGL_DOUBLEBUFFER = 5, AGL_AUX_BUFFERS = 7, AGL_DEPTH_SIZE = 12, AGL_STENCIL_SIZE = 13,
+enum { AGL_NONE, AGL_BUFFER_SIZE = 2, AGL_RGBA = 4, AGL_DOUBLEBUFFER = 5, AGL_STEREO = 6, AGL_AUX_BUFFERS = 7, AGL_RED_SIZE = 8, AGL_DEPTH_SIZE = 12, AGL_STENCIL_SIZE = 13,
        AGL_ACCUM_RED_SIZE = 14, AGL_ACCUM_GREEN_SIZE, AGL_ACCUM_BLUE_SIZE, AGL_ACCUM_ALPHA_SIZE, AGL_PIXEL_SIZE = 50,
        AGL_FULLSCREEN = 54, AGL_RENDERER_ID = 70, AGL_ACCELERATED = 73, AGL_ACCUM_MODES = 104, AGL_VIDEO_MEMORY = 120,
        AGL_SWAP_RECT = 200 };
@@ -121,15 +123,28 @@ static unsigned glu_entry(const char *name)
 
 /*
  * A call to OpenGLUtility, its callouts answered: NewPtrClear's blocks
- * from GLU_HEAP on, DisposePtr's counted, others (quadrics' error
- * callbacks) noted
+ * from GLU_HEAP on, DisposePtr's counted, errors (quadrics' and NURBS
+ * renderers' callbacks, TVector ERROR_TV) counted, and a tessellator's
+ * callbacks (TESS_TV(which - 100100)) logged with their arguments, a combine
+ * callback's answered with COMBINED + its number
  */
 #define GLU_HEAP 0x4C000u
 #define NEW_PTR_CLEAR_TV 0x7040u
 #define DISPOSE_PTR_TV 0x7050u
 #define ERROR_TV 0x7060u
+#define TESS_TV(k) (0x7100u + 16 * (k))
+#define COMBINED 0x100u
 static uint32_t glu_heap = GLU_HEAP, glu_disposed, glu_error;
-static unsigned glu_errors;
+static unsigned glu_errors, glu_combined;
+
+static struct glu_callback {
+	unsigned which;                 /* (GLU_TESS_BEGIN's order, 0 to 11) */
+	uint32_t a[5];
+	double coords[3];               /* (a combine callback's) */
+	uint32_t data[4];
+	float weight[4];
+} glu_log[4096];
+static unsigned glu_logged;
 
 static uint32_t call_glu(const char *name, const uint32_t *w, unsigned nw, const double *f, unsigned nf)
 {
@@ -146,7 +161,7 @@ static uint32_t call_glu(const char *name, const uint32_t *w, unsigned nw, const
 	for (unsigned j = 0; j < nf; j++)
 		memcpy(&c.f[j], &f[j], 8);
 	opengl_utility_call(&gl, &c);
-	for (unsigned n = 0; !c.done && n < 4; n++) {
+	for (unsigned n = 0; !c.done && n < 100000; n++) {
 		uint32_t r = 0;
 		if (c.tvector == NEW_PTR_CLEAR_TV) {
 			r = glu_heap;
@@ -154,10 +169,30 @@ static uint32_t call_glu(const char *name, const uint32_t *w, unsigned nw, const
 			glu_heap += (c.out[0] + 15) & ~15u;
 		} else if (c.tvector == DISPOSE_PTR_TV) {
 			glu_disposed = c.out[0];
-		} else {
-			CHECK_EQ(c.tvector, ERROR_TV);
+		} else if (c.tvector == ERROR_TV) {
 			glu_errors++;
 			glu_error = c.out[0];
+		} else {
+			unsigned which = (c.tvector - TESS_TV(0)) / 16;
+			CHECK(c.tvector >= TESS_TV(0) && c.tvector < TESS_TV(12) && !((c.tvector - TESS_TV(0)) % 16));
+			CHECK(glu_logged < sizeof glu_log / sizeof glu_log[0]);
+			struct glu_callback *l = &glu_log[glu_logged < sizeof glu_log / sizeof glu_log[0] ? glu_logged++ : 0];
+			memset(l, 0, sizeof *l);
+			l->which = which;
+			for (unsigned k = 0; k < 5; k++)
+				l->a[k] = c.out[k];
+			if (which == 5 || which == 11) {
+				for (unsigned k = 0; k < 3; k++) {
+					uint64_t b = mem_r64(&mem, c.out[0] + 8 * k);
+					memcpy(&l->coords[k], &b, 8);
+				}
+				for (unsigned k = 0; k < 4; k++) {
+					uint32_t b = mem_r32(&mem, c.out[2] + 4 * k);
+					l->data[k] = mem_r32(&mem, c.out[1] + 4 * k);
+					memcpy(&l->weight[k], &b, 4);
+				}
+				mem_w32(&mem, c.out[3], COMBINED + glu_combined++);
+			}
 		}
 		c.entry = NDRV_ENTRY_RESUME;
 		c.arg[0] = r;
@@ -279,8 +314,8 @@ static void test_agl(void)
 	make_port(32);
 
 	/* pixel formats: what's asked for (or more), else none */
-	const uint32_t bad[] = { AGL_RGBA, AGL_AUX_BUFFERS, 1, AGL_NONE };
-	put_attribs(bad, 4);
+	const uint32_t bad[] = { AGL_RGBA, AGL_STEREO, AGL_NONE };
+	put_attribs(bad, 3);
 	CHECK_EQ(CALL(aglChoosePixelFormat, 0, 0, ATTRIBS), 0);
 	const uint32_t unknown[] = { AGL_RGBA, 999, AGL_NONE };
 	put_attribs(unknown, 3);
@@ -363,6 +398,120 @@ static void test_agl(void)
 	CHECK_EQ(CALL(aglSetCurrentContext, 0), 1);
 	CHECK_EQ(CALL(aglDestroyContext, actx), 1);
 	CALL(aglDestroyPixelFormat, apf);
+	/* auxiliary buffers: also the generic renderer's, as many as it had; glDrawBuffer and glReadBuffer name them */
+	const uint32_t aux[] = { AGL_RGBA, AGL_AUX_BUFFERS, 2, AGL_NONE };
+	put_attribs(aux, 4);
+	uint32_t xpf = CALL(aglChoosePixelFormat, 0, 0, ATTRIBS);
+	CHECK(xpf != 0);
+	CHECK_EQ(CALL(aglDescribePixelFormat, xpf, AGL_AUX_BUFFERS, OUT), 1);
+	CHECK_EQ(mem_r32(&mem, OUT), 2);
+	CHECK_EQ(CALL(aglDescribePixelFormat, xpf, AGL_RENDERER_ID, OUT), 1);
+	CHECK_EQ(mem_r32(&mem, OUT), 0x00020200);
+	CHECK_EQ(CALL(aglDescribePixelFormat, xpf, AGL_ACCUM_RED_SIZE, OUT), 1);
+	CHECK_EQ(mem_r32(&mem, OUT), 0);
+	uint32_t xctx = CALL(aglCreateContext, xpf, 0);
+	CHECK(xctx != 0);
+	CHECK_EQ(CALL(aglSetCurrentContext, xctx), 1);
+	CALL(glGetIntegerv, 0x0C00, OUT);                       /* GL_AUX_BUFFERS */
+	CHECK_EQ(mem_r32(&mem, OUT), 2);
+	CALL(glGetIntegerv, 0x0C01, OUT);                       /* GL_DRAW_BUFFER: the front's, single buffered */
+	CHECK_EQ(mem_r32(&mem, OUT), 0x0404);
+	CALL(glDrawBuffer, 0x0409 + 1);                         /* GL_AUX1 */
+	CALL(glReadBuffer, 0x0409);
+	CHECK_EQ(CALL0(glGetError), 0);
+	CALL(glGetIntegerv, 0x0C01, OUT);
+	CALL(glGetIntegerv, 0x0C02, OUT + 4);                   /* GL_READ_BUFFER */
+	CHECK(mem_r32(&mem, OUT) == 0x040A && mem_r32(&mem, OUT + 4) == 0x0409);
+	CALL(glDrawBuffer, 0x0409 + 2);                         /* (no third) */
+	CHECK_EQ(CALL0(glGetError), GL_INVALID_OPERATION);
+	CALL(glDrawBuffer, 0x0405);                             /* (no back buffer: single buffered) */
+	CHECK_EQ(CALL0(glGetError), GL_INVALID_OPERATION);
+	CALL(glReadBuffer, 0);
+	CHECK_EQ(CALL0(glGetError), GL_INVALID_ENUM);
+	CHECK_EQ(CALL(aglSetCurrentContext, 0), 1);
+	CHECK_EQ(CALL(aglDestroyContext, xctx), 1);
+	CALL(aglDestroyPixelFormat, xpf);
+	const uint32_t aux_refused[][6] = { { AGL_RGBA, AGL_AUX_BUFFERS, 5, AGL_NONE },
+					    { AGL_RGBA, AGL_AUX_BUFFERS, 1, AGL_ACCELERATED, AGL_NONE },
+					    { AGL_RGBA, AGL_AUX_BUFFERS, 1, AGL_FULLSCREEN, AGL_NONE } };
+	for (unsigned k = 0; k < 3; k++) {
+		put_attribs(aux_refused[k], 6);
+		CHECK_EQ(CALL(aglChoosePixelFormat, 0, 0, ATTRIBS), 0);
+	}
+	uint32_t ri2 = CALL(aglQueryRendererInfo, 0, 0);
+	uint32_t generic = CALL(aglNextRendererInfo, ri2);
+	CHECK_EQ(CALL(aglDescribeRenderer, generic, 107, OUT), 1);     /* AGL_MAX_AUX_BUFFERS */
+	CHECK_EQ(mem_r32(&mem, OUT), 4);
+	CHECK_EQ(CALL(aglDescribeRenderer, ri2, 107, OUT), 1);
+	CHECK_EQ(mem_r32(&mem, OUT), 0);
+	CALL(aglDestroyRendererInfo, ri2);
+	/* color index: no AGL_RGBA; 8-bit indexes, the generic renderer's, with a color map of the context's own */
+	const uint32_t index[] = { AGL_BUFFER_SIZE, 8, AGL_DEPTH_SIZE, 16, AGL_NONE };
+	put_attribs(index, 5);
+	uint32_t ipf = CALL(aglChoosePixelFormat, 0, 0, ATTRIBS);
+	CHECK(ipf != 0);
+	CHECK_EQ(CALL(aglDescribePixelFormat, ipf, AGL_RGBA, OUT), 1);
+	CHECK_EQ(mem_r32(&mem, OUT), 0);
+	CHECK_EQ(CALL(aglDescribePixelFormat, ipf, AGL_BUFFER_SIZE, OUT), 1);
+	CHECK_EQ(mem_r32(&mem, OUT), 8);
+	CHECK_EQ(CALL(aglDescribePixelFormat, ipf, AGL_PIXEL_SIZE, OUT), 1);
+	CHECK_EQ(mem_r32(&mem, OUT), 32);
+	CHECK_EQ(CALL(aglDescribePixelFormat, ipf, AGL_RED_SIZE, OUT), 1);
+	CHECK_EQ(mem_r32(&mem, OUT), 0);
+	CHECK_EQ(CALL(aglDescribePixelFormat, ipf, AGL_RENDERER_ID, OUT), 1);
+	CHECK_EQ(mem_r32(&mem, OUT), 0x00020200);
+	uint32_t ictx = CALL(aglCreateContext, ipf, 0);
+	CHECK(ictx != 0);
+	CHECK_EQ(CALL(aglSetCurrentContext, ictx), 1);
+	CALL(glGetIntegerv, 0x0C30, OUT);                       /* GL_INDEX_MODE */
+	CALL(glGetIntegerv, 0x0C31, OUT + 4);                   /* GL_RGBA_MODE */
+	CALL(glGetIntegerv, 0x0D51, OUT + 8);                   /* GL_INDEX_BITS */
+	CALL(glGetIntegerv, 0x0D52, OUT + 12);                  /* GL_RED_BITS */
+	CHECK(mem_r32(&mem, OUT) == 1 && mem_r32(&mem, OUT + 4) == 0 && mem_r32(&mem, OUT + 8) == 8 &&
+	      mem_r32(&mem, OUT + 12) == 0);
+	CALL_F(glClearIndex, 12.5);
+	CALL(glIndexMask, 0xF0);
+	CALL_F(glIndexf, 3);
+	CALL(glGetIntegerv, 0x0C20, OUT);                       /* GL_INDEX_CLEAR_VALUE */
+	CALL(glGetIntegerv, 0x0C21, OUT + 4);                   /* GL_INDEX_WRITEMASK */
+	CALL(glGetIntegerv, 0x0B01, OUT + 8);                   /* GL_CURRENT_INDEX */
+	CHECK(mem_r32(&mem, OUT) == 13 && mem_r32(&mem, OUT + 4) == 0xF0 && mem_r32(&mem, OUT + 8) == 3);
+	/* the color map: the system palette (white first, black last) until entries are set */
+	mem_w32(&mem, OUT, 0);
+	CHECK_EQ(CALL(aglGetInteger, ictx, 212, OUT), 1);
+	CHECK(mem_r32(&mem, OUT + 4) == 255 && mem_r32(&mem, OUT + 8) == 255 && mem_r32(&mem, OUT + 12) == 255);
+	mem_w32(&mem, OUT, 255);
+	CHECK_EQ(CALL(aglGetInteger, ictx, 212, OUT), 1);
+	CHECK(mem_r32(&mem, OUT + 4) == 0 && mem_r32(&mem, OUT + 8) == 0 && mem_r32(&mem, OUT + 12) == 0);
+	const uint32_t entry[4] = { 7, 1, 2, 3 };
+	put_attribs(entry, 4);
+	CHECK_EQ(CALL(aglSetInteger, ictx, 212, ATTRIBS), 1);
+	mem_w32(&mem, OUT, 7);
+	CHECK_EQ(CALL(aglGetInteger, ictx, 212, OUT), 1);
+	CHECK(mem_r32(&mem, OUT + 4) == 1 && mem_r32(&mem, OUT + 8) == 2 && mem_r32(&mem, OUT + 12) == 3);
+	const uint32_t beyond[4] = { 256, 0, 0, 0 };
+	put_attribs(beyond, 4);
+	CHECK_EQ(CALL(aglSetInteger, ictx, 212, ATTRIBS), 0);
+	CHECK_EQ(CALL0(aglGetError), 10008);                    /* (AGL_BAD_VALUE) */
+	/* an RGBA context has no color map: accepted, and nothing to set */
+	CHECK_EQ(CALL(aglSetCurrentContext, 0), 1);
+	CHECK_EQ(CALL(aglDestroyContext, ictx), 1);
+	CALL(aglDestroyPixelFormat, ipf);
+	const uint32_t index_refused[][8] = { { AGL_BUFFER_SIZE, 16, AGL_NONE },
+					      { AGL_ACCUM_RED_SIZE, 8, AGL_NONE },
+					      { AGL_ACCELERATED, AGL_NONE },
+					      { AGL_FULLSCREEN, AGL_NONE } };
+	for (unsigned k = 0; k < 4; k++) {
+		put_attribs(index_refused[k], 8);
+		CHECK_EQ(CALL(aglChoosePixelFormat, 0, 0, ATTRIBS), 0);
+	}
+	uint32_t ri3 = CALL(aglQueryRendererInfo, 0, 0);
+	uint32_t generic3 = CALL(aglNextRendererInfo, ri3);
+	CHECK_EQ(CALL(aglDescribeRenderer, generic3, 103, OUT), 1);     /* AGL_COLOR_MODES */
+	CHECK(mem_r32(&mem, OUT) & 0x20000000u);                        /* AGL_INDEX8_BIT */
+	CHECK_EQ(CALL(aglDescribeRenderer, ri3, 103, OUT), 1);
+	CHECK(!(mem_r32(&mem, OUT) & 0x20000000u));
+	CALL(aglDestroyRendererInfo, ri3);
 	const uint32_t refused[][6] = { { AGL_RGBA, AGL_ACCUM_RED_SIZE, 8, AGL_ACCELERATED, AGL_NONE },
 					{ AGL_RGBA, AGL_ACCUM_RED_SIZE, 8, AGL_RENDERER_ID, 0x00021000, AGL_NONE },
 					{ AGL_RGBA, AGL_ACCUM_RED_SIZE, 24, AGL_NONE },
@@ -449,6 +598,35 @@ static void test_agl(void)
 	CHECK_EQ(screen(1, 21, 32), 0xFF0000);
 	CHECK_EQ(screen(9, 23, 32), 0x4080BF);
 	CALL(aglDisable, ctx, AGL_SWAP_RECT);
+
+	/*
+	 * a frame left for opengl_frame_end() (nk.c's, which makes the guest wait for it): the GPU's goes into the
+	 * window then, or when another call comes; software's at once
+	 */
+	CALL_F(glClearColor, 1.0, 1.0, 0.0, 1.0);
+	CALL(glClear, GL_COLOR_BUFFER_BIT);
+	gl.defer_present = true;
+	CALL(aglSwapBuffers, ctx);
+	CHECK(gl.shown && gl.shown_id == ctx);
+	CHECK_EQ(opengl_frame_pending(&gl), gl.gpu != NULL);
+	CHECK_EQ(screen(5, 5, 32), gl.gpu ? 0x4080BF : 0xFFFF00);
+	opengl_frame_end(&gl);
+	CHECK(!opengl_frame_pending(&gl));
+	CHECK_EQ(screen(5, 5, 32), 0xFFFF00);
+	CHECK_EQ(screen(15, 12, 32), 0);                        /* (the hole) */
+	CALL_F(glClearColor, 0.0, 1.0, 1.0, 1.0);
+	CALL(glClear, GL_COLOR_BUFFER_BIT);
+	CALL(aglSwapBuffers, ctx);
+	CHECK_EQ(screen(5, 5, 32), gl.gpu ? 0xFFFF00 : 0x00FFFF);
+	CALL0(glGetError);
+	CHECK(!opengl_frame_pending(&gl));
+	CHECK_EQ(screen(5, 5, 32), 0x00FFFF);
+	CHECK(opengl_frame_lead_ns(&gl) >= 2000000u && opengl_frame_lead_ns(&gl) <= 6000000u);
+	gl.defer_present = false;
+	CALL_F(glClearColor, 0.0, 1.0, 0.0, 1.0);
+	CALL(glClear, GL_COLOR_BUFFER_BIT);
+	CALL(aglSwapBuffers, ctx);
+	CHECK_EQ(screen(5, 5, 32), 0x00FF00);
 
 	/* 16 bits a pixel */
 	make_port(16);
@@ -937,7 +1115,7 @@ enum { ARR_MESH_POS, ARR_MESH_NORMAL, ARR_MESH_INDEX, ARR_SHORT_POS, ARR_UBYTE_C
        ARR_LIST_2BYTES, ARR_LIST_FLOAT, ARR_PIX_RGBA, ARR_PIX_RGB, ARR_PIX_LUM, ARR_MAP4, ARR_BITMAP, ARR_PIX_DEPTH,
        ARR_PIX_STENCIL, ARR_MAP_IDENTITY, ARR_VOLUME, ARR_SLICE, ARR_MIP, ARR_EVAL_CURVE, ARR_EVAL_COLORS,
        ARR_EVAL_ARC, ARR_EVAL_PATCH, ARR_EVAL_BENT, ARR_EVAL_PATCH_COLORS, ARR_EVAL_PATCH_TEX, ARR_EVAL_BUMPS,
-       ARR_EVAL_CYLINDER, ARR_EVAL_FLAT, ARR_EVAL_NORMALS, ARR_STIPPLE, ARRAYS };
+       ARR_EVAL_CYLINDER, ARR_EVAL_FLAT, ARR_EVAL_NORMALS, ARR_STIPPLE, ARR_PIX_INDEX, ARRAYS };
 #define MESH_X 9                /* (a mesh's vertices: a bent sheet, its normals) */
 #define MESH_Y 7
 #define MESH_INDICES ((MESH_X - 1) * (MESH_Y - 1) * 6)
@@ -1084,6 +1262,11 @@ static size_t array_bytes(unsigned k, bool big, uint8_t *out)
 				PUT(GL_UNSIGNED_BYTE, 200 - 30 * j);
 				PUT(GL_UNSIGNED_BYTE, (i + j) & 1 ? 250 : 10);
 			}
+		break;
+	case ARR_PIX_INDEX:                     /* (8 x 6 indexes) */
+		for (int j = 0; j < 6; j++)
+			for (int i = 0; i < 8; i++)
+				PUT(GL_UNSIGNED_BYTE, 20 * i + 40 * j + ((i ^ j) & 1 ? 3 : 0));
 		break;
 	case ARR_PIX_LUM:
 		for (int j = 0; j < 12; j++)
@@ -2136,6 +2319,89 @@ static const struct op scene_accum[] = {
 	{ NULL, { 0 } },
 };
 
+/*
+ * Auxiliary buffers (the generic renderer's: not Mesa's framebuffer
+ * objects'): drawn and cleared in, the depth shared with the colors', copied
+ * from one into the colors by glCopyPixels, accumulated from one and
+ * returned into another, drawing to none
+ */
+#define GL_AUX1 (GL_AUX0 + 1)
+static const struct op scene_aux[] = {
+	ORTHO, CLEAR(0.1, 0.1, 0.1), EN(GL_DEPTH_TEST),
+	{ "glDrawBuffer", { GL_AUX0 } }, CLEAR(0, 0.25, 0),
+	BEGIN(GL_TRIANGLES), C3(1, 0, 0), V2(4.3, 4.6), C3(0, 1, 0), V2(44.4, 10.2), C3(0, 0, 1), V2(20.7, 66.3), END,
+	{ "glDrawBuffer", { GL_AUX1 } }, CLEAR(0.25, 0, 0.25),
+	C3(1, 1, 0), QUAD2(8.3, 8.6, 40.4, 30.2),            /* (where the triangle's depth is nearer, nothing) */
+	{ "glDepthFunc", { GL_ALWAYS } }, C3(0.9, 0.5, 0.1), QUAD2(10.3, 40.6, 36.4, 60.2),
+	{ "glDrawBuffer", { 0 } }, C3(1, 1, 1), QUAD2(0, 0, SW, SH),
+	{ "glDrawBuffer", { GL_BACK } },
+	{ "glReadBuffer", { GL_AUX0 } }, RPOS(0, 0), { "glCopyPixels", { 0, 0, SW / 2, SH, GL_COLOR_T } },
+	{ "glReadBuffer", { GL_AUX1 } }, RPOS(SW / 2, 0), { "glCopyPixels", { 0, 0, SW / 2, SH, GL_COLOR_T } },
+	{ "glReadBuffer", { GL_AUX0 } }, { "glAccum", { GL_LOAD, 0.5 } },
+	{ "glReadBuffer", { GL_AUX1 } }, { "glAccum", { GL_ACCUM, 0.5 } },
+	{ "glDrawBuffer", { GL_AUX0 } }, { "glAccum", { GL_RETURN, 1.0 } },
+	{ "glDrawBuffer", { GL_BACK } }, { "glReadBuffer", { GL_AUX0 } }, RPOS(SW / 2, SH / 2),
+	{ "glCopyPixels", { 0, 0, SW / 2, SH / 2, GL_COLOR_T } }, { "glReadBuffer", { GL_BACK } },
+	{ NULL, { 0 } },
+};
+
+/*
+ * Polygon smoothing (not Mesa's, which sums quads' triangles' coverages
+ * its own way): the usual blend, saturate and one with a nearer-first
+ * order, triangles, a quad, a polygon, strips, lit and flat, in polygon
+ * modes
+ */
+static const struct op scene_smooth_polygons[] = {
+	ORTHO, CLEAR(0.1, 0.1, 0.2), EN(GL_POLYGON_SMOOTH), EN(GL_BLEND),
+	{ "glBlendFunc", { GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA } },
+	BEGIN(GL_TRIANGLES), C3(1, 0, 0), V2(4.3, 4.6), C3(0, 1, 0), V2(44.4, 10.2), C3(0, 0, 1), V2(20.7, 36.3), END,
+	BEGIN(GL_TRIANGLES), C4(1, 1, 0, 0.5), V2(10.3, 20.6), V2(50.4, 24.2), V2(30.7, 40.3), END,
+	{ "glBlendFunc", { GL_SRC_ALPHA_SATURATE, GL_ONE } },
+	{ "glClearColor", { 0, 0, 0, 0 } }, { "glScissor", { 52, 0, SW - 52, SH } }, EN(GL_SCISSOR_TEST),
+	{ "glClear", { GL_COLOR_BUFFER_BIT } }, DIS(GL_SCISSOR_TEST),
+	BEGIN(GL_QUADS), C3(0.9, 0.9, 0.9), V2(54.25, 4.5), V2(90.5, 4.25), V2(88.75, 30.5), V2(56.5, 28.75), END,
+	BEGIN(GL_POLYGON), C3(0.3, 0.9, 0.6), V2(56.3, 40.6), V2(70.4, 36.2), V2(88.7, 46.3), V2(84.2, 64.3),
+	V2(66.7, 68.9), V2(54.5, 54.1), END,
+	{ "glBlendFunc", { GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA } },
+	{ "glPolygonMode", { GL_FRONT_AND_BACK, GL_LINE } }, C3(1, 1, 1),
+	BEGIN(GL_TRIANGLES), V2(6.3, 44.6), V2(40.4, 50.2), V2(18.7, 68.3), END,
+	{ "glPolygonMode", { GL_FRONT_AND_BACK, GL_FILL } }, EN(GL_DEPTH_TEST),
+	BEGIN(GL_TRIANGLE_FAN), C3(0.9, 0.4, 0.1), V2(40, 56), V2(48.3, 49.7), V2(50.1, 60.2), V2(42.8, 68.4),
+	V2(33.2, 65.9), END,
+	{ NULL, { 0 } },
+};
+
+/*
+ * Color index mode (the generic renderer's, shown through the context's
+ * color map; not Mesa's): flat and smooth indexes, the clear index, a mask
+ * and a logic operation (the GPU draws with the mask's some bits in
+ * software), fog toward the fog index, lighting by indexes, indexes drawn,
+ * copied and as a bitmap's color
+ */
+static const struct op scene_index[] = {
+	ORTHO, { "glClearIndex", { 17 } }, { "glClearDepth", { 1 } },
+	{ "glClear", { GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT } },
+	BEGIN(GL_TRIANGLES), { "glIndexf", { 40 } }, V2(4.3, 4.6), { "glIndexf", { 90.5 } }, V2(44.4, 10.2),
+	{ "glIndexf", { 140 } }, V2(20.7, 36.3), END,
+	{ "glIndexi", { 200 } }, QUAD2(50.3, 4.6, 70.4, 20.2),
+	{ "glIndexMask", { 0xF0 } }, { "glIndexi", { 0x0F } }, QUAD2(54.3, 8.6, 90.4, 14.2),
+	{ "glIndexMask", { 0xFF } },
+	{ "glFogi", { GL_FOG_MODE, GL_LINEAR } }, { "glFogf", { GL_FOG_START, -4 } }, { "glFogf", { GL_FOG_END, 4 } },
+	{ "glFogf", { GL_FOG_INDEX, 230 } }, EN(GL_FOG), { "glIndexi", { 100 } }, QUAD2(4.3, 40.6, 24.4, 60.2),
+	DIS(GL_FOG),
+	{ "glIndexi", { 0x5A } }, EN(GL_INDEX_LOGIC_OP), { "glLogicOp", { GL_XOR_T } },
+	QUAD2(14.3, 50.6, 34.4, 66.2), DIS(GL_INDEX_LOGIC_OP),
+	EN(GL_LIGHTING), EN(GL_LIGHT0), { "glNormal3f", { 0, 0.6, 0.8 } },
+	{ "glMaterialfv", { GL_FRONT_AND_BACK, GL_COLOR_INDEXES, 12, 120, 220 } },
+	{ "glLightfv", { GL_LIGHT0, GL_SPECULAR, 0, 0, 0, 1 } },
+	QUAD2(40.3, 30.6, 60.4, 46.2), DIS(GL_LIGHTING),
+	RPOS(64.3, 24.2), DRAWPIX(8, 6, GL_COLOR_INDEX, GL_UNSIGNED_BYTE, ARR_PIX_INDEX),
+	RPOS(76.4, 24.2), { "glCopyPixels", { 64, 24, 8, 6, GL_COLOR_T } },
+	{ "glIndexi", { 150 } }, RPOS(64.5, 40.5),
+	{ "glBitmap", { 16, 8, 0, 0, 18, 0, ARR_BITMAP } }, { "glBitmap", { 16, 8, 0, 0, 18, 1, ARR_BITMAP } },
+	{ NULL, { 0 } },
+};
+
 static const struct {
 	const char *name;
 	const struct op *ops;
@@ -2153,6 +2419,7 @@ static const struct {
 	{ "stipple", scene_stipple, 48, 48 }, { "lines", scene_lines, 4, 0 }, { "smoothlines", scene_smooth_lines, 450, 150 },
 	{ "texlines", scene_texlines, 64, 0 }, { "accum", scene_accum, 0, 0 }, { "lodbias", scene_lodbias, 0, 0 },
 	{ "lodrange", scene_lodrange, 0, 0 }, { "combine", scene_combine, 0, 0 }, { "combine2", scene_combine2, 0, 0 },
+	{ "aux", scene_aux, 0, 0 }, { "smoothpolygons", scene_smooth_polygons, 0, 0 }, { "index", scene_index, 0, 0 },
 };
 #define SCENES (sizeof scenes / sizeof scenes[0])
 
@@ -2295,20 +2562,51 @@ static void our_invoke(const struct op *op)
 }
 
 /* A scene drawn through the library (its offscreen drawable read) */
-static bool scene_accum_buffer;         /* (our_scene()'s pixel format has an accumulation buffer) */
+static bool scene_accum_buffer;         /* (our_scene()'s pixel format has an accumulation buffer, auxiliary buffers) */
+static unsigned scene_aux_buffers;
+static bool scene_index_mode;           /* (color indexes, with a color map of the scene's) */
+
+/* The color map the index scene is shown through (0x00RRGGBB) */
+static uint32_t scene_color(unsigned i)
+{
+	return (i & 255) << 16 | (255 - (i & 255)) << 8 | (i * 7 & 255);
+}
 
 static void our_scene(const struct op *ops, uint32_t *out)
 {
 	call_entry(OPENGL_ENTRY_INIT, NULL, 0, NULL, 0);
 	make_port(32);
-	const uint32_t attribs[] = { AGL_RGBA, AGL_DOUBLEBUFFER, AGL_DEPTH_SIZE, 24, AGL_STENCIL_SIZE, 8,
-				     scene_accum_buffer ? AGL_ACCUM_RED_SIZE : AGL_NONE, 16, AGL_ACCUM_ALPHA_SIZE, 16,
-				     AGL_NONE };
-	put_attribs(attribs, 11);
+	uint32_t attribs[16], n = 0;
+	if (scene_index_mode) {
+		attribs[n++] = AGL_BUFFER_SIZE;
+		attribs[n++] = 8;
+	} else {
+		attribs[n++] = AGL_RGBA;
+	}
+	attribs[n++] = AGL_DOUBLEBUFFER;
+	attribs[n++] = AGL_DEPTH_SIZE;
+	attribs[n++] = 24;
+	attribs[n++] = AGL_STENCIL_SIZE;
+	attribs[n++] = 8;
+	attribs[n++] = AGL_AUX_BUFFERS;
+	attribs[n++] = scene_aux_buffers;
+	if (scene_accum_buffer) {
+		attribs[n++] = AGL_ACCUM_RED_SIZE;
+		attribs[n++] = 16;
+		attribs[n++] = AGL_ACCUM_ALPHA_SIZE;
+		attribs[n++] = 16;
+	}
+	attribs[n++] = AGL_NONE;
+	put_attribs(attribs, n);
 	uint32_t pf = CALL(aglChoosePixelFormat, 0, 0, ATTRIBS), ctx = CALL(aglCreateContext, pf, 0);
 	CALL(aglDestroyPixelFormat, pf);
 	CHECK_EQ(CALL(aglSetOffScreen, ctx, SW, SH, SW * 4, OFFSCREEN), 1);
 	CHECK_EQ(CALL(aglSetCurrentContext, ctx), 1);
+	for (unsigned k = 0; scene_index_mode && k < 256; k++) {
+		const uint32_t entry[4] = { k, scene_color(k) >> 16, scene_color(k) >> 8 & 255, scene_color(k) & 255 };
+		put_attribs(entry, 4);
+		CHECK_EQ(CALL(aglSetInteger, ctx, 212, ATTRIBS), 1);       /* AGL_COLORMAP_ENTRY */
+	}
 	glu_heap = GLU_HEAP;
 	scene_quadric = CALLU0(gluNewQuadric);
 	for (const struct op *op = ops; op->name; op++)
@@ -2485,6 +2783,800 @@ static uint8_t mean4(uint8_t a, uint8_t b, uint8_t c, uint8_t d)
 	return (uint8_t)(((uint32_t)(a + b + c + d) * 257 + 2) / 4 >> 8);
 }
 
+/* ---- tessellators ---- */
+
+#define TESS_DATA 0x1A0000u             /* the vertices' coordinates (vertex k's at + 32 k) */
+enum { GLUT_BEGIN = 100100, GLUT_VERTEX, GLUT_END, GLUT_ERROR, GLUT_EDGE_FLAG, GLUT_COMBINE, GLUT_BEGIN_DATA,
+       GLUT_VERTEX_DATA, GLUT_END_DATA, GLUT_ERROR_DATA, GLUT_EDGE_FLAG_DATA, GLUT_COMBINE_DATA };
+enum { GLUT_WINDING_RULE = 100140, GLUT_BOUNDARY_ONLY, GLUT_WINDING_ODD = 100130, GLUT_WINDING_NONZERO };
+enum { GLUT_MISSING_BEGIN_POLYGON = 100151, GLUT_NEED_COMBINE_CALLBACK = 100156 };
+
+static double tess_xy[256][2];           /* (vertices' coordinates by the data they were given) */
+
+static void tess_callbacks(uint32_t t, unsigned first, unsigned last)
+{
+	for (unsigned k = first; k <= last; k++)
+		CALLU(gluTessCallback, t, 100100 + k, TESS_TV(k));
+}
+
+static void tess_vertex(uint32_t t, unsigned id, double x, double y)
+{
+	uint32_t at = TESS_DATA + 32 * id;
+	const double v[3] = { x, y, 0 };
+	put_doubles(at, v, 3);
+	tess_xy[id][0] = x;
+	tess_xy[id][1] = y;
+	CALLU(gluTessVertex, t, at, id);
+}
+
+/* A contour of n points (x, y) from vertex id `first`; the next free id */
+static unsigned tess_contour(uint32_t t, unsigned first, const double *xy, unsigned n)
+{
+	CALLU(gluTessBeginContour, t);
+	for (unsigned k = 0; k < n; k++)
+		tess_vertex(t, first + k, xy[2 * k], xy[2 * k + 1]);
+	CALLU(gluTessEndContour, t);
+	return first + n;
+}
+
+/* A vertex's position as the callbacks were given it (data from a combine callback: that call's coordinates) */
+static void tess_position(uint32_t id, double xy[2])
+{
+	if (id < COMBINED) {
+		xy[0] = tess_xy[id][0];
+		xy[1] = tess_xy[id][1];
+		return;
+	}
+	uint32_t want = id - COMBINED;
+	for (unsigned k = 0, n = 0; k < glu_logged; k++)
+		if ((glu_log[k].which == 5 || glu_log[k].which == 11) && n++ == want) {
+			xy[0] = glu_log[k].coords[0];
+			xy[1] = glu_log[k].coords[1];
+			return;
+		}
+	CHECK(!"a vertex from no combine callback");
+	xy[0] = xy[1] = 0;
+}
+
+/* The area of the triangles, fans and strips given to the callbacks; how many triangles, how many begins (and of the last, its type) */
+static double tess_area(unsigned *triangles, unsigned *begins, uint32_t *type)
+{
+	double area = 0, p[256][2];
+	unsigned n = 0, mode = 0;
+	*triangles = *begins = 0;
+	*type = 0;
+	for (unsigned k = 0; k < glu_logged; k++) {
+		const struct glu_callback *l = &glu_log[k];
+		if (l->which == 0 || l->which == 6) {
+			mode = l->a[0];
+			n = 0;
+			++*begins;
+			*type = mode;
+		} else if (l->which == 1 || l->which == 7) {
+			CHECK(n < 256);
+			tess_position(l->a[0], p[n < 256 ? n++ : 0]);
+		} else if (l->which == 2 || l->which == 8) {
+			for (unsigned i = 0; i + 2 < n; i++) {
+				const double *a = p[mode == GL_TRIANGLE_FAN ? 0 : i], *b = p[i + 1], *c = p[i + 2];
+				if (mode == GL_TRIANGLES && i % 3)
+					continue;
+				area += fabs((b[0] - a[0]) * (c[1] - a[1]) - (c[0] - a[0]) * (b[1] - a[1])) / 2;
+				++*triangles;
+			}
+		}
+	}
+	return area;
+}
+
+/* How many of the callbacks (by GLU_TESS_BEGIN's order) were called */
+static unsigned tess_called(unsigned which)
+{
+	unsigned n = 0;
+	for (unsigned k = 0; k < glu_logged; k++)
+		n += glu_log[k].which == which;
+	return n;
+}
+
+static void tess_reset(void)
+{
+	glu_logged = 0;
+	glu_combined = 0;
+	glu_errors = 0;
+}
+
+/* gluTess's calls (SGI's libtess does the tessellating): callbacks called with the results, as SGI's would */
+static void test_glu_tess(void)
+{
+	static const double triangle[] = { 0, 0, 4, 0, 0, 3 };
+	static const double outer[] = { 0, 0, 4, 0, 4, 4, 0, 4 }, hole_ccw[] = { 1, 1, 3, 1, 3, 3, 1, 3 };
+	static const double hole_cw[] = { 1, 1, 1, 3, 3, 3, 3, 1 };
+	static const double bowtie[] = { 0, 0, 4, 4, 4, 0, 0, 4 };
+	uint32_t t = CALLU0(gluNewTess), polygon = 0x7777;
+	unsigned triangles, begins, id;
+	uint32_t type = 0;
+	CHECK(t && mem_r32(&mem, t) == 0x73795473u);
+
+	/* a triangle: begin, three vertices with the data they were given, end */
+	tess_reset();
+	tess_callbacks(t, GLUT_BEGIN - 100100, GLUT_END - 100100);
+	CALLU(gluTessBeginPolygon, t, polygon);
+	tess_contour(t, 1, triangle, 3);
+	CALLU(gluTessEndPolygon, t);
+	CHECK_EQ(glu_logged, 5);
+	CHECK(glu_log[0].which == 0 && glu_log[0].a[0] == GL_TRIANGLES && glu_log[4].which == 2);
+	CHECK(glu_log[1].which == 1 && glu_log[2].which == 1 && glu_log[3].which == 1);
+	CHECK(glu_log[1].a[0] + glu_log[2].a[0] + glu_log[3].a[0] == 6);
+	CHECK(glu_log[1].a[0] != glu_log[2].a[0] && glu_log[2].a[0] != glu_log[3].a[0]);
+	CHECK(fabs(tess_area(&triangles, &begins, &type) - 6) < 1e-9 && triangles == 1);
+
+	/* a square with a hole: the odd winding rule leaves it out, nonzero too if it winds the other way, not if the same */
+	tess_reset();
+	CALLU(gluTessBeginPolygon, t, 0);
+	id = tess_contour(t, 1, outer, 4);
+	tess_contour(t, id, hole_ccw, 4);
+	CALLU(gluTessEndPolygon, t);
+	CHECK(fabs(tess_area(&triangles, &begins, &type) - 12) < 1e-9 && triangles >= 8);
+	tess_reset();
+	call_glu("gluTessProperty", WORDS(t, GLUT_WINDING_RULE), DOUBLES(GLUT_WINDING_NONZERO));
+	CALLU(gluTessBeginPolygon, t, 0);
+	id = tess_contour(t, 1, outer, 4);
+	tess_contour(t, id, hole_ccw, 4);
+	CALLU(gluTessEndPolygon, t);
+	CHECK(fabs(tess_area(&triangles, &begins, &type) - 16) < 1e-9);
+	tess_reset();
+	CALLU(gluTessBeginPolygon, t, 0);
+	id = tess_contour(t, 1, outer, 4);
+	tess_contour(t, id, hole_cw, 4);
+	CALLU(gluTessEndPolygon, t);
+	CHECK(fabs(tess_area(&triangles, &begins, &type) - 12) < 1e-9);
+	call_glu("gluTessProperty", WORDS(t, GLUT_WINDING_RULE), DOUBLES(GLUT_WINDING_ODD));
+
+	/* with an edge flag callback, triangles only (fans and strips otherwise) */
+	tess_reset();
+	tess_callbacks(t, GLUT_EDGE_FLAG - 100100, GLUT_EDGE_FLAG - 100100);
+	CALLU(gluTessBeginPolygon, t, 0);
+	id = tess_contour(t, 1, outer, 4);
+	tess_contour(t, id, hole_ccw, 4);
+	CALLU(gluTessEndPolygon, t);
+	CHECK(fabs(tess_area(&triangles, &begins, &type) - 12) < 1e-9 && type == GL_TRIANGLES);
+	CHECK(tess_called(4) > 0);
+	CALLU(gluTessCallback, t, GLUT_EDGE_FLAG, 0);
+
+	/* boundaries only: the contours as line loops */
+	tess_reset();
+	call_glu("gluTessProperty", WORDS(t, GLUT_BOUNDARY_ONLY), DOUBLES(1));
+	CALLU(gluTessBeginPolygon, t, 0);
+	id = tess_contour(t, 1, outer, 4);
+	tess_contour(t, id, hole_ccw, 4);
+	CALLU(gluTessEndPolygon, t);
+	tess_area(&triangles, &begins, &type);
+	CHECK(begins == 2 && type == GL_LINE_LOOP && tess_called(1) == 8);
+	call_glu("gluTessProperty", WORDS(t, GLUT_BOUNDARY_ONLY), DOUBLES(0));
+
+	/* a bowtie crosses itself: a combine callback makes the vertex where, from the four that bound its edges */
+	tess_reset();
+	tess_callbacks(t, GLUT_COMBINE - 100100, GLUT_COMBINE - 100100);
+	CALLU(gluTessBeginPolygon, t, 0);
+	tess_contour(t, 1, bowtie, 4);
+	CALLU(gluTessEndPolygon, t);
+	CHECK(fabs(tess_area(&triangles, &begins, &type) - 8) < 1e-9);
+	CHECK_EQ(tess_called(5), 1);
+	for (unsigned k = 0; k < glu_logged; k++)
+		if (glu_log[k].which == 5) {
+			const struct glu_callback *l = &glu_log[k];
+			float sum = l->weight[0] + l->weight[1] + l->weight[2] + l->weight[3];
+			CHECK(fabs(l->coords[0] - 2) < 1e-9 && fabs(l->coords[1] - 2) < 1e-9 && l->coords[2] == 0);
+			CHECK(fabsf(sum - 1) < 1e-5f && l->data[0] >= 1 && l->data[0] <= 4 && l->data[3] <= 4);
+			CHECK(l->a[0] == t + 32 && l->a[1] == t + 56 && l->a[2] == t + 72 && l->a[3] == t + 88);
+		}
+	unsigned made = 0;
+	for (unsigned k = 0; k < glu_logged; k++)
+		made += glu_log[k].which == 1 && glu_log[k].a[0] == COMBINED;     /* (the vertex the callback made) */
+	CHECK(made >= 2);
+	/* ... and without one, an error, and no triangles */
+	tess_reset();
+	CALLU(gluTessCallback, t, GLUT_COMBINE, 0);
+	tess_callbacks(t, GLUT_ERROR - 100100, GLUT_ERROR - 100100);
+	CALLU(gluTessBeginPolygon, t, 0);
+	tess_contour(t, 1, bowtie, 4);
+	CALLU(gluTessEndPolygon, t);
+	CHECK(tess_called(3) == 1 && glu_log[0].which == 3 && glu_log[0].a[0] == GLUT_NEED_COMBINE_CALLBACK);
+
+	/* the data versions of the callbacks come with the polygon's data, and instead of the plain ones */
+	tess_reset();
+	tess_callbacks(t, GLUT_BEGIN_DATA - 100100, GLUT_END_DATA - 100100);
+	tess_callbacks(t, GLUT_COMBINE_DATA - 100100, GLUT_COMBINE_DATA - 100100);
+	CALLU(gluTessBeginPolygon, t, polygon);
+	tess_contour(t, 1, triangle, 3);
+	CALLU(gluTessEndPolygon, t);
+	CHECK_EQ(glu_logged, 5);
+	CHECK(glu_log[0].which == 6 && glu_log[0].a[0] == GL_TRIANGLES && glu_log[0].a[1] == polygon);
+	CHECK(glu_log[1].which == 7 && glu_log[1].a[1] == polygon && glu_log[4].which == 8 && glu_log[4].a[0] == polygon);
+	tess_reset();
+	tess_callbacks(t, GLUT_COMBINE - 100100, GLUT_COMBINE - 100100);
+	CALLU(gluTessBeginPolygon, t, polygon);
+	tess_contour(t, 1, bowtie, 4);
+	CALLU(gluTessEndPolygon, t);
+	CHECK(tess_called(11) == 1 && tess_called(5) == 0);
+	for (unsigned k = 0; k < glu_logged; k++)
+		if (glu_log[k].which == 11)
+			CHECK_EQ(glu_log[k].a[4], polygon);
+	for (unsigned k = GLUT_BEGIN_DATA; k <= GLUT_COMBINE_DATA; k++)
+		CALLU(gluTessCallback, t, k, 0);
+
+	/* a convex polygon: its area, as the triangles of the fan or strip (libtess keeps a hundred vertices for a quick look first) */
+	tess_reset();
+	CALLU(gluTessBeginPolygon, t, 0);
+	CALLU(gluTessBeginContour, t);
+	for (unsigned k = 0; k < 40; k++) {
+		double a = 2 * 3.14159265358979323846 * k / 40;
+		tess_vertex(t, 1 + k, 10 * cos(a), 10 * sin(a));
+	}
+	CALLU(gluTessEndContour, t);
+	CALLU(gluTessEndPolygon, t);
+	CHECK(fabs(tess_area(&triangles, &begins, &type) - 0.5 * 40 * 100 * sin(2 * 3.14159265358979323846 / 40)) < 1e-6);
+	CHECK(triangles == 38);
+	tess_reset();
+	CALLU(gluTessBeginPolygon, t, 0);
+	CALLU(gluTessBeginContour, t);
+	for (unsigned k = 0; k < 150; k++) {
+		double a = 2 * 3.14159265358979323846 * k / 150;
+		tess_vertex(t, 1 + k, 10 * cos(a), 10 * sin(a));
+	}
+	CALLU(gluTessEndContour, t);
+	CALLU(gluTessEndPolygon, t);
+	CHECK(fabs(tess_area(&triangles, &begins, &type) - 0.5 * 150 * 100 * sin(2 * 3.14159265358979323846 / 150)) < 1e-6);
+	CHECK_EQ(triangles, 148);
+
+	/* the old calls: a polygon of contours, begun and ended */
+	tess_reset();
+	CALLU(gluBeginPolygon, t);
+	for (unsigned k = 0; k < 4; k++)
+		tess_vertex(t, 1 + k, outer[2 * k], outer[2 * k + 1]);
+	CALLU(gluNextContour, t, 100124);                       /* GLU_UNKNOWN */
+	for (unsigned k = 0; k < 4; k++)
+		tess_vertex(t, 5 + k, hole_cw[2 * k], hole_cw[2 * k + 1]);
+	CALLU(gluEndPolygon, t);
+	CHECK(fabs(tess_area(&triangles, &begins, &type) - 12) < 1e-9);
+
+	/* misuse and errors: the error callback is given SGI's numbers (a winding rule that isn't one changes nothing) */
+	tess_reset();
+	CALLU(gluTessEndPolygon, t);
+	CHECK(glu_logged == 1 && glu_log[0].which == 3 && glu_log[0].a[0] == GLUT_MISSING_BEGIN_POLYGON);
+	tess_reset();
+	call_glu("gluTessProperty", WORDS(t, GLUT_WINDING_RULE), DOUBLES(7));
+	CHECK(glu_logged == 1 && glu_log[0].a[0] == GLU_INVALID_VALUE_T);
+	CALLU(gluGetTessProperty, t, GLUT_BOUNDARY_ONLY, OUT);
+	CHECK(mem_double(OUT) == 0);
+	CALLU(gluGetTessProperty, t, GLUT_WINDING_RULE, OUT);
+	CHECK(mem_double(OUT) == GLUT_WINDING_ODD);
+	tess_reset();
+	call_glu("gluTessProperty", WORDS(t, 100199), DOUBLES(1));
+	CHECK(glu_logged == 1 && glu_log[0].a[0] == GLU_INVALID_ENUM_T);
+	tess_reset();
+	CALLU(gluTessCallback, t, 100199, TESS_TV(0));
+	CHECK(glu_logged == 1 && glu_log[0].a[0] == GLU_INVALID_ENUM_T);
+	tess_reset();
+	CALLU(gluTessBeginContour, t);                          /* (a polygon begun for it) */
+	CHECK(glu_logged == 1 && glu_log[0].a[0] == GLUT_MISSING_BEGIN_POLYGON);
+	CALLU(gluTessEndContour, t);
+	CALLU(gluTessEndPolygon, t);
+	CHECK_EQ(glu_logged, 1);
+
+	/* a second tessellator has its own: no callbacks, nothing called */
+	uint32_t t2 = CALLU0(gluNewTess);
+	CHECK(t2 && t2 != t);
+	tess_reset();
+	CALLU(gluTessBeginPolygon, t2, 0);
+	tess_contour(t2, 1, triangle, 3);
+	CALLU(gluTessEndPolygon, t2);
+	CHECK_EQ(glu_logged, 0);
+
+	/* deleted: its block disposed of, and calls to it do nothing */
+	glu_disposed = 0;
+	CALLU(gluDeleteTess, t);
+	CHECK_EQ(glu_disposed, t);
+	tess_reset();
+	CALLU(gluTessBeginPolygon, t, 0);
+	CALLU(gluTessEndPolygon, t);
+	CHECK_EQ(glu_logged, 0);
+	CALLU(gluDeleteTess, t2);
+}
+
+/* ---- NURBS renderers ---- */
+
+#define NURBS_DATA 0x1A8000u            /* knots, control points and trims (a kind's at + 0x100 k) */
+#define FEEDBACK 0x1B0000u
+enum { N_FB_3D = 0x0601, N_FB_3D_COLOR_TEXTURE = 0x0603 };
+enum { N1_COLOR = 0x0D90, N1_VERTEX3 = 0x0D97, N1_VERTEX4, N2_COLOR = 0x0DB0, N2_NORMAL = 0x0DB2, N2_TEX2 = 0x0DB4,
+       N2_VERTEX3 = 0x0DB7 };
+enum { NP_AUTO_LOAD = 100200, NP_PARAMETRIC_TOLERANCE = 100202, NP_SAMPLING_TOLERANCE, NP_DISPLAY_MODE,
+       NP_SAMPLING_METHOD, NP_U_STEP, NP_V_STEP };
+enum { N_FILL = 100012, N_PATH_LENGTH = 100215, N_PARAMETRIC_ERROR, N_DOMAIN_DISTANCE, N_OUTLINE_POLYGON = 100240,
+       N_OUTLINE_PATCH, N_TRIM_2 = 100210, N_TRIM_3 };
+#define NERR(k) (100250u + (k))         /* SGI's error k */
+#define NPROP(n, prop, v) call_glu("gluNurbsProperty", WORDS(n, prop), DOUBLES(v))
+
+/* What a primitive made in feedback mode gave: lines, polygons (their area), vertices' x, y, z and color and texture coordinates */
+static struct feedback {
+	unsigned lines, polygons, points, count;
+	double area;
+	float v[2048][11];
+} fbr;
+
+static void feedback_start(uint32_t type)
+{
+	CALL(glFeedbackBuffer, 8192, type, FEEDBACK);
+	CALL(glRenderMode, GL_FEEDBACK);
+}
+
+static void feedback_end(unsigned vsize)
+{
+	uint32_t n = CALL(glRenderMode, GL_RENDER);
+	memset(&fbr, 0, sizeof fbr);
+	for (uint32_t i = 0; i < n;) {
+		uint32_t b = mem_r32(&mem, FEEDBACK + 4 * i++);
+		float token, size = 0;
+		memcpy(&token, &b, 4);
+		unsigned verts = token == GL_POINT_TOKEN ? 1 : token == GL_LINE_TOKEN || token == GL_LINE_RESET_TOKEN ? 2 : 0;
+		if (token == GL_POLYGON_TOKEN) {
+			uint32_t w = mem_r32(&mem, FEEDBACK + 4 * i++);
+			memcpy(&size, &w, 4);
+			verts = (unsigned)size;
+		}
+		unsigned first = fbr.count;
+		for (unsigned k = 0; k < verts && fbr.count < 2048; k++, fbr.count++)
+			for (unsigned c = 0; c < vsize && c < 11; c++) {
+				uint32_t w = mem_r32(&mem, FEEDBACK + 4 * i++);
+				memcpy(&fbr.v[fbr.count][c], &w, 4);
+			}
+		i += 0;
+		fbr.points += token == GL_POINT_TOKEN;
+		fbr.lines += verts == 2 && token != GL_POLYGON_TOKEN;
+		if (token == GL_POLYGON_TOKEN) {
+			fbr.polygons++;
+			double a = 0;
+			for (unsigned k = 0; k < verts; k++) {
+				const float *p = fbr.v[first + k], *q = fbr.v[first + (k + 1) % verts];
+				a += (double)p[0] * q[1] - (double)q[0] * p[1];
+			}
+			fbr.area += fabs(a) / 2;
+		}
+	}
+}
+
+/* Floats put in the program's memory; where */
+static uint32_t put_floats(uint32_t at, const float *f, unsigned n)
+{
+	for (unsigned k = 0; k < n; k++)
+		mem_w32(&mem, at + 4 * k, fbits(f[k]));
+	return at;
+}
+
+#define FLOATS(slot, ...) put_floats(NURBS_DATA + 0x100 * (slot), (const float[]){ __VA_ARGS__ }, \
+				     sizeof (float[]){ __VA_ARGS__ } / 4)
+
+/* A curve through gluNurbsCurve: knots, then control points, of floats */
+static void nurbs_curve(uint32_t n, unsigned order, unsigned nknots, uint32_t knots, uint32_t stride, uint32_t ctl,
+			uint32_t type)
+{
+	CALLU(gluNurbsCurve, n, nknots, knots, stride, ctl, order, type);
+}
+
+/* Whether the feedback has a vertex there (a coordinate of NaN: any) */
+static bool fb_has(double x, double y, double z)
+{
+	for (unsigned k = 0; k < fbr.count; k++)
+		if (fabs(fbr.v[k][0] - x) < 1e-3 && fabs(fbr.v[k][1] - y) < 1e-3 && (isnan(z) || fabs(fbr.v[k][2] - z) < 1e-4))
+			return true;
+	return false;
+}
+
+/* NURBS curves and surfaces: drawn by gl calls to the context (made into feedback here); errors to the callback */
+static void test_glu_nurbs(struct opengl_context *x)
+{
+	uint32_t n = CALLU0(gluNewNurbsRenderer), kn, ct;
+	CHECK(n && mem_r32(&mem, n) == 0x73794E75u);
+	CALLU(gluNurbsCallback, n, GLU_ERROR_T, ERROR_TV);
+	CALL(glMatrixMode, GL_PROJECTION);
+	CALL0(glLoadIdentity);
+	CALL_F(glOrtho, 0, 96, 0, 72, -100, 100);
+	CALL(glMatrixMode, GL_MODELVIEW);
+	CALL0(glLoadIdentity);
+	glu_errors = 0;
+
+	/* a straight curve: the pixels' length over the sampling tolerance (50) of segments, one strip of lines */
+	kn = FLOATS(0, 0, 0, 1, 1);
+	ct = FLOATS(1, 10, 10, 0, 70, 10, 0);
+	feedback_start(N_FB_3D);
+	CALLU(gluBeginCurve, n);
+	nurbs_curve(n, 2, 4, kn, 3, ct, N1_VERTEX3);
+	CALLU(gluEndCurve, n);
+	feedback_end(3);
+	CHECK(fbr.lines == 2 && fbr.polygons == 0 && glu_errors == 0);
+	CHECK(fb_has(10, 10, 0.5) && fb_has(40, 10, 0.5) && fb_has(70, 10, 0.5));
+	CALLU(gluGetNurbsProperty, n, NP_SAMPLING_METHOD, OUT);
+	CHECK_EQ(mem_r32(&mem, OUT), fbits(N_PATH_LENGTH));
+	NPROP(n, NP_SAMPLING_TOLERANCE, 10);
+	feedback_start(N_FB_3D);
+	CALLU(gluBeginCurve, n);
+	nurbs_curve(n, 2, 4, kn, 3, ct, N1_VERTEX3);
+	CALLU(gluEndCurve, n);
+	feedback_end(3);
+	CHECK_EQ(fbr.lines, 6);
+	NPROP(n, NP_SAMPLING_TOLERANCE, 50);
+
+	/* a cubic Bezier at 4 steps a unit: its points at 0, 1/4 ... 1 */
+	NPROP(n, NP_SAMPLING_METHOD, N_DOMAIN_DISTANCE);
+	NPROP(n, NP_U_STEP, 4);
+	kn = FLOATS(0, 0, 0, 0, 0, 1, 1, 1, 1);
+	ct = FLOATS(1, 10, 10, 0, 10, 60, 0, 60, 60, 0, 60, 10, 0);
+	feedback_start(N_FB_3D);
+	CALLU(gluBeginCurve, n);
+	nurbs_curve(n, 4, 8, kn, 3, ct, N1_VERTEX3);
+	CALLU(gluEndCurve, n);
+	feedback_end(3);
+	CHECK_EQ(fbr.lines, 4);
+	for (int k = 0; k <= 4; k++) {
+		double t = k / 4.0, b0 = pow(1 - t, 3), b1 = 3 * t * pow(1 - t, 2), b2 = 3 * t * t * (1 - t), b3 = t * t * t;
+		CHECK(fb_has(10 * b0 + 10 * b1 + 60 * b2 + 60 * b3, 10 * b0 + 60 * b1 + 60 * b2 + 10 * b3, 0.5));
+	}
+
+	/* a rational quarter circle (weight 1/2 of the square root of 2 at the corner) is one: every point is its radius from the centre */
+	{
+		const float w = (float)sqrt(0.5);
+		NPROP(n, NP_U_STEP, 8);
+		kn = FLOATS(0, 0, 0, 0, 1, 1, 1);
+		ct = FLOATS(1, 70, 36, 0, 1, 70 * w, 66 * w, 0, w, 40, 66, 0, 1);         /* (homogeneous: x w, y w, z w, w) */
+		feedback_start(N_FB_3D);
+		CALLU(gluBeginCurve, n);
+		nurbs_curve(n, 3, 6, kn, 4, ct, N1_VERTEX4);
+		CALLU(gluEndCurve, n);
+		feedback_end(3);
+		CHECK_EQ(fbr.lines, 8);
+		for (unsigned k = 0; k < fbr.count; k++)
+			CHECK(fabs(hypot(fbr.v[k][0] - 40, fbr.v[k][1] - 36) - 30) < 1e-3);
+	}
+
+	/* the other sampling methods: the second difference of a quadratic's points (100 a pixel: 8 segments), the loaded matrices' pixels */
+	NPROP(n, NP_SAMPLING_METHOD, N_PARAMETRIC_ERROR);
+	kn = FLOATS(0, 0, 0, 0, 1, 1, 1);
+	ct = FLOATS(1, 10, 10, 0, 40, 60, 0, 70, 10, 0);
+	feedback_start(N_FB_3D);
+	CALLU(gluBeginCurve, n);
+	nurbs_curve(n, 3, 6, kn, 3, ct, N1_VERTEX3);
+	CALLU(gluEndCurve, n);
+	feedback_end(3);
+	CHECK_EQ(fbr.lines, 8);
+	NPROP(n, NP_PARAMETRIC_TOLERANCE, 100);
+	feedback_start(N_FB_3D);
+	CALLU(gluBeginCurve, n);
+	nurbs_curve(n, 3, 6, kn, 3, ct, N1_VERTEX3);
+	CALLU(gluEndCurve, n);
+	feedback_end(3);
+	CHECK_EQ(fbr.lines, 2);                                 /* (at least two a span of degree 2) */
+	NPROP(n, NP_SAMPLING_METHOD, N_PATH_LENGTH);
+	{
+		const uint32_t model = NURBS_DATA + 0x800, proj = NURBS_DATA + 0x900, view = NURBS_DATA + 0xA00;
+		static const float m[16] = { 2, 0, 0, 0, 0, 2, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1 };
+		static const float p[16] = { 2.0f / 96, 0, 0, 0, 0, 2.0f / 72, 0, 0, 0, 0, -0.01f, 0, -1, -1, 0, 1 };
+		put_floats(model, m, 16);
+		put_floats(proj, p, 16);
+		mem_w32(&mem, view + 8, 96);
+		mem_w32(&mem, view + 12, 72);
+		kn = FLOATS(0, 0, 0, 1, 1);
+		ct = FLOATS(1, 10, 10, 0, 70, 10, 0);
+		NPROP(n, NP_AUTO_LOAD, 0);
+		CALLU(gluLoadSamplingMatrices, n, model, proj, view);
+		feedback_start(N_FB_3D);
+		CALLU(gluBeginCurve, n);
+		nurbs_curve(n, 2, 4, kn, 3, ct, N1_VERTEX3);
+		CALLU(gluEndCurve, n);
+		feedback_end(3);
+		CHECK_EQ(fbr.lines, 3);                         /* (120 pixels, not 60) */
+		NPROP(n, NP_AUTO_LOAD, 1);
+		feedback_start(N_FB_3D);
+		CALLU(gluBeginCurve, n);
+		nurbs_curve(n, 2, 4, kn, 3, ct, N1_VERTEX3);
+		CALLU(gluEndCurve, n);
+		feedback_end(3);
+		CHECK_EQ(fbr.lines, 2);
+	}
+
+	/* a color along a curve: the vertices' colors (and the last the current) */
+	{
+		kn = FLOATS(0, 0, 0, 1, 1);
+		ct = FLOATS(1, 10, 10, 0, 70, 10, 0);
+		uint32_t col = FLOATS(2, 1, 0, 0, 1, 0, 0, 1, 1);
+		feedback_start(N_FB_3D_COLOR_TEXTURE);
+		CALLU(gluBeginCurve, n);
+		nurbs_curve(n, 2, 4, kn, 3, ct, N1_VERTEX3);
+		nurbs_curve(n, 2, 4, kn, 4, col, N1_COLOR);
+		CALLU(gluEndCurve, n);
+		feedback_end(11);
+		CHECK_EQ(fbr.lines, 2);
+		CHECK(fabs(fbr.v[0][3] - 1) < 1e-6 && fabs(fbr.v[0][5]) < 1e-6);
+		CHECK(fabs(fbr.v[1][3] - 0.5) < 1e-6 && fabs(fbr.v[1][5] - 0.5) < 1e-6);
+		CHECK(fabs(fbr.v[3][3]) < 1e-6 && fabs(fbr.v[3][5] - 1) < 1e-6);
+	}
+
+	/* a surface: one flat patch, 50 x 40: a quad, its normal (u x v) in z */
+	{
+		uint32_t sk = FLOATS(0, 0, 0, 1, 1), tk = FLOATS(1, 0, 0, 1, 1);
+		ct = FLOATS(2, 10, 10, 0, 10, 50, 0, 60, 10, 0, 60, 50, 0);
+		CALL_F(glNormal3f, 1, 0, 0);
+		feedback_start(N_FB_3D);
+		CALLU(gluBeginSurface, n);
+		CALLU(gluNurbsSurface, n, 4, sk, 4, tk, 6, 3, ct, 2, 2, N2_VERTEX3);
+		CALLU(gluEndSurface, n);
+		feedback_end(3);
+		CHECK(fbr.polygons == 2 && fbr.lines == 0 && fabs(fbr.area - 2000) < 1e-3);        /* (a quad is two triangles in feedback) */
+		CHECK(fb_has(10, 10, 0.5) && fb_has(60, 10, 0.5) && fb_has(10, 50, 0.5) && fb_has(60, 50, 0.5));
+		CHECK(fabsf(x->st.normal[0]) < 1e-6f && fabsf(x->st.normal[1]) < 1e-6f && fabsf(x->st.normal[2] - 1) < 1e-6f);
+		/* ... in outlines */
+		NPROP(n, NP_DISPLAY_MODE, N_OUTLINE_POLYGON);
+		feedback_start(N_FB_3D);
+		CALLU(gluBeginSurface, n);
+		CALLU(gluNurbsSurface, n, 4, sk, 4, tk, 6, 3, ct, 2, 2, N2_VERTEX3);
+		CALLU(gluEndSurface, n);
+		feedback_end(3);
+		CHECK(fbr.lines == 4 && fbr.polygons == 0);
+		NPROP(n, NP_DISPLAY_MODE, N_OUTLINE_PATCH);
+		feedback_start(N_FB_3D);
+		CALLU(gluBeginSurface, n);
+		CALLU(gluNurbsSurface, n, 4, sk, 4, tk, 6, 3, ct, 2, 2, N2_VERTEX3);
+		CALLU(gluEndSurface, n);
+		feedback_end(3);
+		CHECK(fbr.lines == 4 && fbr.polygons == 0);
+		NPROP(n, NP_DISPLAY_MODE, N_FILL);
+		/* a normal map, a color map and texture coordinates (the vertices have them at the corners) */
+		uint32_t nm = FLOATS(3, 0, 0, 1, 0, 1, 0, 1, 0, 0, 0, 0, -1), cm = FLOATS(4, 1, 0, 0, 1, 0, 1, 0, 1, 0, 0, 1, 1, 1, 1, 1, 1);
+		uint32_t tm = FLOATS(5, 0, 0, 0, 1, 1, 0, 1, 1);
+		feedback_start(N_FB_3D_COLOR_TEXTURE);
+		CALLU(gluBeginSurface, n);
+		CALLU(gluNurbsSurface, n, 4, sk, 4, tk, 6, 3, ct, 2, 2, N2_VERTEX3);
+		CALLU(gluNurbsSurface, n, 4, sk, 4, tk, 8, 4, cm, 2, 2, N2_COLOR);
+		CALLU(gluNurbsSurface, n, 4, sk, 4, tk, 4, 2, tm, 2, 2, N2_TEX2);
+		CALLU(gluNurbsSurface, n, 4, sk, 4, tk, 6, 3, nm, 2, 2, N2_NORMAL);
+		CALLU(gluEndSurface, n);
+		feedback_end(11);
+		CHECK(fbr.polygons == 2 && fbr.count == 6);
+		for (unsigned k = 0; k < fbr.count; k++) {
+			const float *v = fbr.v[k];
+			bool right = v[0] > 30, top = v[1] > 30;
+			const float *want = right ? top ? (const float[]){ 1, 1, 1, 1 } : (const float[]){ 0, 0, 1, 1 } :
+						    top ? (const float[]){ 0, 1, 0, 1 } : (const float[]){ 1, 0, 0, 1 };
+			CHECK(fabsf(v[3] - want[0]) < 1e-6f && fabsf(v[4] - want[1]) < 1e-6f && fabsf(v[5] - want[2]) < 1e-6f);
+			CHECK(fabsf(v[7] - (right ? 1.0f : 0.0f)) < 1e-6f && fabsf(v[8] - (top ? 1.0f : 0.0f)) < 1e-6f);
+		}
+		CHECK(fabsf(x->st.normal[2] + 1) < 1e-6f);                      /* (the normal map's last: (0, 0, -1) at (1, 1)) */
+	}
+	CHECK_EQ(glu_errors, 0);
+
+	/* a surface on a slant, of order 3 with an inner knot: normal (-1, 0, 1) normalized, its points all on the plane, 16 quads */
+	{
+		uint32_t sk = FLOATS(0, 0, 0, 0, 0.5f, 1, 1, 1), tk = FLOATS(1, 0, 0, 0, 0.5f, 1, 1, 1);
+		float c[48];
+		for (unsigned i = 0; i < 4; i++)
+			for (unsigned j = 0; j < 4; j++) {
+				c[12 * i + 3 * j] = 10.0f + 15 * (float)i;
+				c[12 * i + 3 * j + 1] = 10.0f + 10 * (float)j;
+				c[12 * i + 3 * j + 2] = 15 * (float)i;
+			}
+		ct = put_floats(NURBS_DATA + 0x200, c, 48);
+		feedback_start(N_FB_3D);
+		CALLU(gluBeginSurface, n);
+		CALLU(gluNurbsSurface, n, 7, sk, 7, tk, 12, 3, ct, 3, 3, N2_VERTEX3);
+		CALLU(gluEndSurface, n);
+		feedback_end(3);
+		CHECK_EQ(fbr.polygons, 32);
+		for (unsigned k = 0; k < fbr.count; k++)
+			CHECK(fabs((0.5 - fbr.v[k][2]) * 200 - (fbr.v[k][0] - 10)) < 1e-3 && fbr.v[k][0] >= 10 - 1e-4 &&
+			      fbr.v[k][0] <= 55 + 1e-4);
+		CHECK(fabsf(x->st.normal[0] + 0.70710678f) < 1e-5f && fabsf(x->st.normal[1]) < 1e-5f &&
+		      fabsf(x->st.normal[2] - 0.70710678f) < 1e-5f);
+	}
+
+	/* a bump, a biquadratic Bezier patch with its middle raised by 30: its middle 7.5 up */
+	{
+		uint32_t sk = FLOATS(0, 0, 0, 0, 1, 1, 1);
+		float c[27];
+		for (unsigned i = 0; i < 3; i++)
+			for (unsigned j = 0; j < 3; j++) {
+				c[9 * i + 3 * j] = 10.0f + 25 * (float)i;
+				c[9 * i + 3 * j + 1] = 10.0f + 20 * (float)j;
+				c[9 * i + 3 * j + 2] = i == 1 && j == 1 ? 30.0f : 0.0f;
+			}
+		put_floats(NURBS_DATA + 0x200, c, 27);
+		NPROP(n, NP_SAMPLING_METHOD, N_DOMAIN_DISTANCE);
+		NPROP(n, NP_U_STEP, 2);
+		NPROP(n, NP_V_STEP, 2);
+		feedback_start(N_FB_3D);
+		CALLU(gluBeginSurface, n);
+		CALLU(gluNurbsSurface, n, 6, sk, 6, sk, 9, 3, NURBS_DATA + 0x200, 3, 3, N2_VERTEX3);
+		CALLU(gluEndSurface, n);
+		feedback_end(3);
+		CHECK_EQ(fbr.polygons, 8);
+		CHECK(fb_has(35, 30, 0.5 - 7.5 / 200) && fb_has(10, 10, 0.5) && fb_has(60, 50, 0.5));
+		NPROP(n, NP_SAMPLING_METHOD, N_PATH_LENGTH);
+	}
+
+	/* trims: a hole, from a loop the other way round, cut out of a 80 x 60 surface (area 3600 of 4800) */
+	{
+		uint32_t sk = FLOATS(0, 0, 0, 1, 1);
+		ct = FLOATS(2, 10, 10, 0, 10, 70, 0, 90, 10, 0, 90, 70, 0);
+		uint32_t outer = FLOATS(3, 0, 0, 1, 0, 1, 1, 0, 1, 0, 0), hole = FLOATS(4, 0.25f, 0.25f, 0.25f, 0.75f, 0.75f, 0.75f, 0.75f, 0.25f, 0.25f, 0.25f);
+		feedback_start(N_FB_3D);
+		CALLU(gluBeginSurface, n);
+		CALLU(gluNurbsSurface, n, 4, sk, 4, sk, 6, 3, ct, 2, 2, N2_VERTEX3);
+		CALLU(gluBeginTrim, n);
+		CALLU(gluPwlCurve, n, 5, outer, 2, N_TRIM_2);
+		CALLU(gluEndTrim, n);
+		CALLU(gluBeginTrim, n);
+		CALLU(gluPwlCurve, n, 5, hole, 2, N_TRIM_2);
+		CALLU(gluEndTrim, n);
+		CALLU(gluEndSurface, n);
+		feedback_end(3);
+		CHECK(fabs(fbr.area - 3600) < 1e-2 && fbr.polygons >= 8);
+		bool inside = false;
+		for (unsigned k = 0; k < fbr.count; k++)
+			inside |= fbr.v[k][0] > 10 + 80 * 0.25 + 1e-3 && fbr.v[k][0] < 10 + 80 * 0.75 - 1e-3 &&
+				  fbr.v[k][1] > 10 + 60 * 0.25 + 1e-3 && fbr.v[k][1] < 10 + 60 * 0.75 - 1e-3;
+		CHECK(!inside);
+		/* the same with its last side a NURBS curve, a linear one (as a trim of two coordinates: 100210) */
+		uint32_t line_k = FLOATS(5, 0, 0, 1, 1), line_c = FLOATS(6, 0.75f, 0.25f, 0.25f, 0.25f);
+		feedback_start(N_FB_3D);
+		CALLU(gluBeginSurface, n);
+		CALLU(gluNurbsSurface, n, 4, sk, 4, sk, 6, 3, ct, 2, 2, N2_VERTEX3);
+		CALLU(gluBeginTrim, n);
+		CALLU(gluPwlCurve, n, 5, outer, 2, N_TRIM_2);
+		CALLU(gluEndTrim, n);
+		CALLU(gluBeginTrim, n);
+		CALLU(gluPwlCurve, n, 4, hole, 2, N_TRIM_2);
+		nurbs_curve(n, 2, 4, line_k, 2, line_c, N_TRIM_2);
+		CALLU(gluEndTrim, n);
+		CALLU(gluEndSurface, n);
+		feedback_end(3);
+		CHECK(fabs(fbr.area - 3600) < 1e-2 && glu_errors == 0);
+		/* ... in outlines: no polygons */
+		NPROP(n, NP_DISPLAY_MODE, N_OUTLINE_POLYGON);
+		feedback_start(N_FB_3D);
+		CALLU(gluBeginSurface, n);
+		CALLU(gluNurbsSurface, n, 4, sk, 4, sk, 6, 3, ct, 2, 2, N2_VERTEX3);
+		CALLU(gluBeginTrim, n);
+		CALLU(gluPwlCurve, n, 5, outer, 2, N_TRIM_2);
+		CALLU(gluEndTrim, n);
+		CALLU(gluBeginTrim, n);
+		CALLU(gluPwlCurve, n, 5, hole, 2, N_TRIM_2);
+		CALLU(gluEndTrim, n);
+		CALLU(gluEndSurface, n);
+		feedback_end(3);
+		CHECK(fbr.polygons == 0 && fbr.lines > 8);
+		NPROP(n, NP_DISPLAY_MODE, N_OUTLINE_PATCH);
+		feedback_start(N_FB_3D);
+		CALLU(gluBeginSurface, n);
+		CALLU(gluNurbsSurface, n, 4, sk, 4, sk, 6, 3, ct, 2, 2, N2_VERTEX3);
+		CALLU(gluBeginTrim, n);
+		CALLU(gluPwlCurve, n, 5, hole, 2, N_TRIM_2);
+		CALLU(gluEndTrim, n);
+		CALLU(gluEndSurface, n);
+		feedback_end(3);
+		CHECK(fbr.polygons == 0 && fbr.lines == 4);
+		NPROP(n, NP_DISPLAY_MODE, N_FILL);
+		/* a round hole, four rational arcs (a circle of 1/4 radius round the middle, going clockwise) */
+		const float w = 0.70710678f;
+		uint32_t arc_k = FLOATS(8, 0, 0, 0, 1, 1, 1);
+		static const float quarter[4][9] = {            /* (u, v, w a point, from the right, below, left and above) */
+			{ 0.75f, 0.5f, 1, 0.75f * w, 0.25f * w, w, 0.5f, 0.25f, 1 },
+			{ 0.5f, 0.25f, 1, 0.25f * w, 0.25f * w, w, 0.25f, 0.5f, 1 },
+			{ 0.25f, 0.5f, 1, 0.25f * w, 0.75f * w, w, 0.5f, 0.75f, 1 },
+			{ 0.5f, 0.75f, 1, 0.75f * w, 0.75f * w, w, 0.75f, 0.5f, 1 },
+		};
+		feedback_start(N_FB_3D);
+		CALLU(gluBeginSurface, n);
+		CALLU(gluNurbsSurface, n, 4, sk, 4, sk, 6, 3, ct, 2, 2, N2_VERTEX3);
+		CALLU(gluBeginTrim, n);
+		CALLU(gluPwlCurve, n, 5, outer, 2, N_TRIM_2);
+		CALLU(gluEndTrim, n);
+		CALLU(gluBeginTrim, n);
+		for (unsigned k = 0; k < 4; k++) {
+			nurbs_curve(n, 3, 6, arc_k, 3, put_floats(NURBS_DATA + 0x1000 + 0x40 * k, quarter[k], 9), N_TRIM_3);
+		}
+		CALLU(gluEndTrim, n);
+		CALLU(gluEndSurface, n);
+		feedback_end(3);
+		CHECK(glu_errors == 0 && fabs(fbr.area - (4800 - 3.14159265 * 0.0625 * 4800)) < 60);
+		/* (unconnected loops aren't drawn: an error) */
+		feedback_start(N_FB_3D);
+		CALLU(gluBeginSurface, n);
+		CALLU(gluNurbsSurface, n, 4, sk, 4, sk, 6, 3, ct, 2, 2, N2_VERTEX3);
+		CALLU(gluBeginTrim, n);
+		CALLU(gluPwlCurve, n, 3, outer, 2, N_TRIM_2);
+		CALLU(gluEndTrim, n);
+		CALLU(gluEndSurface, n);
+		feedback_end(3);
+		CHECK(fbr.polygons == 0 && glu_errors == 1 && glu_error == NERR(31));
+	}
+
+	/* mistakes: SGI's errors, nothing drawn (and the renderer goes on) */
+	{
+		uint32_t bad;
+		glu_errors = 0;
+		kn = FLOATS(0, 0, 0, 1, 1);
+		ct = FLOATS(1, 10, 10, 0, 70, 10, 0);
+		CALLU(gluEndCurve, n);
+		CHECK(glu_errors == 1 && glu_error == NERR(7));
+		CALLU(gluEndSurface, n);
+		CHECK(glu_errors == 2 && glu_error == NERR(13));
+		CALLU(gluBeginTrim, n);
+		CHECK(glu_errors == 3 && glu_error == NERR(15));
+		CALLU(gluEndTrim, n);
+		CHECK(glu_errors == 4 && glu_error == NERR(17));
+		CALLU(gluPwlCurve, n, 2, ct, 3, N_TRIM_2);
+		CHECK(glu_errors == 5 && glu_error == NERR(19));
+		feedback_start(N_FB_3D);
+		CALLU(gluBeginCurve, n);
+		CALLU(gluEndCurve, n);
+		CHECK(glu_errors == 6 && glu_error == NERR(8));          /* (no vertex data) */
+		bad = FLOATS(2, 0, 0, 1, 0.5f);
+		CALLU(gluBeginCurve, n);
+		nurbs_curve(n, 2, 4, bad, 3, ct, N1_VERTEX3);
+		CHECK(glu_errors == 7 && glu_error == NERR(4));          /* (a knot less than the one before) */
+		CALLU(gluEndCurve, n);
+		bad = FLOATS(2, 0, 0, 0, 1, 1);
+		CALLU(gluBeginCurve, n);
+		nurbs_curve(n, 2, 5, bad, 3, ct, N1_VERTEX3);
+		CHECK(glu_errors == 8 && glu_error == NERR(5));          /* (three equal knots in an order 2 spline) */
+		CALLU(gluEndCurve, n);
+		CHECK(glu_errors == 8);                                 /* (what was wrong isn't said again) */
+		CALLU(gluBeginCurve, n);
+		nurbs_curve(n, 2, 3, kn, 3, ct, N1_VERTEX3);
+		CHECK(glu_error == NERR(2));
+		nurbs_curve(n, 0, 4, kn, 3, ct, N1_VERTEX3);
+		CHECK(glu_error == NERR(1));
+		nurbs_curve(n, 2, 4, kn, 3, 0, N1_VERTEX3);
+		CHECK(glu_error == NERR(36));
+		nurbs_curve(n, 2, 4, kn, (uint32_t)-3, ct, N1_VERTEX3);
+		CHECK(glu_error == NERR(34));
+		nurbs_curve(n, 2, 4, kn, 3, ct, 0x1234);
+		CHECK(glu_error == NERR(35));
+		CALLU(gluEndCurve, n);
+		feedback_end(3);
+		CHECK(fbr.lines == 0 && fbr.polygons == 0);
+		glu_errors = 0;
+		NPROP(n, NP_DISPLAY_MODE, 5);
+		CHECK(glu_errors == 1 && glu_error == NERR(26));
+		CALLU(gluGetNurbsProperty, n, NP_DISPLAY_MODE, OUT);
+		CHECK_EQ(mem_r32(&mem, OUT), fbits(N_FILL));
+		NPROP(n, 100299, 1);
+		CHECK(glu_errors == 2 && glu_error == NERR(26));
+	}
+
+	/* a list of it: the lines are kept in the list, and drawn again by it */
+	{
+		const struct gl_list *list;
+		kn = FLOATS(0, 0, 0, 1, 1);
+		ct = FLOATS(1, 10, 10, 0, 70, 10, 0);
+		CALL(glNewList, 4, GL_COMPILE);
+		CALLU(gluBeginCurve, n);
+		nurbs_curve(n, 2, 4, kn, 3, ct, N1_VERTEX3);
+		CALLU(gluEndCurve, n);
+		CALL0(glEndList);
+		list = glf_list(&x->st, 4);
+		CHECK(list && list->len > 0);
+		feedback_start(N_FB_3D);
+		CALL(glCallList, 4);
+		feedback_end(3);
+		CHECK_EQ(fbr.lines, 2);
+	}
+
+	glu_disposed = 0;
+	CALLU(gluDeleteNurbsRenderer, n);
+	CHECK_EQ(glu_disposed, n);
+	CALLU(gluBeginCurve, n);                                        /* (deleted: nothing) */
+	CHECK_EQ(CALL0(glGetError), 0);
+}
+
 static void test_glu(void)
 {
 	/* the fragment: OpenGLLibrary's glc_cc imported as data (as Apple's OpenGLUtility does), the Memory Manager's */
@@ -2547,6 +3639,7 @@ static void test_glu(void)
 	glu_disposed = 0;
 	CALLU(gluDeleteQuadric, q);                             /* (no longer one: nothing) */
 	CHECK_EQ(glu_disposed, 0);
+	test_glu_tess();
 
 	/* matrices, as SGI's make them */
 	uint32_t ctx = scene_context();
@@ -2661,6 +3754,7 @@ static void test_glu(void)
 	CALL(aglSwapBuffers, ctx);
 	CHECK_EQ(mem_r32(&mem, OFFSCREEN + 4 * ((SH / 2) * SW + SW / 2)), 0xFFFFFFFFu);         /* (white) */
 	CHECK_EQ(mem_r32(&mem, OFFSCREEN), 0);                  /* (the clear color: 0, 0, 0, 0) */
+	test_glu_nurbs(x);
 	CALL(aglDestroyContext, ctx);
 	call_entry(OPENGL_ENTRY_TERM, NULL, 0, NULL, 0);
 	/* no context (the process gone): nothing drawn, images still scaled */
@@ -2691,9 +3785,13 @@ static void test_scenes_listed(unsigned backend)
 		listed[n++] = (struct op){ "glEndList", { 0 } };
 		listed[n++] = (struct op){ "glCallList", { 99 } };
 		listed[n] = (struct op){ NULL, { 0 } };
-		scene_accum_buffer = scenes[k].ops == scene_accum;
+		scene_accum_buffer = scenes[k].ops == scene_accum || scenes[k].ops == scene_aux;
+		scene_aux_buffers = scenes[k].ops == scene_aux ? 2 : 0;
+		scene_index_mode = scenes[k].ops == scene_index;
 		our_scene(listed, img);
 		scene_accum_buffer = false;
+		scene_aux_buffers = 0;
+		scene_index_mode = false;
 		unsigned most, d = differing(img, images[backend][k], 0, &most);
 		if (d)
 			printf("opengl: %s made into a list: %u pixels differ, by up to %u\n", scenes[k].name, d, most);
@@ -2707,10 +3805,35 @@ static void test_scenes_listed(unsigned backend)
 static void test_scenes(unsigned backend)
 {
 	for (unsigned k = 0; k < SCENES; k++) {
-		scene_accum_buffer = scenes[k].ops == scene_accum;
+		scene_accum_buffer = scenes[k].ops == scene_accum || scenes[k].ops == scene_aux;
+		scene_aux_buffers = scenes[k].ops == scene_aux ? 2 : 0;
+		scene_index_mode = scenes[k].ops == scene_index;
 		our_scene(scenes[k].ops, images[backend][k]);
 		scene_accum_buffer = false;
+		scene_aux_buffers = 0;
+		scene_index_mode = false;
 		save(backend ? "gpu" : "soft", k, images[backend][k]);
+		if (scenes[k].ops == scene_index) {
+			/* (through the color map: the clear index, a flat one, the masked, fog's, the logic operation's) */
+			const uint32_t *img = images[backend][k];
+			CHECK_EQ(img[1 * SW + 1] & 0xFFFFFF, scene_color(17));
+			CHECK_EQ(img[(SH - 1 - 18) * SW + 52] & 0xFFFFFF, scene_color(200));
+			CHECK_EQ(img[(SH - 1 - 11) * SW + 80] & 0xFFFFFF, scene_color(1));
+			CHECK_EQ(img[(SH - 1 - 45) * SW + 8] & 0xFFFFFF, scene_color(165));
+			CHECK_EQ(img[(SH - 1 - 58) * SW + 24] & 0xFFFFFF, scene_color(0x5A ^ 17));
+			CHECK_EQ(img[(SH - 1 - 26) * SW + 66] & 0xFFFFFF, scene_color(20 * 2 + 40 * 2));   /* (drawn) */
+		}
+		if (scenes[k].ops != scene_aux)
+			continue;
+		/* (aux 0's clear and aux 1's copied in; the white square drawn in no buffer isn't anywhere) */
+		const uint32_t *img = images[backend][k];
+		unsigned white = 0;
+		for (unsigned i = 0; i < SW * SH; i++)
+			white += img[i] == 0xFFFFFFFFu;
+		CHECK_EQ(white, 0);
+		CHECK_EQ(img[(SH - 2) * SW + 1], 0xFF004000u);
+		CHECK_EQ(img[(SH - 2) * SW + SW - 2], 0xFF400040u);
+		CHECK_EQ(img[1 * SW + 1], 0xFF004000u);
 	}
 	test_scenes_listed(backend);
 }
@@ -3128,8 +4251,9 @@ static void test_mesa(void)
 			printf("opengl: %s: no GLU to compare with (BLUE_TEST_GLU: Mesa's libGLU)\n", scenes[k].name);
 			continue;
 		}
-		if (scenes[k].ops == scene_accum)
-			continue;          /* (Mesa's framebuffer objects have no accumulation buffer) */
+		if (scenes[k].ops == scene_accum || scenes[k].ops == scene_aux || scenes[k].ops == scene_smooth_polygons ||
+		    scenes[k].ops == scene_index)
+			continue;          /* (Mesa's framebuffer objects have no accumulation or auxiliary buffers) */
 		CHECK(mesa_scene(scenes[k].ops, ref));
 		save("mesa", k, ref);
 		for (unsigned w = 0; w < sizeof mesa_wrong / sizeof mesa_wrong[0]; w++) {
@@ -3728,7 +4852,7 @@ static void run(struct gpu *gpu)
 	test_fragment();
 	test_agl();
 	test_memory();
-	CHECK_EQ(gl.gpu_frames, gpu ? 6 : 0);
+	CHECK_EQ(gl.gpu_frames, gpu ? 9 : 0);
 	test_recording(false);
 	test_recording(true);
 	test_lists();

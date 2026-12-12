@@ -9,23 +9,24 @@ Nothing is queued here just now: what comes next is on the list below, as progra
 
 ## Planned, not started
 
-- AppleTalk over Ethernet (EtherTalk) to real Macs, printers and other Blues,
-  through a bridge to the host's wired network: the design, the host-by-host
-  details and what is still to be checked are in [appletalk.md](appletalk.md).
-- Printing from Mac OS to your computer's print dialog. LPR to a virtual printer is
-  built (jobs are kept as PostScript, made into PDFs by the Ghostscript Blue.app and the
-  AppImages carry, and shown in macOS's print dialog, or opened in the viewer elsewhere);
-  what's left is a Devices page entry, Linux's own dialog, and the serial port or
-  AppleTalk as other ways in: see [printing.md](printing.md).
+Nothing is planned just now.
 
 ## When a program needs them
 
-- What Blue's OpenGL leaves out ([3d.md](3d.md#what-it-leaves-out)):
-  OpenGLUtility's tessellators and NURBS renderers, antialiased polygons,
-  auxiliary buffers and colour index.
-- OpenGL faster for games short of time: frames read back from the GPU
-  asynchronously while the guest waits for the frame's turn, and a vertex
-  cache in `glDrawElements` (about 0.25 ms a frame in Quake III).
+- What Blue's OpenGL leaves out ([3d.md](3d.md#what-it-leaves-out)), where a
+  program needs more of it: antialiased polygons counted as a whole polygon
+  rather than a triangle at a time (no seam across a quad whatever the
+  blend), colour index's antialiasing and 16-bit indexes, and a front
+  buffer that's shown at once.
+- OpenGL's frames and vertices in the games: both changes for games short of
+  time are made (a frame read back from the GPU while the guest waits for
+  its turn, and a vertex cache in `glDrawElements`: [3d.md](3d.md#the-front-end),
+  [presenting](3d.md#presenting-and-pacing)), measured in the tests
+  (`BLUE_GL_BENCH=1`) but not yet in Quake III or Unreal Tournament:
+  `BLUE_GL_PROFILE` there will say what they save. What wasn't done: the
+  guest going on with the next frame while the GPU reads the last back (a
+  frame later on the screen, and the guest's memory then written in the
+  middle of the next frame).
 - Exceptions in Multiprocessing Services tasks other than the blue one,
   sent to the task's exception queue as NanoKernel 2 does (with
   `MPSetExceptionHandler` and `MPThrowException`). Such a fault stops the

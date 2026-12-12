@@ -131,6 +131,7 @@ void glf_pop_attrib(struct gl_state *st)
 	uint32_t m = s->mask;
 	if (m & A_CURRENT) {
 		memcpy(st->color, o->color, sizeof st->color);
+		st->index = o->index;
 		memcpy(st->secondary_color, o->secondary_color, sizeof st->secondary_color);
 		memcpy(st->normal, o->normal, sizeof st->normal);
 		memcpy(st->tex, o->tex, sizeof st->tex);
@@ -138,8 +139,10 @@ void glf_pop_attrib(struct gl_state *st)
 		st->edge_flag = o->edge_flag;
 		st->rpos = o->rpos;
 	}
-	if (m & A_PIXEL_MODE)
+	if (m & A_PIXEL_MODE) {
 		st->transfer = o->transfer;
+		st->read_buffer = o->read_buffer;
+	}
 	if (m & A_POINT) {
 		st->point_size = o->point_size;
 		cap(st, o, GL_POINT_SMOOTH);
@@ -195,6 +198,7 @@ void glf_pop_attrib(struct gl_state *st)
 		st->fog_start = o->fog_start;
 		st->fog_end = o->fog_end;
 		memcpy(st->fog_color, o->fog_color, sizeof st->fog_color);
+		st->fog_index = o->fog_index;
 		cap(st, o, GL_FOG);
 	}
 	if (m & GL_DEPTH_BUFFER_BIT) {
@@ -236,6 +240,9 @@ void glf_pop_attrib(struct gl_state *st)
 		memcpy(st->blend_color, o->blend_color, sizeof st->blend_color);
 		memcpy(st->clear_color, o->clear_color, sizeof st->clear_color);
 		memcpy(st->color_mask, o->color_mask, sizeof st->color_mask);
+		st->clear_index = o->clear_index;
+		st->index_mask = o->index_mask;
+		st->draw_buffer = o->draw_buffer;
 		cap(st, o, GL_ALPHA_TEST);
 		cap(st, o, GL_BLEND);
 		cap(st, o, GL_DITHER);

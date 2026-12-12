@@ -631,10 +631,21 @@ static bool at(const struct gl_target *t, int64_t x, int64_t y, size_t *i)
 	return true;
 }
 
-/* A drawable's color as R, G, B, A (alpha 1 without alpha bits) */
-static void color_at(const struct gl_target *t, size_t i, uint8_t c[4])
+/* The target's colors in the buffer glReadBuffer names */
+static const uint32_t *index_colors(const struct gl_state *st, const struct gl_target *t)
 {
-	uint32_t argb = t->surface->target.color[i];
+	int b = glf_buffer(st->read_buffer);
+	return b > 0 && (unsigned)b <= t->surface->naux ? t->surface->target.aux[b - 1] : t->surface->target.color;
+}
+
+/* A drawable's color as R, G, B, A (alpha 1 without alpha bits), from the buffer glReadBuffer names */
+static void color_at(const struct gl_state *st, const struct gl_target *t, size_t i, uint8_t c[4])
+{
+	uint32_t argb = index_colors(st, t)[i];
+	if (st->index_mode) {                   /* (an index: its colors by the I_TO_ maps, as glDrawPixels would) */
+		index_rgba(st, (int64_t)(argb >> 16 & 255), c);
+		return;
+	}
 	c[0] = (uint8_t)(argb >> 16);
 	c[1] = (uint8_t)(argb >> 8);
 	c[2] = (uint8_t)argb;
@@ -653,7 +664,7 @@ void glf_read_rgba(const struct gl_state *st, const struct gl_target *t, int32_t
 				memset(c, 0, 4);        /* (outside the drawable: undefined) */
 				continue;
 			}
-			color_at(t, k, c);
+			color_at(st, t, k, c);
 			if (transfer)
 				transfer_rgba(st, c);
 		}
@@ -673,7 +684,9 @@ void glf_read_pixels(struct gl_state *st, const struct gl_target *t, int32_t x, 
 		return;
 	}
 	layout_of(&st->pack, format, type, w, &L);
-	if (L.kind == K_INDEX || (L.kind == K_DEPTH && !t->depth_bits) || (L.kind == K_STENCIL && !t->stencil_bits)) {
+	/* (colors are indexes in index mode, so that's what's read, and it's the only color there is) */
+	if ((st->index_mode ? L.kind == K_COLOR : L.kind == K_INDEX) || (L.kind == K_DEPTH && !t->depth_bits) ||
+	    (L.kind == K_STENCIL && !t->stencil_bits)) {
 		glf_error(st, GL_INVALID_OPERATION);
 		return;
 	}
@@ -690,9 +703,12 @@ void glf_read_pixels(struct gl_state *st, const struct gl_target *t, int32_t x, 
 				pack_depth(&L, row, i, st->pack.swap_bytes, rt->depth[k] * tr->depth_scale + tr->depth_bias);
 			} else if (L.kind == K_STENCIL) {
 				pack_index(&L, row, i, &st->pack, transfer_index(st, rt->stencil ? rt->stencil[k] : 0, true));
+			} else if (L.kind == K_INDEX) {
+				int64_t index = (int64_t)(index_colors(st, t)[k] >> 16 & 255);
+				pack_index(&L, row, i, &st->pack, transfer_index(st, index, false));
 			} else {
 				uint8_t c[4];
-				color_at(t, k, c);
+				color_at(st, t, k, c);
 				if (transfer)
 					transfer_rgba(st, c);
 				pack_pixel(&L, row + (size_t)i * L.pixel, st->pack.swap_bytes, c);
@@ -818,8 +834,8 @@ void glf_accum(struct gl_state *st, const struct gl_target *t, uint32_t op, floa
 		glf_error(st, GL_INVALID_ENUM);
 		return;
 	}
-	if (!t->accum_bits || glf_selecting(st)) {
-		if (!t->accum_bits)
+	if (!t->accum_bits || st->index_mode || glf_selecting(st)) {
+		if (!t->accum_bits || st->index_mode)
 			glf_error(st, GL_INVALID_OPERATION);
 		return;
 	}
@@ -841,7 +857,7 @@ void glf_accum(struct gl_state *st, const struct gl_target *t, uint32_t op, floa
 			uint8_t c[4] = { 0, 0, 0, 0 };
 			size_t k;
 			if ((op == GL_ACCUM || op == GL_LOAD) && t->surface && at(t, box[0] + i, box[1] + j, &k))
-				color_at(t, k, c);
+				color_at(st, t, k, c);
 			for (int n = 0; n < 4; n++) {
 				float a = (float)p[n] / 32767.0f, f = (float)c[n] / 255.0f;
 				switch (op) {
@@ -864,6 +880,7 @@ void glf_accum(struct gl_state *st, const struct gl_target *t, uint32_t op, floa
 	s.blend = RASTER_BLEND_NONE;
 	s.all_fragments = true;
 	s.color_keep = glf_raster_state(st, t)->color_keep;
+	s.buffer = glf_raster_state(st, t)->buffer;
 	s.clip_left = box[0];
 	s.clip_right = box[2];
 	s.clip_top = t->height - box[3];
@@ -974,7 +991,8 @@ void glf_draw_pixels(struct gl_state *st, const struct gl_target *t, int32_t w, 
 	}
 	struct layout L;
 	layout_of(&st->unpack, format, type, w, &L);
-	if ((L.kind == K_DEPTH && !t->depth_bits) || (L.kind == K_STENCIL && !t->stencil_bits)) {
+	if ((L.kind == K_DEPTH && !t->depth_bits) || (L.kind == K_STENCIL && !t->stencil_bits) ||
+	    (st->index_mode && L.kind == K_COLOR)) {
 		glf_error(st, GL_INVALID_OPERATION);
 		return;
 	}
@@ -987,7 +1005,15 @@ void glf_draw_pixels(struct gl_state *st, const struct gl_target *t, int32_t w, 
 		return;
 	}
 	unsigned kind = RASTER_PIXELS_COLOR;
-	if (L.kind == K_COLOR || L.kind == K_INDEX) {
+	if (st->index_mode && L.kind == K_INDEX) {      /* (indexes: shifted, offset and mapped, kept to 8 bits) */
+		for (int32_t j = 0; j < h; j++) {
+			const uint8_t *row = pixels + L.start + (size_t)j * L.row;
+			for (int32_t i = 0; i < w; i++) {
+				int64_t index = transfer_index(st, unpack_index(&L, row, i, &st->unpack), false);
+				texels[(size_t)j * (size_t)w + (size_t)i] = 0xFF000000u | ((uint32_t)index & 0xFF) << 16;
+			}
+		}
+	} else if (L.kind == K_COLOR || L.kind == K_INDEX) {
 		uint8_t *rgba = (uint8_t *)texels;
 		glf_unpack_rgba(st, &st->unpack, format, type, w, h, pixels, rgba, true);
 		for (size_t k = 0; k < (size_t)w * (size_t)h; k++) {
@@ -1046,10 +1072,13 @@ void glf_copy_pixels(struct gl_state *st, const struct gl_target *t, int32_t x, 
 			uint32_t *out = &texels[(size_t)j * (size_t)w + (size_t)i];
 			size_t k;
 			bool in = at(t, (int64_t)x + i, (int64_t)y + j, &k);
-			if (type == GL_COLOR) {
+			if (type == GL_COLOR && st->index_mode) {
+				int64_t idx = in ? (int64_t)(index_colors(st, t)[k] >> 16 & 255) : 0;
+				*out = 0xFF000000u | ((uint32_t)transfer_index(st, idx, false) & 0xFF) << 16;
+			} else if (type == GL_COLOR) {
 				uint8_t c[4] = { 0, 0, 0, 0 };
 				if (in)
-					color_at(t, k, c);
+					color_at(st, t, k, c);
 				if (transfer)
 					transfer_rgba(st, c);
 				*out = (uint32_t)c[3] << 24 | (uint32_t)c[0] << 16 | (uint32_t)c[1] << 8 | c[2];

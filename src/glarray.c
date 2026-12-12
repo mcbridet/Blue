@@ -308,7 +308,7 @@ void glf_array_values(const struct gl_state *st, int32_t i, struct gl_element *e
 		float *v = el->v[k];
 		v[0] = v[1] = v[2] = 0;
 		v[3] = 1;
-		if (k == GLF_ARRAY_INDEX || !has(&a[k], e))
+		if (!has(&a[k], e))
 			continue;
 		el->has |= 1u << k;
 		if (k == GLF_ARRAY_EDGE)
@@ -318,21 +318,29 @@ void glf_array_values(const struct gl_state *st, int32_t i, struct gl_element *e
 	}
 }
 
+/* The current attributes the arrays set for an element (glArrayElement's, but for the vertex itself) */
+static void set_current(struct gl_state *st, const struct gl_element *e)
+{
+	if (e->has >> GLF_ARRAY_EDGE & 1)
+		st->edge_flag = e->v[GLF_ARRAY_EDGE][0] != 0;
+	for (unsigned u = 0; u < GLF_TEXTURE_UNITS; u++)
+		if (e->has >> (GLF_ARRAY_TEX0 + u) & 1)
+			memcpy(st->tex[u], e->v[GLF_ARRAY_TEX0 + u], sizeof st->tex[u]);
+	if (e->has >> GLF_ARRAY_COLOR & 1)
+		memcpy(st->color, e->v[GLF_ARRAY_COLOR], sizeof st->color);
+	if (e->has >> GLF_ARRAY_SECONDARY & 1)
+		memcpy(st->secondary_color, e->v[GLF_ARRAY_SECONDARY], 3 * sizeof *st->secondary_color);
+	if (e->has >> GLF_ARRAY_INDEX & 1)
+		glf_index(st, e->v[GLF_ARRAY_INDEX][0]);
+	if (e->has >> GLF_ARRAY_NORMAL & 1)
+		memcpy(st->normal, e->v[GLF_ARRAY_NORMAL], sizeof st->normal);
+}
+
 void glf_array_element(struct gl_state *st, const struct gl_target *t, int32_t i)
 {
 	struct gl_element e;
 	glf_array_values(st, i, &e);
-	if (e.has >> GLF_ARRAY_EDGE & 1)
-		st->edge_flag = e.v[GLF_ARRAY_EDGE][0] != 0;
-	for (unsigned u = 0; u < GLF_TEXTURE_UNITS; u++)
-		if (e.has >> (GLF_ARRAY_TEX0 + u) & 1)
-			memcpy(st->tex[u], e.v[GLF_ARRAY_TEX0 + u], sizeof st->tex[u]);
-	if (e.has >> GLF_ARRAY_COLOR & 1)
-		memcpy(st->color, e.v[GLF_ARRAY_COLOR], sizeof st->color);
-	if (e.has >> GLF_ARRAY_SECONDARY & 1)
-		memcpy(st->secondary_color, e.v[GLF_ARRAY_SECONDARY], 3 * sizeof *st->secondary_color);
-	if (e.has >> GLF_ARRAY_NORMAL & 1)
-		memcpy(st->normal, e.v[GLF_ARRAY_NORMAL], sizeof st->normal);
+	set_current(st, &e);
 	if (e.has >> GLF_ARRAY_VERTEX & 1)
 		glf_vertex(st, t, e.v[GLF_ARRAY_VERTEX]);
 }
@@ -358,6 +366,68 @@ unsigned glf_index_size(uint32_t type)
 	return type == GL_UNSIGNED_BYTE ? 1 : type == GL_UNSIGNED_SHORT ? 2 : type == GL_UNSIGNED_INT ? 4 : 0;
 }
 
+/*
+ * glDrawElements' vertex cache: up to CACHE_SLOTS vertices (by index modulo that), transformed
+ * and shaded, for the indices that come again (meshes share each vertex among several triangles). A vertex
+ * depends on its element and the state alone, which don't change in a call, so a cached one is the
+ * transformed one bit for bit, provided that
+ * - each enabled array that has any elements has all of those the indices name (else an element not in it
+ *   leaves the attribute as the element before set it);
+ * - the vertex array has them (else no vertex is made); and
+ * - lighting doesn't track the color (the color material changes the material by each vertex's color).
+ * The current attributes end as the last element's, as drawing every element would leave them.
+ */
+#define CACHE_SLOTS 256
+
+static bool cacheable(const struct gl_state *st, uint32_t lo, uint32_t hi)
+{
+	for (unsigned k = 0; k < GLF_ARRAYS; k++) {
+		const struct gl_array *a = &st->arrays[k];
+		if (k == GLF_ARRAY_INDEX || !a->enabled || !a->data)
+			continue;
+		if (lo < a->first || hi - a->first >= a->count)
+			return false;
+	}
+	const struct gl_array *v = &st->arrays[GLF_ARRAY_VERTEX];
+	return v->enabled && v->data &&
+	       !(st->caps[GLF_CAP_LIGHTING] && st->caps[GLF_CAP_COLOR_MATERIAL] && st->arrays[GLF_ARRAY_COLOR].enabled &&
+		 st->arrays[GLF_ARRAY_COLOR].data);
+}
+
+static void draw_cached(struct gl_state *st, const struct gl_target *t, int32_t count, unsigned size,
+			const uint8_t *indices, uint32_t range)
+{
+	uint32_t slots = 1;                     /* (a power of two, no more than the indices span: no clashes if they all fit) */
+	while (slots < range && slots < CACHE_SLOTS)
+		slots <<= 1;
+	uint32_t tag[CACHE_SLOTS];
+	struct gl_vertex vertex[CACHE_SLOTS];
+	for (uint32_t k = 0; k < slots; k++)
+		tag[k] = UINT32_MAX;
+	int32_t last = -1;
+	for (int32_t k = 0; k < count; k++) {
+		const uint8_t *p = indices + (size_t)k * size;
+		uint32_t i = size == 1 ? p[0] : size == 2 ? be16(p) : be32(p);
+		if (i > INT32_MAX)
+			continue;
+		uint32_t c = i & (slots - 1);
+		if (tag[c] != i) {
+			struct gl_element e;
+			glf_array_values(st, (int32_t)i, &e);
+			set_current(st, &e);
+			glf_transform(st, e.v[GLF_ARRAY_VERTEX], &vertex[c]);
+			tag[c] = i;
+		}
+		glf_assemble(st, t, &vertex[c]);
+		last = (int32_t)i;
+	}
+	if (last >= 0) {
+		struct gl_element e;
+		glf_array_values(st, last, &e);
+		set_current(st, &e);
+	}
+}
+
 void glf_draw_elements(struct gl_state *st, const struct gl_target *t, uint32_t mode, int32_t count, uint32_t type,
 		       const uint8_t *indices)
 {
@@ -371,11 +441,22 @@ void glf_draw_elements(struct gl_state *st, const struct gl_target *t, uint32_t 
 		return;
 	}
 	glf_begin(st, mode);
-	for (int32_t k = 0; k < count && indices; k++) {
+	uint32_t lo = UINT32_MAX, hi = 0;
+	for (int32_t k = 0; k < count && indices && count > 3; k++) {
 		const uint8_t *p = indices + (size_t)k * size;
 		uint32_t i = size == 1 ? p[0] : size == 2 ? be16(p) : be32(p);
-		if (i <= INT32_MAX)
-			glf_array_element(st, t, (int32_t)i);
+		lo = i < lo ? i : lo;
+		hi = i > hi ? i : hi;
+	}
+	if (indices && count > 3 && cacheable(st, lo, hi)) {
+		draw_cached(st, t, count, size, indices, hi - lo + 1);
+	} else {
+		for (int32_t k = 0; k < count && indices; k++) {
+			const uint8_t *p = indices + (size_t)k * size;
+			uint32_t i = size == 1 ? p[0] : size == 2 ? be16(p) : be32(p);
+			if (i <= INT32_MAX)
+				glf_array_element(st, t, (int32_t)i);
+		}
 	}
 	glf_end(st, t);
 }

@@ -16,11 +16,15 @@
  * values, normals and current values. The line stipple's counter, the
  * polygon stipple through the pixel store, logic ops' state, the
  * accumulation buffer; Apple's specular vector, the LOD bias's state,
- * combine's, the LOD range into the raster state.
+ * combine's, the LOD range into the raster state. Polygon smoothing, the
+ * auxiliary buffers (glDrawBuffer, glReadBuffer, drawing, copying and
+ * accumulating through them) and colour index mode (the state, the mask and
+ * logic operation, shading, fog, lighting, index pixels, feedback).
  */
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 #include "../src/glfront.h"
 #include "test.h"
@@ -38,12 +42,12 @@ static void start(void)
 		surface_free(&surf);
 	if (st.names)
 		glf_detach(&st, NULL);
-	CHECK(surface_init(&surf, W, H, NULL));
+	CHECK(surface_init_aux(&surf, W, H, NULL, 2));
 	glf_init(&st);
 	CHECK(glf_attach(&st, NULL));
 	glf_viewport(&st, 0, 0, W, H);
 	glf_scissor(&st, 0, 0, W, H);
-	target = (struct gl_target){ &surf, W, H, 24, 8, 8, 0 };
+	target = (struct gl_target){ &surf, W, H, 24, 8, 8, 0, 2, true };
 }
 
 /* Object coordinates as window coordinates (x right, y up, z 0 in the middle of the depth range) */
@@ -1167,6 +1171,450 @@ static void test_polygons(void)
 	CHECK(near(cmd(ncmds() - 1)->v[0].z, 0.5f + 2.0f / 128, 1e-6f));
 }
 
+/*
+ * Polygon smoothing: triangles (each of a quad's or polygon's fan) are drawn
+ * smooth, the coverage in alpha: blended by GL_SRC_ALPHA_SATURATE and
+ * GL_ONE a polygon's pixels sum to its coverage, a quad's diagonal too;
+ * outlined polygons' lines and points follow their own smoothing
+ */
+static void test_polygon_smooth(void)
+{
+	start();
+	ortho();
+	color(1, 1, 1);
+	CHECK_EQ(glf_is_enabled(&st, GL_POLYGON_SMOOTH), 0);
+	glf_begin(&st, GL_TRIANGLES);
+	vertex(4.3f, 4.2f, 0);
+	vertex(20.6f, 4.2f, 0);
+	vertex(4.3f, 20.7f, 0);
+	glf_end(&st, &target);
+	CHECK(commands(RASTER_CMD_TRIANGLE) == 1 &&
+	      !surf.batch[surf.rec].states[cmd(0)->state].smooth);
+	CHECK(glf_enable(&st, GL_POLYGON_SMOOTH, true));
+	CHECK_EQ(glf_is_enabled(&st, GL_POLYGON_SMOOTH), 1);
+	glf_begin(&st, GL_QUADS);
+	vertex(24.3f, 4.2f, 0);
+	vertex(40.6f, 4.2f, 0);
+	vertex(40.6f, 20.7f, 0);
+	vertex(24.3f, 20.7f, 0);
+	glf_end(&st, &target);
+	CHECK_EQ(commands(RASTER_CMD_TRIANGLE), 3);
+	CHECK(surf.batch[surf.rec].states[cmd(1)->state].smooth && surf.batch[surf.rec].states[cmd(2)->state].smooth);
+	glf_polygon_mode(&st, GL_FRONT_AND_BACK, GL_LINE);
+	glf_begin(&st, GL_TRIANGLES);
+	vertex(44.3f, 4.2f, 0);
+	vertex(60.6f, 4.2f, 0);
+	vertex(44.3f, 20.7f, 0);
+	glf_end(&st, &target);
+	CHECK_EQ(commands(RASTER_CMD_LINE), 3);
+	for (unsigned k = 0; k < ncmds(); k++)
+		CHECK(cmd(k)->kind != RASTER_CMD_LINE || !surf.batch[surf.rec].states[cmd(k)->state].smooth);
+	glf_polygon_mode(&st, GL_FRONT_AND_BACK, GL_FILL);
+	drawn();
+
+	/* the pixels: a rectangle's edges at 10.25 and 30.25 across, 5.5 and 20.75 up, and a square on the diagonal */
+	glf_clear(&st, &target, GL_COLOR_BUFFER_BIT);
+	glf_enable(&st, GL_BLEND, true);
+	glf_blend_func(&st, GL_SRC_ALPHA_SATURATE, GL_ONE);
+	glf_begin(&st, GL_QUADS);
+	vertex(10.25f, 5.5f, 0);
+	vertex(30.25f, 5.5f, 0);
+	vertex(30.25f, 20.75f, 0);
+	vertex(10.25f, 20.75f, 0);
+	glf_end(&st, &target);
+	glf_begin(&st, GL_POLYGON);
+	vertex(34, 4, 0);
+	vertex(54, 4, 0);
+	vertex(54, 24, 0);
+	vertex(34, 24, 0);
+	glf_end(&st, &target);
+	drawn();
+	CHECK(rgb_near(pixel(20, 10), 255, 255, 255));
+	CHECK(rgb_near(pixel(10, 10), 191, 191, 191));                  /* (3/4) */
+	CHECK(rgb_near(pixel(30, 10), 64, 64, 64));                     /* (1/4, its center outside) */
+	CHECK(rgb_near(pixel(20, 5), 128, 128, 128));                   /* (1/2) */
+	CHECK(rgb_near(pixel(20, 20), 191, 191, 191));
+	CHECK(rgb_near(pixel(10, 5), 96, 96, 96));                      /* (3/4 of 1/2) */
+	CHECK(pixel(20, 4) == 0 && pixel(9, 10) == 0 && pixel(31, 10) == 0 && pixel(20, 21) == 0);
+	unsigned wrong = 0;
+	for (int y = 0; y < H; y++)
+		for (int x = 34; x < 54; x++)                           /* (the diagonal's pixels as whole as the rest) */
+			wrong += !rgb_near(pixel(x, y), y >= 4 && y < 24 ? 255 : 0, y >= 4 && y < 24 ? 255 : 0,
+					   y >= 4 && y < 24 ? 255 : 0);
+	CHECK_EQ(wrong, 0);
+	/* with the usual blend, the diagonal is where the two triangles' coverages compose rather than add */
+	glf_blend_func(&st, GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+	glf_clear(&st, &target, GL_COLOR_BUFFER_BIT);
+	glf_begin(&st, GL_QUADS);
+	vertex(34, 4, 0);
+	vertex(54, 4, 0);
+	vertex(54, 24, 0);
+	vertex(34, 24, 0);
+	glf_end(&st, &target);
+	drawn();
+	CHECK(rgb_near(pixel(40, 10), 255, 255, 255));
+	unsigned seam = pixel(40, 17) >> 8 & 255;                       /* (x + y = 57: on the diagonal) */
+	CHECK(seam < 255 && seam > 128);                                /* (1 - 1/2 x 1/2: its seam) */
+}
+
+/*
+ * The auxiliary buffers: glDrawBuffer and glReadBuffer, their errors and
+ * state; drawing and clearing into one (depth and stencil shared with the
+ * color's), reading, copying and accumulating from one, GL_NONE
+ */
+static void test_aux(void)
+{
+	start();
+	ortho();
+	double v[4];
+	CHECK(st.draw_buffer == GL_BACK && st.read_buffer == GL_BACK);
+	CHECK_EQ(glf_get(&st, 0x0C01, v), 1);                   /* GL_DRAW_BUFFER */
+	CHECK_EQ(v[0], GL_BACK);
+	glf_draw_buffer(&st, &target, 0x1234);
+	CHECK_EQ(error(), GL_INVALID_ENUM);
+	glf_draw_buffer(&st, &target, GL_AUX0 + 2);             /* (two of them) */
+	CHECK_EQ(error(), GL_INVALID_OPERATION);
+	glf_draw_buffer(&st, &target, GL_BACK_RIGHT);
+	CHECK_EQ(error(), GL_INVALID_OPERATION);
+	glf_read_buffer(&st, &target, 0);
+	CHECK_EQ(error(), GL_INVALID_ENUM);
+	glf_read_buffer(&st, &target, GL_FRONT_AND_BACK);
+	CHECK_EQ(error(), GL_INVALID_ENUM);
+	glf_read_buffer(&st, &target, GL_RIGHT);
+	CHECK_EQ(error(), GL_INVALID_OPERATION);
+	CHECK(st.draw_buffer == GL_BACK && st.read_buffer == GL_BACK);
+	struct gl_target single = target;
+	single.double_buffer = false;
+	glf_draw_buffer(&st, &single, GL_BACK);
+	CHECK_EQ(error(), GL_INVALID_OPERATION);
+	glf_draw_buffer(&st, &single, GL_FRONT);
+	glf_draw_buffer(&st, &target, GL_BACK);
+	CHECK_EQ(error(), GL_NO_ERROR);
+
+	/* the colors, and two auxiliary buffers: cleared, drawn in, the depth shared */
+	const float red[4] = { 1, 0, 0, 1 }, green[4] = { 0, 1, 0, 1 };
+	memcpy(st.clear_color, red, sizeof red);
+	glf_clear(&st, &target, GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+	glf_draw_buffer(&st, &target, GL_AUX0);
+	memcpy(st.clear_color, green, sizeof green);
+	glf_clear(&st, &target, GL_COLOR_BUFFER_BIT);
+	glf_enable(&st, GL_DEPTH_TEST, true);
+	color(0, 0, 1);
+	glf_begin(&st, GL_TRIANGLES);                           /* (in aux 0, at depth 0.5 where it passes) */
+	vertex(2, 2, 0);
+	vertex(30, 2, 0);
+	vertex(2, 30, 0);
+	glf_end(&st, &target);
+	glf_draw_buffer(&st, &target, GL_AUX0 + 1);
+	color(1, 1, 0);
+	glf_begin(&st, GL_TRIANGLES);                           /* (the same place, in aux 1: the depth test fails) */
+	vertex(2, 2, 0);
+	vertex(30, 2, 0);
+	vertex(2, 30, 0);
+	glf_end(&st, &target);
+	glf_depth_func(&st, GL_ALWAYS);
+	glf_begin(&st, GL_TRIANGLES);
+	vertex(34, 2, 0);
+	vertex(60, 2, 0);
+	vertex(34, 30, 0);
+	glf_end(&st, &target);
+	glf_draw_buffer(&st, &target, 0);                       /* (GL_NONE: nothing) */
+	glf_begin(&st, GL_TRIANGLES);
+	vertex(2, 34, 0);
+	vertex(30, 34, 0);
+	vertex(2, 46, 0);
+	glf_end(&st, &target);
+	glf_clear(&st, &target, GL_COLOR_BUFFER_BIT);
+	CHECK_EQ(error(), GL_NO_ERROR);
+	drawn();
+	surface_read_aux(&surf, 0);
+	surface_read_aux(&surf, 1);
+	CHECK_EQ(pixel(10, 10), 0xFFFF0000u);                   /* (the color buffer as it was) */
+	const size_t at = (size_t)(H - 1 - 10) * W + 10, other = (size_t)(H - 1 - 10) * W + 40;
+	CHECK_EQ(surf.target.aux[0][at], 0xFF0000FFu);
+	CHECK_EQ(surf.target.aux[0][(size_t)(H - 1 - 40) * W + 50], 0xFF00FF00u);      /* (cleared, not drawn on) */
+	CHECK_EQ(surf.target.aux[1][at], 0u);                   /* (never cleared: 0; the depth test failed) */
+	CHECK_EQ(surf.target.aux[1][other], 0xFFFFFF00u);
+	CHECK_EQ(surf.target.aux[0][other], 0xFF00FF00u);
+	CHECK_EQ(surf.target.aux[1][(size_t)(H - 1 - 36) * W + 5], 0u);                  /* (GL_NONE) */
+	CHECK_EQ(surf.target.aux[0][(size_t)(H - 1 - 36) * W + 5], 0xFF00FF00u);
+
+	/* reading: glReadBuffer's buffer */
+	uint8_t out[4];
+	glf_read_buffer(&st, &target, GL_AUX0);
+	glf_read_pixels(&st, &target, 10, 10, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, out);
+	CHECK(out[0] == 0 && out[1] == 0 && out[2] == 255 && out[3] == 255);
+	glf_read_buffer(&st, &target, GL_AUX0 + 1);
+	glf_read_pixels(&st, &target, 40, 10, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, out);
+	CHECK(out[0] == 255 && out[1] == 255 && out[2] == 0);
+	glf_read_buffer(&st, &target, GL_FRONT);
+	glf_read_pixels(&st, &target, 10, 10, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, out);
+	CHECK(out[0] == 255 && out[1] == 0 && out[2] == 0);
+
+	/* copying aux 0 into the colors, then accumulating aux 1 and returning it into aux 0 */
+	glf_draw_buffer(&st, &target, GL_BACK);
+	glf_read_buffer(&st, &target, GL_AUX0);
+	const float origin[4] = { 0, 0, 0, 1 };
+	glf_raster_pos(&st, origin);
+	glf_copy_pixels(&st, &target, 0, 0, W, H, GL_COLOR);
+	drawn();
+	CHECK_EQ(pixel(10, 10), 0xFF0000FFu);
+	CHECK_EQ(pixel(50, 40), 0xFF00FF00u);
+	target.accum_bits = 16;
+	glf_read_buffer(&st, &target, GL_AUX0 + 1);
+	glf_accum(&st, &target, GL_LOAD, 0.5f);
+	glf_draw_buffer(&st, &target, GL_AUX0);
+	glf_accum(&st, &target, GL_RETURN, 1);
+	drawn();
+	surface_read_aux(&surf, 0);
+	CHECK_EQ(surf.target.aux[0][other], 0x80808000u);       /* (aux 1 yellow, halved with its alpha, returned) */
+	CHECK_EQ(pixel(40, 10) & 0x00FFFFFFu, 0x00FF00u);      /* (the color buffer untouched by it) */
+	target.accum_bits = 0;
+
+	/* the attribute stack keeps both */
+	glf_push_attrib(&st, GL_COLOR_BUFFER_BIT | 0x20);      /* (GL_PIXEL_MODE_BIT: the read buffer) */
+	glf_draw_buffer(&st, &target, GL_BACK);
+	glf_read_buffer(&st, &target, GL_BACK);
+	glf_pop_attrib(&st);
+	CHECK(st.draw_buffer == GL_AUX0 && st.read_buffer == GL_AUX0 + 1);
+	/* and copying a context's state keeps the destination's buffers */
+	struct gl_state other_ctx;
+	glf_init(&other_ctx);
+	CHECK(glf_attach(&other_ctx, NULL));
+	other_ctx.draw_buffer = other_ctx.read_buffer = GL_FRONT;
+	glf_copy(&other_ctx, &st);
+	CHECK(other_ctx.draw_buffer == GL_FRONT && other_ctx.read_buffer == GL_FRONT);
+	glf_detach(&other_ctx, NULL);
+	/* a target without the buffer (the raster state's, a state copied in): drawn in the colors */
+	st.draw_buffer = GL_AUX0 + 1;
+	target.aux_buffers = 0;
+	st.raster_stale = true;
+	CHECK_EQ(glf_raster_state(&st, &target)->buffer, 0);
+	target.aux_buffers = 2;
+	st.raster_stale = true;
+	CHECK_EQ(glf_raster_state(&st, &target)->buffer, 2);
+}
+
+/*
+ * Color index mode: the state and its queries; the clear, the mask and the
+ * logic operation; flat and smooth indexes (wrapping at 256), fog, lighting
+ * by section 2.13.5; indexes through glDrawPixels, glReadPixels,
+ * glCopyPixels and glBitmap; what isn't done in it (blending, textures, the
+ * accumulation buffer, RGBA pixels)
+ */
+static unsigned idx(int x, int y)
+{
+	return pixel(x, y) >> 16 & 255;
+}
+
+static void tri_at(float x, float y, float size)
+{
+	glf_begin(&st, GL_TRIANGLES);
+	vertex(x, y, 0);
+	vertex(x + size, y, 0);
+	vertex(x, y + size, 0);
+	glf_end(&st, &target);
+}
+
+static void test_index(void)
+{
+	start();
+	ortho();
+	st.index_mode = true;
+	target.alpha_bits = 0;
+	double v[4];
+	CHECK_EQ(glf_get(&st, 0x0C30, v), 1);                   /* GL_INDEX_MODE */
+	CHECK_EQ(v[0], 1);
+	CHECK(glf_get(&st, 0x0C31, v) == 1 && v[0] == 0);       /* GL_RGBA_MODE */
+	CHECK(glf_get(&st, 0x0D51, v) == 1 && v[0] == 8);       /* GL_INDEX_BITS */
+	CHECK(glf_get(&st, 0x0C21, v) == 1 && v[0] == (double)0xFFFFFFFFu);        /* GL_INDEX_WRITEMASK */
+	glf_index(&st, 3.5f);
+	glf_clear_index(&st, 9);
+	CHECK(glf_get(&st, 0x0B01, v) == 1 && v[0] == 3.5);     /* GL_CURRENT_INDEX */
+	CHECK(glf_get(&st, 0x0C20, v) == 1 && v[0] == 9);       /* GL_INDEX_CLEAR_VALUE */
+	/* a clear to the index, and a triangle of another: the colors (glColor) aren't what's drawn */
+	glf_clear(&st, &target, GL_COLOR_BUFFER_BIT);
+	glf_index(&st, 40);
+	color(1, 0.5f, 0.25f);
+	tri_at(4.3f, 4.2f, 30);
+	drawn();
+	CHECK_EQ(idx(60, 40), 9);
+	CHECK_EQ(idx(6, 6), 40);
+	CHECK_EQ(pixel(6, 6) & 0x0000FFFFu, 0);
+	/* smooth indexes, rounded to the nearest: 0 to 100 across (and flat: the last vertex's) */
+	glf_index_mask(&st, 0xFFFFFFFFu);
+	glf_begin(&st, GL_TRIANGLES);
+	glf_index(&st, 0);
+	vertex(34, 2, 0);
+	glf_index(&st, 100);
+	vertex(64, 2, 0);
+	glf_index(&st, 100);
+	vertex(34, 30, 0);
+	glf_end(&st, &target);
+	drawn();
+	CHECK(idx(49, 3) >= 56 && idx(49, 3) <= 58);
+	glf_shade_model(&st, GL_FLAT);
+	glf_begin(&st, GL_TRIANGLES);
+	glf_index(&st, 0);
+	vertex(34, 34, 0);
+	glf_index(&st, 77);
+	vertex(64, 34, 0);
+	glf_index(&st, 21);
+	vertex(34, 44, 0);
+	glf_end(&st, &target);
+	drawn();
+	CHECK_EQ(idx(40, 36), 21);
+	glf_shade_model(&st, GL_SMOOTH);
+	/* indexes wrap in 8 bits (the integer part); no blending, texturing or alpha test in the raster state */
+	glf_index(&st, 300.4f);
+	tri_at(4.3f, 34.2f, 9);
+	glf_enable(&st, GL_BLEND, true);
+	glf_enable(&st, GL_ALPHA_TEST, true);
+	glf_enable(&st, GL_TEXTURE_2D, true);
+	const struct raster_state *rs = glf_raster_state(&st, &target);
+	CHECK(rs->blend == RASTER_BLEND_NONE && rs->alpha_test == RASTER_ALPHA_NONE && !rs->stages &&
+	      rs->color_keep == 0xFF00FFFFu);
+	glf_enable(&st, GL_BLEND, false);
+	glf_enable(&st, GL_ALPHA_TEST, false);
+	glf_enable(&st, GL_TEXTURE_2D, false);
+	drawn();
+	CHECK_EQ(idx(5, 36), 44);
+
+	/* the mask: only its bits change; a clear honours it; masked out entirely, nothing does */
+	glf_clear_index(&st, 0xF5);
+	glf_index_mask(&st, 0xFF);
+	glf_clear(&st, &target, GL_COLOR_BUFFER_BIT);
+	glf_index_mask(&st, 0x0F);
+	glf_index(&st, 0x3A);
+	tri_at(4.3f, 4.2f, 30);
+	glf_clear_index(&st, 0x1B);
+	glf_scissor(&st, 40, 0, 24, 24);
+	glf_enable(&st, GL_SCISSOR_TEST, true);
+	glf_clear(&st, &target, GL_COLOR_BUFFER_BIT);
+	glf_enable(&st, GL_SCISSOR_TEST, false);
+	glf_index_mask(&st, 0);
+	tri_at(34.3f, 30.2f, 20);
+	drawn();
+	CHECK_EQ(idx(6, 6), 0xFA);                              /* (the high nibble of 0xF5 and the low of 0x3A) */
+	CHECK_EQ(idx(60, 40), 0xF5);
+	CHECK_EQ(idx(60, 10), 0xFB);                            /* (cleared in the scissor box: 0x1B's low nibble) */
+	CHECK_EQ(idx(40, 35), 0xF5);                            /* (nothing written) */
+	CHECK_EQ(glf_raster_state(&st, &target)->color_keep, 0xFFFFFFFFu);
+	glf_index_mask(&st, 0x0F);
+	CHECK_EQ(glf_raster_state(&st, &target)->color_keep, 0xFFF0FFFFu);      /* (the high nibble kept) */
+
+	/* the logic operation (INDEX_LOGIC_OP, not COLOR_LOGIC_OP's), XOR here */
+	glf_index_mask(&st, 0xFF);
+	glf_clear_index(&st, 0xF0);
+	glf_clear(&st, &target, GL_COLOR_BUFFER_BIT);
+	glf_logic_op(&st, 0x1506);                              /* GL_XOR */
+	glf_enable(&st, GL_COLOR_LOGIC_OP, true);
+	glf_index(&st, 0x0F);
+	tri_at(4.3f, 4.2f, 20);
+	glf_enable(&st, GL_COLOR_LOGIC_OP, false);
+	glf_enable(&st, GL_INDEX_LOGIC_OP, true);
+	tri_at(34.3f, 4.2f, 20);
+	glf_enable(&st, GL_INDEX_LOGIC_OP, false);
+	drawn();
+	CHECK_EQ(idx(6, 6), 0x0F);                              /* (copied: the color logic op isn't an index's) */
+	CHECK_EQ(idx(36, 6), 0xFF);
+	glf_logic_op(&st, GL_COPY);
+
+	/* fog: the index toward the fog's (an eye-space distance of 0 in -4 to 4: half) */
+	glf_clear_index(&st, 0);
+	glf_clear(&st, &target, GL_COLOR_BUFFER_BIT);
+	const float linear[1] = { (float)GL_LINEAR }, start[1] = { -4 }, end[1] = { 4 }, fog_index[1] = { 200 };
+	glf_fog(&st, GL_FOG_MODE, linear);
+	glf_fog(&st, GL_FOG_START, start);
+	glf_fog(&st, GL_FOG_END, end);
+	glf_fog(&st, GL_FOG_INDEX, fog_index);
+	CHECK(glf_get(&st, GL_FOG_INDEX, v) == 1 && v[0] == 200);
+	glf_enable(&st, GL_FOG, true);
+	glf_index(&st, 100);
+	tri_at(4.3f, 4.2f, 20);
+	glf_enable(&st, GL_FOG, false);
+	drawn();
+	CHECK(idx(6, 6) >= 149 && idx(6, 6) <= 151);
+
+	/* lighting: a_m + d (1 - s') (d_m - a_m) + s' (s_m - a_m), at most s_m: here s is 0 (no specular light) */
+	struct gl_vertex vx;
+	const float indexes[3] = { 10, 100, 200 }, none[4] = { 0, 0, 0, 1 }, lit[3] = { 0, 0.6f, 0.8f };
+	glf_enable(&st, GL_LIGHTING, true);
+	glf_enable(&st, GL_LIGHT0, true);
+	glf_material(&st, GL_FRONT_AND_BACK, GL_COLOR_INDEXES, indexes);
+	glf_light(&st, GL_LIGHT0, GL_SPECULAR, none);
+	memcpy(st.normal, lit, sizeof lit);
+	shade_at(0, 0, 0, &vx);
+	CHECK(near(vx.color[0][0] * 255, 10 + 0.8f * 90, 1e-3f) && vx.color[0][1] == 0 && vx.color[0][3] == 1);
+	CHECK(glf_get_material(&st, GL_FRONT, GL_COLOR_INDEXES, v) == 3 && v[0] == 10 && v[1] == 100 && v[2] == 200);
+	/* the light's luminance (.3, .59, .11) and a specular term (n.h = 1 for n toward the light and the eye) */
+	const float tint[4] = { 1, 0, 0, 1 }, shine[1] = { 1 };
+	glf_light(&st, GL_LIGHT0, GL_DIFFUSE, tint);
+	glf_light(&st, GL_LIGHT0, GL_SPECULAR, tint);
+	glf_material(&st, GL_FRONT_AND_BACK, GL_SHININESS, shine);
+	st.normal[1] = 0;
+	st.normal[2] = 1;
+	shade_at(0, 0, 0, &vx);                                 /* (s = .3, d = .3: 10 + .3 * .7 * 90 + .3 * 190) */
+	CHECK(near(vx.color[0][0] * 255, 10 + 0.3f * 0.7f * 90 + 0.3f * 190, 1e-2f));
+	glf_light(&st, GL_LIGHT0, GL_SPECULAR, (const float[4]){ 1, 1, 1, 1 });   /* (s = 1: the specular index) */
+	shade_at(0, 0, 0, &vx);
+	CHECK(near(vx.color[0][0] * 255, 200, 1e-2f));
+	glf_enable(&st, GL_LIGHTING, false);
+
+	/* pixels: indexes drawn, read, copied and as a bitmap's color; RGBA ones are errors */
+	glf_clear_index(&st, 0);
+	glf_clear(&st, &target, GL_COLOR_BUFFER_BIT);
+	static const uint8_t image[8] = { 1, 2, 0, 0, 250, 77, 0, 0 };         /* (rows of 4 bytes) */
+	const float at[4] = { 10, 10, 0, 1 };
+	glf_raster_pos(&st, at);
+	glf_draw_pixels(&st, &target, 2, 2, GL_COLOR_INDEX, GL_UNSIGNED_BYTE, image);
+	glf_draw_pixels(&st, &target, 2, 2, GL_RGBA, GL_UNSIGNED_BYTE, image);
+	CHECK_EQ(error(), GL_INVALID_OPERATION);
+	CHECK_EQ(error(), GL_NO_ERROR);
+	drawn();
+	CHECK(idx(10, 10) == 1 && idx(11, 10) == 2 && idx(10, 11) == 250 && idx(11, 11) == 77);
+	uint8_t out[8] = { 0 };
+	glf_read_pixels(&st, &target, 10, 10, 2, 2, GL_COLOR_INDEX, GL_UNSIGNED_BYTE, out);
+	CHECK(out[0] == 1 && out[1] == 2 && out[4] == 250 && out[5] == 77);
+	glf_read_pixels(&st, &target, 10, 10, 2, 2, GL_RGBA, GL_UNSIGNED_BYTE, out);
+	CHECK_EQ(error(), GL_INVALID_OPERATION);
+	glf_pixel_transfer(&st, 0x0D12, 2);                     /* GL_INDEX_SHIFT */
+	glf_pixel_transfer(&st, 0x0D13, 5);                     /* GL_INDEX_OFFSET */
+	glf_raster_pos(&st, (const float[4]){ 20, 10, 0, 1 });
+	glf_copy_pixels(&st, &target, 10, 10, 2, 2, GL_COLOR);
+	glf_pixel_transfer(&st, 0x0D12, 0);
+	glf_pixel_transfer(&st, 0x0D13, 0);
+	glf_index(&st, 99);
+	glf_raster_pos(&st, (const float[4]){ 30, 10, 0, 1 });
+	static const uint8_t bits[1] = { 0x80 };
+	glf_pixel_store(&st, 0x0CF5, 1);
+	glf_bitmap(&st, &target, 1, 1, 0, 0, 0, 0, bits);
+	glf_pixel_store(&st, 0x0CF5, 4);
+	drawn();
+	CHECK(idx(20, 10) == 9 && idx(21, 10) == 13);           /* (shifted left by 2, plus 5; kept to 8 bits) */
+	CHECK(idx(20, 11) == (5 + 4 * 250 & 255) && idx(21, 11) == (5 + 4 * 77 & 255));
+	CHECK_EQ(idx(30, 10), 99);
+	/* an accumulation buffer isn't for indexes */
+	target.accum_bits = 8;
+	glf_accum(&st, &target, GL_LOAD, 1);
+	CHECK_EQ(error(), GL_INVALID_OPERATION);
+	target.accum_bits = 0;
+
+	/* the attribute stack: the index, the clear index and the mask (color buffer), the fog index */
+	glf_push_attrib(&st, 0x1 | GL_COLOR_BUFFER_BIT | 0x80);
+	glf_index(&st, 1);
+	glf_clear_index(&st, 2);
+	glf_index_mask(&st, 3);
+	glf_fog(&st, GL_FOG_INDEX, (const float[1]){ 4 });
+	glf_pop_attrib(&st);
+	CHECK(st.index == 99 && st.clear_index == 0 && st.index_mask == 0xFF && st.fog_index == 200);
+	/* RGBA mode: indexes are no color there (reading them is an error, as before) */
+	st.index_mode = false;
+	glf_read_pixels(&st, &target, 10, 10, 2, 2, GL_COLOR_INDEX, GL_UNSIGNED_BYTE, out);
+	CHECK_EQ(error(), GL_INVALID_OPERATION);
+	CHECK(glf_get(&st, 0x0C31, v) == 1 && v[0] == 1);
+}
+
 static void test_stencil_state(void)
 {
 	start();
@@ -1624,6 +2072,25 @@ static float word_float(uint32_t w)
 	memcpy(&f, &w, 4);
 	return f;
 }
+
+/* Feedback in color index mode: a color is one value, the index */
+static void test_index_feedback(void)
+{
+	start();
+	ortho();
+	st.index_mode = true;
+	const uint32_t *w;
+	size_t n;
+	glf_feedback_buffer(&st, 64, 0x0602, 0x3000);           /* GL_3D_COLOR */
+	CHECK_EQ(render_mode(GL_FEEDBACK, &w, &n), 0);
+	glf_index(&st, 77);
+	glf_begin(&st, GL_POINTS);
+	vertex(5, 6, 0);
+	glf_end(&st, &target);
+	CHECK_EQ(render_mode(GL_RENDER, &w, &n), 5);            /* (GL_POINT_TOKEN, x, y, z, index) */
+	CHECK(w[0] != 0 && word_float(w[1]) == 5 && word_float(w[2]) == 6 && word_float(w[4]) == 77);
+}
+
 
 static void test_select_feedback(void)
 {
@@ -2259,6 +2726,289 @@ static void test_lod_range_state(void)
 	CHECK_EQ(error(), GL_NO_ERROR);
 }
 
+
+/*
+ * glDrawElements' vertex cache: the same commands as glArrayElement for each index, bit for bit, and the same
+ * current attributes and material afterwards, in each mode and in states that make a vertex's shading differ
+ * (lighting, generated coordinates, fog, a clip plane, flat shading); transformed only once an index,
+ * and not at all cached where the arrays don't have every element, or the color material tracks the colors
+ */
+enum { VC_GRID = 5, VC_VERTS = VC_GRID * VC_GRID, VC_MAX_INDICES = 200 };
+static uint8_t vc_xyz[VC_VERTS * 12], vc_normal[VC_VERTS * 12], vc_color[VC_VERTS * 4], vc_tex[2][VC_VERTS * 8];
+
+struct vc_result {
+	unsigned n;
+	struct raster_cmd cmds[2 * VC_MAX_INDICES];
+	struct raster_state state[2];
+	float color[4], normal[3], tex[2][4];
+	struct gl_material material[2];
+	unsigned long transformed;
+	uint32_t error;
+};
+
+static void vc_draw(struct vc_result *r, uint32_t mode, const uint8_t *indices, int32_t count, bool cached)
+{
+	static const float start_color[4] = { 0.3f, 0.6f, 0.9f, 1 }, start_tex[4] = { 0.25f, 0.5f, 0, 1 };
+	memcpy(st.color, start_color, sizeof st.color);
+	memcpy(st.tex[0], start_tex, sizeof start_tex);
+	memcpy(st.tex[1], start_tex, sizeof start_tex);
+	unsigned long before = st.transformed;
+	CHECK_EQ(error(), GL_NO_ERROR);
+	if (cached) {
+		glf_draw_elements(&st, &target, mode, count, GL_UNSIGNED_SHORT, indices);
+	} else {
+		glf_begin(&st, mode);
+		for (int32_t k = 0; k < count; k++)
+			glf_array_element(&st, &target, (int32_t)((unsigned)indices[2 * k] << 8 | indices[2 * k + 1]));
+		glf_end(&st, &target);
+	}
+	r->transformed = st.transformed - before;
+	r->n = ncmds();
+	CHECK(r->n <= sizeof r->cmds / sizeof r->cmds[0]);
+	memcpy(r->cmds, cmd(0), r->n * sizeof r->cmds[0]);
+	memcpy(r->state, surf.batch[surf.rec].states, sizeof r->state);
+	memcpy(r->color, st.color, sizeof r->color);
+	memcpy(r->normal, st.normal, sizeof r->normal);
+	memcpy(r->tex, st.tex, sizeof r->tex);
+	memcpy(r->material, st.material, sizeof r->material);
+	r->error = error();
+	drawn();
+}
+
+static void vc_setup(void)
+{
+	start();
+	glf_matrix_mode(&st, GL_PROJECTION);
+	glf_identity(&st);
+	glf_frustum(&st, -1, 1, -0.75, 0.75, 1, 100);
+	glf_matrix_mode(&st, GL_MODELVIEW);
+	glf_identity(&st);
+	glf_translate(&st, -0.25f, -0.2f, -2);
+	glf_rotate(&st, 20, 1, 1, 0);
+	for (unsigned j = 0; j < VC_GRID; j++)
+		for (unsigned i = 0; i < VC_GRID; i++) {
+			unsigned k = j * VC_GRID + i;
+			put_float(vc_xyz + 12 * k, (float)i / 4);
+			put_float(vc_xyz + 12 * k + 4, (float)j / 4);
+			put_float(vc_xyz + 12 * k + 8, 0.1f * (float)((i * j) % 3));
+			put_float(vc_normal + 12 * k, 0.3f * (float)i - 0.5f);
+			put_float(vc_normal + 12 * k + 4, 0.2f * (float)j - 0.3f);
+			put_float(vc_normal + 12 * k + 8, 0.8f + 0.05f * (float)k);
+			vc_color[4 * k] = (uint8_t)(10 * k);
+			vc_color[4 * k + 1] = (uint8_t)(255 - 9 * k);
+			vc_color[4 * k + 2] = (uint8_t)(100 + 5 * k);
+			vc_color[4 * k + 3] = (uint8_t)(255 - 3 * k);
+			for (unsigned u = 0; u < 2; u++) {
+				put_float(vc_tex[u] + 8 * k, (float)(u ? j : i) / 4);
+				put_float(vc_tex[u] + 8 * k + 4, (float)(u ? i : j) / 4);
+			}
+		}
+	st.arrays[GLF_ARRAY_VERTEX] = (struct gl_array){ true, 3, 0, GL_FLOAT, 0, vc_xyz, 0, VC_VERTS };
+	st.arrays[GLF_ARRAY_NORMAL] = (struct gl_array){ true, 3, 0, GL_FLOAT, 0, vc_normal, 0, VC_VERTS };
+	st.arrays[GLF_ARRAY_COLOR] = (struct gl_array){ true, 4, 0, GL_UNSIGNED_BYTE, 0, vc_color, 0, VC_VERTS };
+	st.arrays[GLF_ARRAY_TEX0] = (struct gl_array){ true, 2, 0, GL_FLOAT, 0, vc_tex[0], 0, VC_VERTS };
+	st.arrays[GLF_ARRAY_TEX0 + 1] = (struct gl_array){ true, 2, 0, GL_FLOAT, 0, vc_tex[1], 0, VC_VERTS };
+	glf_depth_mask(&st, true);
+}
+
+static unsigned vc_commands;
+
+/* Draws the grid's quads as indices (arranged for the mode) both ways, and compares: true if they came out the same */
+static bool vc_same(uint32_t mode, const char *what, bool expect_cached)
+{
+	uint8_t indices[2 * VC_MAX_INDICES];
+	unsigned n = 0;
+	for (unsigned j = 0; j + 1 < VC_GRID; j++)
+		for (unsigned i = 0; i + 1 < VC_GRID; i++) {
+			unsigned a = j * VC_GRID + i, b = a + 1, c = a + VC_GRID, d = c + 1;
+			static const unsigned order[4][6] = { { 0, 1, 2, 2, 1, 3 }, { 0, 1, 2, 3, 0, 1 },
+							      { 0, 1, 2, 3, 3, 3 }, { 0, 1, 3, 2, 0, 1 } };
+			const unsigned quad[4] = { a, c, b, d };
+			const unsigned *o = order[mode == GL_QUADS ? 3 : mode == GL_TRIANGLE_FAN ? 2 : mode == GL_TRIANGLE_STRIP ? 1 : 0];
+			for (unsigned q = 0; q < (mode == GL_QUADS ? 4u : 6u); q++, n++) {
+				indices[2 * n] = (uint8_t)(quad[o[q]] >> 8);
+				indices[2 * n + 1] = (uint8_t)quad[o[q]];
+			}
+		}
+	static struct vc_result ref, got;
+	vc_draw(&ref, mode, indices, (int32_t)n, false);
+	vc_draw(&got, mode, indices, (int32_t)n, true);
+	bool same = ref.n == got.n && !memcmp(ref.cmds, got.cmds, ref.n * sizeof ref.cmds[0]) &&
+		    !memcmp(ref.state, got.state, sizeof ref.state) && !memcmp(ref.color, got.color, sizeof ref.color) &&
+		    !memcmp(ref.normal, got.normal, sizeof ref.normal) && !memcmp(ref.tex, got.tex, sizeof ref.tex) &&
+		    !memcmp(ref.material, got.material, sizeof ref.material) && ref.error == got.error;
+	if (!same)
+		fprintf(stderr, "vertex cache: %s, mode %u: %u commands, then %u\n", what, mode, ref.n, got.n);
+	CHECK(same);
+	vc_commands += ref.n;
+	CHECK(expect_cached ? got.transformed < ref.transformed : got.transformed == ref.transformed);
+	return same;
+}
+
+static void vc_modes(const char *what, bool expect_cached)
+{
+	static const uint32_t modes[] = { GL_TRIANGLES, GL_TRIANGLE_STRIP, GL_TRIANGLE_FAN, GL_QUADS };
+	for (unsigned m = 0; m < sizeof modes / sizeof modes[0]; m++)
+		vc_same(modes[m], what, expect_cached);
+}
+
+static void test_vertex_cache(void)
+{
+	vc_setup();
+	vc_modes("arrays", true);
+	glf_shade_model(&st, GL_FLAT);
+	vc_modes("flat", true);
+	glf_shade_model(&st, GL_SMOOTH);
+	glf_enable(&st, GL_CULL_FACE, true);
+	glf_cull_face(&st, GL_BACK);
+	vc_modes("culled", true);
+	glf_enable(&st, GL_CULL_FACE, false);
+	glf_enable(&st, GL_FOG, true);
+	glf_enable(&st, GL_CLIP_PLANE0, true);
+	const double plane[4] = { 1, 0.5, 0, -0.2 };
+	glf_clip_plane(&st, GL_CLIP_PLANE0, plane);
+	glf_enable(&st, GL_TEXTURE_GEN_S, true);
+	vc_modes("fog, a clip plane, generated coordinates", true);
+	glf_enable(&st, GL_TEXTURE_GEN_S, false);
+	glf_enable(&st, GL_CLIP_PLANE0, false);
+	glf_enable(&st, GL_FOG, false);
+	/* lit with the normals from the array; the cache works as the colors don't change the material */
+	glf_enable(&st, GL_LIGHTING, true);
+	glf_enable(&st, GL_LIGHT0, true);
+	vc_modes("lit", true);
+	glf_color_material(&st, GL_FRONT_AND_BACK, GL_AMBIENT_AND_DIFFUSE);
+	st.arrays[GLF_ARRAY_COLOR].enabled = false;
+	glf_enable(&st, GL_COLOR_MATERIAL, true);
+	vc_modes("lit, color material, one color", true);
+	/* ... and not when each vertex's color goes to the material */
+	st.arrays[GLF_ARRAY_COLOR].enabled = true;
+	vc_modes("lit, color material tracking the array", false);
+	glf_enable(&st, GL_COLOR_MATERIAL, false);
+	glf_enable(&st, GL_LIGHTING, false);
+	/* an array without every element the indices name: the elements it lacks leave the attribute as it was */
+	st.arrays[GLF_ARRAY_COLOR].count = VC_VERTS - 6;
+	vc_modes("a short color array", false);
+	st.arrays[GLF_ARRAY_COLOR].count = VC_VERTS;
+	st.arrays[GLF_ARRAY_NORMAL].data = NULL;
+	vc_modes("no normals", true);
+	st.arrays[GLF_ARRAY_VERTEX].count = VC_VERTS - 3;
+	vc_same(GL_TRIANGLES, "no vertex array", false);
+	CHECK(vc_commands > 1000);
+	CHECK_EQ(error(), GL_NO_ERROR);
+}
+
+/*
+ * BLUE_GL_BENCH=1: glDrawElements' cost a vertex, speed rather than a test. Meshes as Quake III draws them
+ * (separate arrays of positions, bytes of colors and two units' texture coordinates, a perspective view), each
+ * drawn many times: a curved patch (a grid of quads, each vertex used six times), and brush faces (two
+ * triangles on four vertices). "Vertex work" is all the call does but for assembling triangles
+ * (nothing drawn: every channel masked), "culled" takes them through projection and culling too.
+ */
+static double bench_ms(void (*draw)(void), unsigned reps)
+{
+	double best = 1e30;
+	for (int run = 0; run < 7; run++) {
+		struct timespec t0, t1;
+		clock_gettime(CLOCK_MONOTONIC, &t0);
+		for (unsigned k = 0; k < reps; k++)
+			draw();
+		clock_gettime(CLOCK_MONOTONIC, &t1);
+		double ms = 1e3 * (double)(t1.tv_sec - t0.tv_sec) + 1e-6 * (double)(t1.tv_nsec - t0.tv_nsec);
+		best = ms < best ? ms : best;
+	}
+	return best;
+}
+
+enum { BENCH_GRID = 17, BENCH_VERTS = BENCH_GRID * BENCH_GRID, BENCH_PATCH_INDICES = (BENCH_GRID - 1) * (BENCH_GRID - 1) * 6,
+       BENCH_SOUP_FACES = 64 };
+static uint8_t bench_xyz[BENCH_VERTS * 16], bench_col[BENCH_VERTS * 4], bench_st0[BENCH_VERTS * 8], bench_st1[BENCH_VERTS * 8];
+static uint8_t bench_patch[BENCH_PATCH_INDICES * 2], bench_soup[BENCH_SOUP_FACES * 6 * 2];
+
+static void bench_patch_draw(void)
+{
+	glf_draw_elements(&st, &target, GL_TRIANGLES, BENCH_PATCH_INDICES, GL_UNSIGNED_SHORT, bench_patch);
+}
+
+static void bench_soup_draw(void)
+{
+	for (unsigned k = 0; k < BENCH_SOUP_FACES; k++)
+		glf_draw_elements(&st, &target, GL_TRIANGLES, 6, GL_UNSIGNED_SHORT, bench_soup + 12 * k);
+}
+
+static void bench_setup(void)
+{
+	start();
+	glf_matrix_mode(&st, GL_PROJECTION);
+	glf_identity(&st);
+	glf_frustum(&st, -1, 1, -0.75, 0.75, 1, 100);
+	glf_matrix_mode(&st, GL_MODELVIEW);
+	glf_identity(&st);
+	glf_translate(&st, -0.4f, -0.3f, -3);
+	for (unsigned j = 0; j < BENCH_GRID; j++)
+		for (unsigned i = 0; i < BENCH_GRID; i++) {
+			unsigned k = j * BENCH_GRID + i;
+			put_float(bench_xyz + 16 * k, (float)i / 8);
+			put_float(bench_xyz + 16 * k + 4, (float)j / 8);
+			put_float(bench_xyz + 16 * k + 8, 0.1f * (float)((i * j) % 5));
+			put_float(bench_xyz + 16 * k + 12, 1);
+			memset(bench_col + 4 * k, (int)(k * 7), 4);
+			put_float(bench_st0 + 8 * k, (float)i / 16);
+			put_float(bench_st0 + 8 * k + 4, (float)j / 16);
+			put_float(bench_st1 + 8 * k, (float)j / 16);
+			put_float(bench_st1 + 8 * k + 4, (float)i / 16);
+		}
+	unsigned n = 0;
+	for (unsigned j = 0; j + 1 < BENCH_GRID; j++)
+		for (unsigned i = 0; i + 1 < BENCH_GRID; i++) {
+			unsigned a = j * BENCH_GRID + i, b = a + 1, c = a + BENCH_GRID, d = c + 1;
+			const unsigned quad[6] = { a, c, b, b, c, d };
+			for (unsigned q = 0; q < 6; q++, n++) {
+				bench_patch[2 * n] = (uint8_t)(quad[q] >> 8);
+				bench_patch[2 * n + 1] = (uint8_t)quad[q];
+			}
+		}
+	for (unsigned f = 0; f < BENCH_SOUP_FACES; f++) {
+		const unsigned base = f * 4 % BENCH_VERTS, quad[6] = { 0, 1, 2, 2, 1, 3 };
+		for (unsigned q = 0; q < 6; q++) {
+			bench_soup[12 * f + 2 * q] = 0;
+			bench_soup[12 * f + 2 * q + 1] = (uint8_t)(base + quad[q]);
+		}
+	}
+	st.arrays[GLF_ARRAY_VERTEX] = (struct gl_array){ true, 3, 16, GL_FLOAT, 0, bench_xyz, 0, BENCH_VERTS };
+	st.arrays[GLF_ARRAY_COLOR] = (struct gl_array){ true, 4, 0, GL_UNSIGNED_BYTE, 0, bench_col, 0, BENCH_VERTS };
+	st.arrays[GLF_ARRAY_TEX0] = (struct gl_array){ true, 2, 0, GL_FLOAT, 0, bench_st0, 0, BENCH_VERTS };
+	st.arrays[GLF_ARRAY_TEX0 + 1] = (struct gl_array){ true, 2, 0, GL_FLOAT, 0, bench_st1, 0, BENCH_VERTS };
+	glf_color_mask(&st, false, false, false, false);
+	glf_depth_mask(&st, false);
+}
+
+static void bench(void)
+{
+	static const struct {
+		const char *name;
+		void (*draw)(void);
+		unsigned indices, reps;
+	} meshes[] = {
+		{ "patch (17 x 17, 512 triangles)", bench_patch_draw, BENCH_PATCH_INDICES, 400 },
+		{ "brush faces (64 quads in 64 calls)", bench_soup_draw, BENCH_SOUP_FACES * 6, 2000 },
+	};
+	for (int culled = 0; culled < 2; culled++) {
+		bench_setup();
+		if (culled) {
+			glf_color_mask(&st, true, true, true, true);
+			glf_depth_mask(&st, true);
+			glf_enable(&st, GL_CULL_FACE, true);
+			glf_cull_face(&st, GL_FRONT_AND_BACK);
+		}
+		for (unsigned m = 0; m < sizeof meshes / sizeof meshes[0]; m++) {
+			double ms = bench_ms(meshes[m].draw, meshes[m].reps);
+			printf("glfront bench: %-38s %-12s %6.1f ns an index, %7.2f us a draw\n", meshes[m].name,
+			       culled ? "culled" : "vertex work", 1e6 * ms / meshes[m].reps / meshes[m].indices,
+			       1e3 * ms / meshes[m].reps);
+		}
+	}
+}
+
 void test_glfront(void)
 {
 	test_sincos();
@@ -2276,9 +3026,13 @@ void test_glfront(void)
 	test_lighting();
 	test_texgen_clip();
 	test_polygons();
+	test_polygon_smooth();
+	test_aux();
+	test_index();
 	test_stencil_state();
 	test_attrib();
 	test_arrays();
+	test_vertex_cache();
 	test_queries();
 	test_raster_pos();
 	test_draw_pixels();
@@ -2286,6 +3040,7 @@ void test_glfront(void)
 	test_depth_stencil_pixels();
 	test_copy_get_tex_image();
 	test_select_feedback();
+	test_index_feedback();
 	test_evaluators();
 	test_stipple_logic();
 	test_accum();
@@ -2293,6 +3048,8 @@ void test_glfront(void)
 	test_lod_bias_state();
 	test_combine_state();
 	test_lod_range_state();
+	if (getenv("BLUE_GL_BENCH"))
+		bench();
 	surface_free(&surf);
 	glf_detach(&st, NULL);
 }

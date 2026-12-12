@@ -152,6 +152,8 @@ void glf_init(struct gl_state *st)
 	st->line_stipple = 0xFFFF;
 	memset(st->polygon_stipple, 0xFF, sizeof st->polygon_stipple);
 	st->logic_op = GL_COPY;
+	st->index_mask = 0xFFFFFFFFu;
+	st->draw_buffer = st->read_buffer = GL_BACK;    /* (opengl.c: the front's, for a single-buffered context) */
 	st->stencil_func = GL_ALWAYS;
 	st->stencil_fail = st->stencil_zfail = st->stencil_zpass = GL_KEEP;
 	st->stencil_mask = st->stencil_write_mask = 0xFFFFFFFFu;
@@ -852,11 +854,17 @@ static void fog_sum_stencil(struct gl_state *st, const struct gl_target *t, stru
 		s->fog_color[0] = st->fog_color[3];
 		for (int k = 0; k < 3; k++)
 			s->fog_color[k + 1] = st->fog_color[k];
+		if (st->index_mode) {           /* (the fog index, as the red of indexes) */
+			memset(s->fog_color, 0, sizeof s->fog_color);
+			s->fog_color[0] = 1;
+			s->fog_color[1] = st->fog_index / 255;
+		}
 		s->fog_start = st->fog_start;
 		s->fog_end = st->fog_end;
 		s->fog_density = st->fog_density;
 	}
 	bool sum = st->caps[GLF_CAP_LIGHTING] ? st->separate_specular : st->caps[GLF_CAP_COLOR_SUM] != 0;
+	sum = sum && !st->index_mode;
 	if (sum && s->stages < RASTER_STAGES) {
 		struct raster_stage *g = &s->stage[s->stages++];
 		memset(g, 0, sizeof *g);
@@ -888,15 +896,26 @@ static const struct raster_state *raster(struct gl_state *st, const struct gl_ta
 	struct raster_state *s = &st->raster;
 	memset(s, 0, sizeof *s);
 	textures(st, s);
+	if (st->index_mode) {                   /* (indexes aren't textured) */
+		memset(s->unit, 0, sizeof s->unit);
+		s->stages = 0;
+		st->textured = false;
+	}
 	fog_sum_stencil(st, t, s);
 	bool depth = st->caps[GLF_CAP_DEPTH_TEST] && t->depth_bits;
 	s->z_func = depth ? z_func(st->depth_func) : RASTER_Z_NONE;
 	s->z_write = depth && st->depth_mask;
 	s->all_fragments = true;
-	bool alpha_test = st->caps[GLF_CAP_ALPHA_TEST] && st->alpha_func != GL_ALWAYS;
+	int buffer = glf_buffer(st->draw_buffer);
+	s->buffer = buffer > 0 && (unsigned)buffer <= t->aux_buffers ? (uint8_t)buffer : 0;
+	bool alpha_test = st->caps[GLF_CAP_ALPHA_TEST] && st->alpha_func != GL_ALWAYS && !st->index_mode;
 	s->alpha_test = alpha_test ? (unsigned)(RASTER_ALPHA_LT + (st->alpha_func - GL_LESS)) : RASTER_ALPHA_NONE;
 	s->alpha_ref = st->alpha_ref;
-	if (st->caps[GLF_CAP_COLOR_LOGIC_OP]) {     /* (blending's off then) */
+	if (st->index_mode) {                   /* (no blending or alpha test: the logic operation, if it's on) */
+		bool logic = st->caps[GLF_CAP_INDEX_LOGIC_OP] && st->logic_op != GL_COPY;
+		s->blend = logic ? RASTER_BLEND_LOGIC : RASTER_BLEND_NONE;
+		s->logic_op = st->logic_op - GL_CLEAR;
+	} else if (st->caps[GLF_CAP_COLOR_LOGIC_OP]) {     /* (blending's off then) */
 		s->blend = st->logic_op == GL_COPY ? RASTER_BLEND_NONE : RASTER_BLEND_LOGIC;
 		s->logic_op = st->logic_op - GL_CLEAR;
 	} else if (st->caps[GLF_CAP_BLEND]) {
@@ -913,6 +932,10 @@ static const struct raster_state *raster(struct gl_state *st, const struct gl_ta
 	/* (no alpha bits: alpha stays 1, as the clears leave it) */
 	s->color_keep = (st->color_mask[0] ? 0 : 0x00FF0000u) | (st->color_mask[1] ? 0 : 0x0000FF00u) |
 			(st->color_mask[2] ? 0 : 0x000000FFu) | (st->color_mask[3] && t->alpha_bits ? 0 : 0xFF000000u);
+	if (st->index_mode)                     /* (an index's bits in the red byte; the rest stays as it is) */
+		s->color_keep = (~st->index_mask & 0xFFu) << 16 | 0xFF00FFFFu;
+	if (buffer < 0)                         /* (glDrawBuffer(GL_NONE)) */
+		s->color_keep = 0xFFFFFFFFu;
 	s->width = 1;
 	s->gl_points = true;
 	if (st->caps[GLF_CAP_POLYGON_STIPPLE]) {
@@ -1030,7 +1053,7 @@ static struct raster_cmd *emit(struct gl_state *st, const struct gl_target *t, c
 {
 	struct raster_state s = *raster(st, t);
 	s.width = width < 1 ? 1 : width > GLF_MAX_POINT_SIZE ? GLF_MAX_POINT_SIZE : width;
-	s.smooth = smooth;
+	s.smooth = smooth && !st->index_mode;           /* (coverage is alpha's: not in color index mode) */
 	for (unsigned u = 0; st->textured && u < GLF_TEXTURE_UNITS; u++)
 		for (unsigned k = 0; k < n; k++)
 			s.unit[u].projective |= s.unit[u].texture && v[k].tex[u][2] != v[k].invw;
@@ -1253,6 +1276,12 @@ static void triangle(struct gl_state *st, const struct gl_target *t, const struc
 			s = &projective;
 		}
 	}
+	struct raster_state smooth;
+	if (st->caps[GLF_CAP_POLYGON_SMOOTH] && !st->index_mode) {      /* (each triangle of a fan its own coverage) */
+		smooth = *s;
+		smooth.smooth = true;
+		s = &smooth;
+	}
 	for (unsigned k = 1; k + 1 < n; k++) {
 		struct raster_cmd *cmd = surface_cmd(t->surface, s, RASTER_CMD_TRIANGLE);
 		if (!cmd) {
@@ -1431,91 +1460,104 @@ void glf_raster_pos(struct gl_state *st, const float obj[4])
 	r->distance = sqrtf(eye[0] * eye[0] + eye[1] * eye[1] + eye[2] * eye[2]);
 }
 
+void glf_transform(struct gl_state *st, const float obj[4], struct gl_vertex *v)
+{
+	const float *m = mvp(st);
+	for (int i = 0; i < 4; i++)
+		v->clip[i] = m[i] * obj[0] + m[4 + i] * obj[1] + m[8 + i] * obj[2] + m[12 + i] * obj[3];
+	glf_shade(st, obj, v);
+	st->transformed++;
+}
+
 void glf_vertex(struct gl_state *st, const struct gl_target *t, const float obj[4])
 {
 	if (!st->inside)
 		return;                 /* (undefined: nothing) */
-	const float *m = mvp(st);
 	struct gl_vertex v;
-	for (int i = 0; i < 4; i++)
-		v.clip[i] = m[i] * obj[0] + m[4 + i] * obj[1] + m[8 + i] * obj[2] + m[12 + i] * obj[3];
-	glf_shade(st, obj, &v);
+	glf_transform(st, obj, &v);
+	glf_assemble(st, t, &v);
+}
+
+void glf_assemble(struct gl_state *st, const struct gl_target *t, const struct gl_vertex *v)
+{
+	if (!st->inside)
+		return;
 	unsigned k = st->count++;
 	struct gl_vertex *vb = st->vb;
 	bool draw = drawing(st, t);
 	switch (st->mode) {
 	case GL_POINTS:
 		if (draw)
-			point(st, t, &v, 0, 0);
+			point(st, t, v, 0, 0);
 		break;
 	case GL_LINES:                          /* (the stipple reset for each) */
 		if (k & 1) {
 			st->select.line_reset = true;
 			if (draw)
-				seg(st, t, &vb[0], &v, &v, 0, 0);
+				seg(st, t, &vb[0], v, v, 0, 0);
 		} else {
-			vb[0] = v;
+			vb[0] = *v;
 		}
 		break;
 	case GL_LINE_STRIP:
 	case GL_LINE_LOOP:                      /* (vb[0]: the first; vb[1]: the last) */
 		if (k == 0)
-			vb[0] = v;
+			vb[0] = *v;
 		else if (draw)
-			seg(st, t, &vb[1], &v, &v, 0, 0);
-		vb[1] = v;
+			seg(st, t, &vb[1], v, v, 0, 0);
+		vb[1] = *v;
 		break;
 	/* (polygons: each a run of lines since the stipple was reset, when outlined: a triangle, a quad, a polygon) */
 	case GL_TRIANGLES:
 		if (k % 3 < 2) {
-			vb[k % 3] = v;
+			vb[k % 3] = *v;
 		} else if (draw) {
 			st->select.line_reset = true;
-			tri(st, t, &vb[0], &vb[1], &v, &v, E_AB | E_BC | E_CA | E_FLAGS);
+			tri(st, t, &vb[0], &vb[1], v, v, E_AB | E_BC | E_CA | E_FLAGS);
 		}
 		break;
 	case GL_TRIANGLE_STRIP:                 /* (odd triangles the other way round, for their facing) */
 		st->select.line_reset = true;
 		if (k >= 2 && draw) {
 			if (k & 1)
-				tri(st, t, &vb[1], &vb[0], &v, &v, E_AB | E_BC | E_CA);
+				tri(st, t, &vb[1], &vb[0], v, v, E_AB | E_BC | E_CA);
 			else
-				tri(st, t, &vb[0], &vb[1], &v, &v, E_AB | E_BC | E_CA);
+				tri(st, t, &vb[0], &vb[1], v, v, E_AB | E_BC | E_CA);
 		}
 		vb[0] = vb[1];
-		vb[1] = v;
+		vb[1] = *v;
 		break;
 	case GL_TRIANGLE_FAN:
 		st->select.line_reset = true;
 		if (k >= 2 && draw)
-			tri(st, t, &vb[0], &vb[1], &v, &v, E_AB | E_BC | E_CA);
-		vb[k ? 1 : 0] = v;
+			tri(st, t, &vb[0], &vb[1], v, v, E_AB | E_BC | E_CA);
+		vb[k ? 1 : 0] = *v;
 		break;
 	case GL_POLYGON:                        /* (its color is its first vertex's; its closing edge at glEnd) */
 		if (k >= 2 && draw)
-			tri(st, t, &vb[0], &vb[1], &v, &vb[0], (k == 2 ? E_AB : 0) | E_BC | E_FLAGS);
-		vb[k ? 1 : 0] = v;
+			tri(st, t, &vb[0], &vb[1], v, &vb[0], (k == 2 ? E_AB : 0) | E_BC | E_FLAGS);
+		vb[k ? 1 : 0] = *v;
 		break;
 	case GL_QUADS:                          /* (as (v0, v1, v3) and (v1, v2, v3)) */
 		if (k % 4 < 3) {
-			vb[k % 4] = v;
+			vb[k % 4] = *v;
 		} else if (draw) {
 			st->select.line_reset = true;
-			tri(st, t, &vb[0], &vb[1], &v, &v, E_AB | E_CA | E_FLAGS);
-			tri(st, t, &vb[1], &vb[2], &v, &v, E_AB | E_BC | E_FLAGS);
+			tri(st, t, &vb[0], &vb[1], v, v, E_AB | E_CA | E_FLAGS);
+			tri(st, t, &vb[1], &vb[2], v, v, E_AB | E_BC | E_FLAGS);
 		}
 		break;
 	case GL_QUAD_STRIP:                     /* (quad i: 2i, 2i + 1, 2i + 3, 2i + 2) */
 		if (k < 3 || !(k & 1)) {
-			vb[k < 3 ? k : 2] = v;
+			vb[k < 3 ? k : 2] = *v;
 		} else {
 			if (draw) {
 				st->select.line_reset = true;
-				tri(st, t, &vb[2], &vb[0], &v, &v, E_AB | E_CA);
-				tri(st, t, &vb[0], &vb[1], &v, &v, E_AB | E_BC);
+				tri(st, t, &vb[2], &vb[0], v, v, E_AB | E_CA);
+				tri(st, t, &vb[0], &vb[1], v, v, E_AB | E_BC);
 			}
 			vb[0] = vb[2];
-			vb[1] = v;
+			vb[1] = *v;
 		}
 		break;
 	}
@@ -1549,6 +1591,29 @@ void glf_end(struct gl_state *st, const struct gl_target *t)
 
 /* ---- clearing ----------------------------------------------------------------------------- */
 
+float glf_index_color(float index)
+{
+	if (!(index >= 0 && index < 256))       /* (wrapped by 256: the integer part masked to 8 bits) */
+		index = index == index ? index - 256 * floorf(index / 256) : 0;
+	return index / 255;
+}
+
+void glf_index(struct gl_state *st, float index)
+{
+	st->index = index;
+}
+
+void glf_clear_index(struct gl_state *st, float index)
+{
+	st->clear_index = index;
+}
+
+void glf_index_mask(struct gl_state *st, uint32_t mask)
+{
+	st->index_mask = mask;
+	st->raster_stale = true;
+}
+
 void glf_clear(struct gl_state *st, const struct gl_target *t, uint32_t mask)
 {
 	if (mask & ~(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT | GL_ACCUM_BUFFER_BIT)) {
@@ -1557,6 +1622,8 @@ void glf_clear(struct gl_state *st, const struct gl_target *t, uint32_t mask)
 	}
 	bool color = mask & GL_COLOR_BUFFER_BIT && (st->color_mask[0] || st->color_mask[1] || st->color_mask[2] ||
 						    (st->color_mask[3] && t->alpha_bits));
+	if (st->index_mode)
+		color = mask & GL_COLOR_BUFFER_BIT && (st->index_mask & 0xFF);
 	bool depth = mask & GL_DEPTH_BUFFER_BIT && st->depth_mask && t->depth_bits;
 	bool stencil = mask & GL_STENCIL_BUFFER_BIT && t->stencil_bits && (st->stencil_write_mask & 0xFF);
 	if (glf_selecting(st))
@@ -1572,6 +1639,12 @@ void glf_clear(struct gl_state *st, const struct gl_target *t, uint32_t mask)
 	s.stencil_write = (uint8_t)st->stencil_write_mask;
 	s.color_keep = (st->color_mask[0] ? 0 : 0x00FF0000u) | (st->color_mask[1] ? 0 : 0x0000FF00u) |
 		       (st->color_mask[2] ? 0 : 0x000000FFu) | (st->color_mask[3] || !t->alpha_bits ? 0 : 0xFF000000u);
+	int buffer = glf_buffer(st->draw_buffer);
+	s.buffer = buffer > 0 && (unsigned)buffer <= t->aux_buffers ? (uint8_t)buffer : 0;
+	if (st->index_mode)
+		s.color_keep = (~st->index_mask & 0xFFu) << 16 | 0xFF00FFFFu;
+	if (buffer < 0)
+		s.color_keep = 0xFFFFFFFFu;
 	struct raster_cmd *c = surface_cmd(t->surface, &s, RASTER_CMD_CLEAR);
 	if (!c) {
 		glf_error(st, GL_OUT_OF_MEMORY);
@@ -1591,7 +1664,54 @@ void glf_clear(struct gl_state *st, const struct gl_target *t, uint32_t mask)
 	float alpha = t->alpha_bits ? clampf(cc[3]) : 1;        /* (no alpha bits: alpha 1) */
 	c->argb = (uint32_t)(alpha * 255 + 0.5f) << 24 | (uint32_t)(clampf(cc[0]) * 255 + 0.5f) << 16 |
 		  (uint32_t)(clampf(cc[1]) * 255 + 0.5f) << 8 | (uint32_t)(clampf(cc[2]) * 255 + 0.5f);
+	if (st->index_mode)                     /* (the index rounded, as it's kept: its integer part) */
+		c->argb = 0xFF000000u | (uint32_t)(glf_index_color(st->clear_index) * 255 + 0.5f) << 16;
 	c->z = (float)clampd(st->clear_depth);
+}
+
+int glf_buffer(uint32_t mode)
+{
+	return mode == 0 ? -1 : mode >= GL_AUX0 && mode <= GL_AUX3 ? (int)(mode - GL_AUX0) + 1 : 0;
+}
+
+/* Whether the target has the buffer (a mode as glDrawBuffer takes it: GL_FRONT_AND_BACK is whichever it has) */
+static bool has_buffer(const struct gl_target *t, uint32_t mode)
+{
+	switch (mode) {
+	case GL_FRONT_RIGHT: case GL_BACK_RIGHT: case GL_RIGHT:
+		return false;                   /* (no stereo) */
+	case GL_BACK: case GL_BACK_LEFT:
+		return t->double_buffer;
+	default:
+		return mode < GL_AUX0 || mode - GL_AUX0 < t->aux_buffers;
+	}
+}
+
+void glf_draw_buffer(struct gl_state *st, const struct gl_target *t, uint32_t mode)
+{
+	if (mode != 0 && (mode < GL_FRONT_LEFT || mode > GL_AUX3)) {
+		glf_error(st, GL_INVALID_ENUM);
+		return;
+	}
+	if (!has_buffer(t, mode)) {
+		glf_error(st, GL_INVALID_OPERATION);
+		return;
+	}
+	st->draw_buffer = mode;
+	st->raster_stale = true;
+}
+
+void glf_read_buffer(struct gl_state *st, const struct gl_target *t, uint32_t mode)
+{
+	if (mode < GL_FRONT_LEFT || mode > GL_AUX3 || mode == GL_FRONT_AND_BACK) {
+		glf_error(st, GL_INVALID_ENUM);
+		return;
+	}
+	if (!has_buffer(t, mode)) {
+		glf_error(st, GL_INVALID_OPERATION);
+		return;
+	}
+	st->read_buffer = mode;
 }
 
 /* ---- queries ------------------------------------------------------------------------------ */
@@ -1706,11 +1826,17 @@ unsigned glf_get(struct gl_state *st, uint32_t pname, double *v)
 	case 0x0D35: case 0x0D3B: v[0] = GLF_ATTRIB_DEPTH; return 1;    /* GL_MAX_(CLIENT_)ATTRIB_STACK_DEPTH */
 	case 0x0D50: v[0] = 8; return 1;                                /* GL_SUBPIXEL_BITS (raster.h's) */
 	case 0x80E8: case 0x80E9: v[0] = GLF_MAX_ELEMENTS; return 1;    /* GL_MAX_ELEMENTS_VERTICES, _INDICES */
-	case 0x0C31: v[0] = 1; return 1;                                /* GL_RGBA_MODE */
-	case 0x0C30: case 0x0C33: case 0x0C00: case 0x0D51: case 0x0C20: v[0] = 0; return 1;
-						/* (color index mode, stereo, auxiliary buffers, index bits, its clear) */
+	case 0x0C31: v[0] = !st->index_mode; return 1;                  /* GL_RGBA_MODE */
+	case 0x0C33: v[0] = 0; return 1;                                /* GL_STEREO */
+	case 0x0C30: v[0] = st->index_mode; return 1;                   /* GL_INDEX_MODE */
+	case 0x0D51: v[0] = st->index_mode ? 8 : 0; return 1;           /* GL_INDEX_BITS */
+	case 0x0C20: v[0] = st->clear_index; return 1;                  /* GL_INDEX_CLEAR_VALUE */
+	case 0x0B01: v[0] = st->index; return 1;                        /* GL_CURRENT_INDEX */
+	case 0x0B05: v[0] = st->rpos.color[0] * 255; return 1;          /* GL_CURRENT_RASTER_INDEX */
+	case 0x0C01: v[0] = st->draw_buffer; return 1;                  /* GL_DRAW_BUFFER */
+	case 0x0C02: v[0] = st->read_buffer; return 1;                  /* GL_READ_BUFFER */
 	case 0x0B80: return values(v, st->clear_accum, 4);             /* GL_ACCUM_CLEAR_VALUE */
-	case 0x0C21: v[0] = 255; return 1;                              /* GL_INDEX_WRITEMASK */
+	case 0x0C21: v[0] = st->index_mask; return 1;                   /* GL_INDEX_WRITEMASK */
 	case 0x0BF0: v[0] = st->logic_op; return 1;                     /* GL_LOGIC_OP_MODE */
 	case 0x0C40: v[0] = st->select.mode; return 1;                  /* GL_RENDER_MODE */
 	case 0x0B32: v[0] = st->list_base; return 1;                    /* GL_LIST_BASE */

@@ -5,6 +5,7 @@
 #pragma STDC FP_CONTRACT OFF
 #endif
 
+#include <math.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -217,8 +218,11 @@ void glf_select_primitive(struct gl_state *st, uint32_t token, const struct glf_
 			put_float(st, v[k].win[3]);
 		if (type == GL_3D)
 			continue;
-		for (int c = 0; c < 4; c++)
-			put_float(st, v[k].color[c]);
+		if (st->index_mode)             /* (a color index: one value, the index as it was kept) */
+			put_float(st, roundf(v[k].color[0] * 255 * 1024) / 1024);
+		else
+			for (int c = 0; c < 4; c++)
+				put_float(st, v[k].color[c]);
 		if (type == GL_3D_COLOR)
 			continue;
 		for (int c = 0; c < 4; c++)

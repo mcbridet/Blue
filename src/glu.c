@@ -1,4 +1,4 @@
-#include "glu.h"
+#include "glu_int.h"
 
 /* (the same results on every host: no fused multiply-adds where some have them; GCC fuses none in ISO C) */
 #ifdef __clang__
@@ -11,37 +11,15 @@
 #include <string.h>
 
 #include "be.h"
-#include "opengl_table.h"
-
-/* gl's functions and glu's, by name (opengl_table.h's order) */
-enum {
-#define X(name, result, args, offset) G_##name,
-	OPENGL_LIBRARY_FUNCTIONS(X)
-#undef X
-};
-enum {
-#define X(name, result, args, offset) U_##name,
-	OPENGL_UTILITY_FUNCTIONS(X)
-#undef X
-	U_FUNCTIONS
-};
-static const char *const names[U_FUNCTIONS] = {
-#define X(name, result, args, offset) #name,
-	OPENGL_UTILITY_FUNCTIONS(X)
-#undef X
-};
 
 /* GLU's numbers (glu.h) */
 enum { GLU_SMOOTH = 100000, GLU_FLAT, GLU_NONE };
 enum { GLU_POINT = 100010, GLU_LINE, GLU_FILL, GLU_SILHOUETTE };
 enum { GLU_OUTSIDE = 100020, GLU_INSIDE };
 enum { GLU_ERROR = 100103 };
-enum { GLU_TESS_WINDING_ODD = 100130, GLU_TESS_WINDING_ABS_GEQ_TWO = 100134 };
-enum { GLU_TESS_WINDING_RULE = 100140, GLU_TESS_BOUNDARY_ONLY, GLU_TESS_TOLERANCE };
+enum { GLU_TESS_WINDING_ODD = 100130 };
 enum { GLU_TESS_ERROR1 = 100151, GLU_TESS_ERRORS = 6 };
-enum { GLU_AUTO_LOAD_MATRIX = 100200, GLU_CULLING, GLU_PARAMETRIC_TOLERANCE, GLU_SAMPLING_TOLERANCE,
-       GLU_DISPLAY_MODE, GLU_SAMPLING_METHOD, GLU_U_STEP, GLU_V_STEP, NURBS_PROPERTIES = 8 };
-enum { GLU_PATH_LENGTH = 100215 };
+enum { GLU_AUTO_LOAD_MATRIX = 100200, GLU_PATH_LENGTH = 100215 };
 enum { GLU_NURBS_ERROR1 = 100251, GLU_NURBS_ERRORS = 37 };
 enum { GLU_VERSION = 100800, GLU_EXTENSIONS };
 enum { GLU_INVALID_ENUM = 100900, GLU_INVALID_VALUE, GLU_OUT_OF_MEMORY };
@@ -147,24 +125,15 @@ static bool error_string(uint32_t e, uint32_t *at)
 
 /*
  * Quadrics, tessellators and NURBS renderers: blocks the program's
- * NewPtrClear made, a magic word first. A quadric's words: its draw style,
+ * NewPtrClear made (glu_int.h). A quadric's words: its draw style,
  * normals, orientation, whether it's textured, its error callback (a
  * TVector). A tessellator's: its winding rule, whether boundaries only, its
  * tolerance (a double). A NURBS renderer's: its properties (floats, from
- * GLU_AUTO_LOAD_MATRIX's).
+ * GLU_AUTO_LOAD_MATRIX's), its error callback.
  */
-#define QUADRIC_MAGIC 0x73795175u       /* 'syQu' */
-#define TESS_MAGIC 0x73795473u          /* 'syTs' */
-#define NURBS_MAGIC 0x73794E75u         /* 'syNu' */
-enum { Q_STYLE = 4, Q_NORMALS = 8, Q_ORIENTATION = 12, Q_TEXTURE = 16, Q_ERROR = 20, QUADRIC_SIZE = 24 };
-enum { T_WINDING = 4, T_BOUNDARY = 8, T_TOLERANCE = 16, TESS_SIZE = 24 };
-enum { N_PROPERTY = 4, NURBS_SIZE = N_PROPERTY + 4 * NURBS_PROPERTIES };
-
-/* What a call waits for (state word 0; 1: what's being made) */
-enum { STEP_NONE, STEP_NEW, STEP_DONE };
 
 /* An object of this kind's address (0 if `at` isn't one) */
-static uint32_t object(struct opengl *o, uint32_t at, uint32_t magic, uint32_t size)
+uint32_t glu_object(struct opengl *o, uint32_t at, uint32_t magic, uint32_t size)
 {
 	const uint8_t *p = at ? opengl_in(o, at, size) : NULL;
 	return p && be32(p) == magic ? at : 0;
@@ -199,45 +168,131 @@ static void made(struct opengl *o, uint32_t at, uint32_t magic)
 			put_be32(p + N_PROPERTY + 4 * k, w);
 		}
 	}
+	if (magic == TESS_MAGIC)
+		glu_session(o, at, TESS_MAGIC, TESS_SIZE);
 }
 
 static void delete_object(struct opengl *o, struct ndrv_call *c, uint32_t at, uint32_t magic, uint32_t size)
 {
-	if (!object(o, at, magic, size)) {
+	if (!glu_object(o, at, magic, size)) {
 		ndrv_finish(c, 0);
 		return;
 	}
+	glu_session_drop(o, at, magic, size);
 	put_be32(opengl_out(o, at, 4), 0);
 	ndrv_set_state(c, 0, STEP_DONE);
 	ndrv_callout(c, ndrv_import(c, &o->utility, GLU_IMPORT_DISPOSE_PTR), at, 0, 0, 0);
 }
 
-/* A word of an object (one object() found) */
-static uint32_t word(struct opengl *o, uint32_t at, unsigned offset)
+/* A word of an object (one glu_object() found) */
+uint32_t glu_word(struct opengl *o, uint32_t at, unsigned offset)
 {
 	return be32(opengl_in(o, at + offset, 4));
 }
 
-static void set_word(struct opengl *o, uint32_t at, unsigned offset, uint32_t v)
+void glu_set_word(struct opengl *o, uint32_t at, unsigned offset, uint32_t v)
 {
 	put_be32(opengl_out(o, at + offset, 4), v);
 }
 
+/* ---- sessions -------------------------------------------------------------------------- */
+
+static void session_free(struct glu_session *s)
+{
+	if (s->magic == TESS_MAGIC)
+		glu_tess_free(s);
+	else
+		glu_nurbs_free(s);
+	free(s->event);
+	free(s);
+}
+
+/* The session an object's slot and serial name, if it's still there */
+static struct glu_session *session_found(struct opengl *o, uint32_t at, uint32_t magic)
+{
+	unsigned offset = magic == TESS_MAGIC ? T_SLOT : N_SLOT;
+	uint32_t slot = glu_word(o, at, offset), serial = glu_word(o, at, offset + 4);
+	if (!o->glu || slot >= GLU_SESSIONS || !serial || !o->glu->session[slot] || o->glu->session[slot]->serial != serial)
+		return NULL;
+	return o->glu->session[slot];
+}
+
+struct glu_session *glu_session(struct opengl *o, uint32_t at, uint32_t magic, uint32_t size)
+{
+	if (!glu_object(o, at, magic, size))
+		return NULL;
+	struct glu_session *s = session_found(o, at, magic);
+	if (s) {
+		s->at = at;
+		return s;
+	}
+	if (!o->glu)
+		o->glu = calloc(1, sizeof *o->glu);
+	if (!o->glu)
+		return NULL;
+	/* (a free slot, else the oldest session's: its object finds it gone, and gets a new one) */
+	struct glu_state *g = o->glu;
+	unsigned slot = 0;
+	for (unsigned k = 0; k < GLU_SESSIONS; k++) {
+		if (!g->session[k]) {
+			slot = k;
+			break;
+		}
+		if (g->session[k]->serial < g->session[slot]->serial)
+			slot = k;
+	}
+	if (g->session[slot])
+		session_free(g->session[slot]);
+	g->session[slot] = NULL;
+	s = calloc(1, sizeof *s);
+	if (!s)
+		return NULL;
+	s->magic = magic;
+	s->serial = ++g->serial;
+	s->slot = slot;
+	s->at = at;
+	if (!(magic == TESS_MAGIC ? glu_tess_new(s) : glu_nurbs_new(s))) {
+		free(s);
+		return NULL;
+	}
+	g->session[slot] = s;
+	unsigned offset = magic == TESS_MAGIC ? T_SLOT : N_SLOT;
+	glu_set_word(o, at, offset, slot);
+	glu_set_word(o, at, offset + 4, s->serial);
+	return s;
+}
+
+void glu_session_drop(struct opengl *o, uint32_t at, uint32_t magic, uint32_t size)
+{
+	struct glu_session *s = glu_object(o, at, magic, size) && magic != QUADRIC_MAGIC ? session_found(o, at, magic) :
+									   NULL;
+	if (s) {
+		o->glu->session[s->slot] = NULL;
+		session_free(s);
+	}
+}
+
+void glu_free(struct opengl *o)
+{
+	if (!o->glu)
+		return;
+	for (unsigned k = 0; k < GLU_SESSIONS; k++)
+		if (o->glu->session[k])
+			session_free(o->glu->session[k]);
+	free(o->glu);
+	o->glu = NULL;
+}
+
 /* ---- the gl calls glu makes ---------------------------------------------------------- */
 
-struct draw {
-	struct opengl *o;
-	struct opengl_context *x;
-};
-
-static void begin(const struct draw *d, uint32_t mode)
+void glu_begin(const struct draw *d, uint32_t mode)
 {
 	union gl_arg a[1];
 	a[0].u = mode;
 	opengl_gl(d->o, d->x, G_glBegin, a);
 }
 
-static void end(const struct draw *d)
+void glu_end(const struct draw *d)
 {
 	union gl_arg a[1] = { { 0 } };
 	opengl_gl(d->o, d->x, G_glEnd, a);
@@ -252,12 +307,12 @@ static void call3f(const struct draw *d, unsigned fn, float x, float y, float z)
 	opengl_gl(d->o, d->x, fn, a);
 }
 
-static void vertex(const struct draw *d, float x, float y, float z)
+void glu_vertex(const struct draw *d, float x, float y, float z)
 {
 	call3f(d, G_glVertex3f, x, y, z);
 }
 
-static void normal(const struct draw *d, float x, float y, float z)
+void glu_normal(const struct draw *d, float x, float y, float z)
 {
 	call3f(d, G_glNormal3f, x, y, z);
 }
@@ -339,7 +394,7 @@ static void look_at(const struct draw *d, const union gl_arg *a)
 }
 
 /* Big-endian doubles or integers from the program's memory; false if they aren't there */
-static bool doubles_in(struct opengl *o, uint32_t at, double *v, unsigned n)
+bool glu_doubles_in(struct opengl *o, uint32_t at, double *v, unsigned n)
 {
 	const uint8_t *p = opengl_in(o, at, 8 * (size_t)n);
 	if (!p)
@@ -361,7 +416,7 @@ static bool ints_in(struct opengl *o, uint32_t at, int32_t *v, unsigned n)
 	return true;
 }
 
-static void double_out(struct opengl *o, uint32_t at, double v)
+void glu_double_out(struct opengl *o, uint32_t at, double v)
 {
 	uint8_t *p = opengl_out(o, at, 8);
 	uint64_t b;
@@ -392,7 +447,7 @@ static uint32_t project(struct opengl *o, const union gl_arg *a, bool unproject)
 {
 	double model[16], proj[16], in[4] = { a[0].d, a[1].d, a[2].d, 1 }, out[4];
 	int32_t vp[4];
-	if (!doubles_in(o, a[3].u, model, 16) || !doubles_in(o, a[4].u, proj, 16) || !ints_in(o, a[5].u, vp, 4))
+	if (!glu_doubles_in(o, a[3].u, model, 16) || !glu_doubles_in(o, a[4].u, proj, 16) || !ints_in(o, a[5].u, vp, 4))
 		return 0;
 	if (!unproject) {
 		mult_vec(model, in, out);
@@ -458,7 +513,7 @@ static uint32_t project(struct opengl *o, const union gl_arg *a, bool unproject)
 			out[k] /= out[3];
 	}
 	for (int k = 0; k < 3; k++)
-		double_out(o, a[6 + k].u, out[k]);
+		glu_double_out(o, a[6 + k].u, out[k]);
 	return 1;
 }
 
@@ -733,13 +788,13 @@ struct quadric {
 
 static bool quadric_of(struct opengl *o, uint32_t at, struct quadric *q)
 {
-	if (!object(o, at, QUADRIC_MAGIC, QUADRIC_SIZE))
+	if (!glu_object(o, at, QUADRIC_MAGIC, QUADRIC_SIZE))
 		return false;
-	q->style = word(o, at, Q_STYLE);
-	q->normals = word(o, at, Q_NORMALS);
-	q->orientation = word(o, at, Q_ORIENTATION);
-	q->texture = word(o, at, Q_TEXTURE) != 0;
-	q->callback = word(o, at, Q_ERROR);
+	q->style = glu_word(o, at, Q_STYLE);
+	q->normals = glu_word(o, at, Q_NORMALS);
+	q->orientation = glu_word(o, at, Q_ORIENTATION);
+	q->texture = glu_word(o, at, Q_TEXTURE) != 0;
+	q->callback = glu_word(o, at, Q_ERROR);
 	return true;
 }
 
@@ -785,10 +840,10 @@ static void cylinder(const struct draw *d, const struct quadric *q, double base,
 			float zlow = (float)(j * height / stacks), zhigh = (float)((j + 1) * height / stacks);
 			float rlow = (float)(base - delta * ((float)j / (float)stacks));
 			float rhigh = (float)(base - delta * ((float)(j + 1) / (float)stacks));
-			begin(d, GL_QUAD_STRIP);
+			glu_begin(d, GL_QUAD_STRIP);
 			for (int i = 0; i <= slices; i++) {
 				if (normals)
-					normal(d, ns[i], nc[i], znormal);
+					glu_normal(d, ns[i], nc[i], znormal);
 				float s = 1 - (float)i / (float)slices;
 				float t0 = (float)j / (float)stacks, t1 = (float)(j + 1) / (float)stacks;
 				for (int k = 0; k < 2; k++) {
@@ -796,26 +851,26 @@ static void cylinder(const struct draw *d, const struct quadric *q, double base,
 					if (tex)
 						texcoord(d, s, low ? t0 : t1);
 					float r = low ? rlow : rhigh;
-					vertex(d, r * sin1[i], r * cos1[i], low ? zlow : zhigh);
+					glu_vertex(d, r * sin1[i], r * cos1[i], low ? zlow : zhigh);
 				}
 			}
-			end(d);
+			glu_end(d);
 		}
 		break;
 	case GLU_POINT:
-		begin(d, GL_POINTS);
+		glu_begin(d, GL_POINTS);
 		for (int i = 0; i < slices; i++) {
 			if (normals)
-				normal(d, sin2[i], cos2[i], znormal);
+				glu_normal(d, sin2[i], cos2[i], znormal);
 			for (int j = 0; j <= stacks; j++) {
 				float z = (float)(j * height / stacks);
 				float r = (float)(base - delta * ((float)j / (float)stacks));
 				if (tex)
 					texcoord(d, 1 - (float)i / (float)slices, (float)j / (float)stacks);
-				vertex(d, r * sin1[i], r * cos1[i], z);
+				glu_vertex(d, r * sin1[i], r * cos1[i], z);
 			}
 		}
-		end(d);
+		glu_end(d);
 		break;
 	case GLU_LINE:
 	case GLU_SILHOUETTE:
@@ -824,28 +879,28 @@ static void cylinder(const struct draw *d, const struct quadric *q, double base,
 			int j = n < stacks ? n : n == stacks ? 0 : stacks;
 			float z = (float)(j * height / stacks);
 			float r = (float)(base - delta * ((float)j / (float)stacks));
-			begin(d, GL_LINE_STRIP);
+			glu_begin(d, GL_LINE_STRIP);
 			for (int i = 0; i <= slices; i++) {
 				if (normals)
-					normal(d, ns[i], nc[i], znormal);
+					glu_normal(d, ns[i], nc[i], znormal);
 				if (tex)
 					texcoord(d, 1 - (float)i / (float)slices, (float)j / (float)stacks);
-				vertex(d, r * sin1[i], r * cos1[i], z);
+				glu_vertex(d, r * sin1[i], r * cos1[i], z);
 			}
-			end(d);
+			glu_end(d);
 		}
 		for (int i = 0; i < slices; i++) {
 			if (normals)
-				normal(d, sin2[i], cos2[i], 0);
-			begin(d, GL_LINE_STRIP);
+				glu_normal(d, sin2[i], cos2[i], 0);
+			glu_begin(d, GL_LINE_STRIP);
 			for (int j = 0; j <= stacks; j++) {
 				float z = (float)(j * height / stacks);
 				float r = (float)(base - delta * ((float)j / (float)stacks));
 				if (tex)
 					texcoord(d, 1 - (float)i / (float)slices, (float)j / (float)stacks);
-				vertex(d, r * sin1[i], r * cos1[i], z);
+				glu_vertex(d, r * sin1[i], r * cos1[i], z);
 			}
-			end(d);
+			glu_end(d);
 		}
 		break;
 	default:
@@ -902,23 +957,23 @@ static void sphere(const struct draw *d, const struct quadric *q, double radius,
 					/* (SGI's takes the bottom's normal's slice by its stack: one past its slices
 					 * if there are more stacks, where sin2b's 0 makes it no matter) */
 					int pole = e ? stacks : 0, slice = pole <= slices ? pole : 0;
-					normal(d, sin2a[slice] * sin2b[pole], cos2a[slice] * sin2b[pole], cos2b[pole]);
+					glu_normal(d, sin2a[slice] * sin2b[pole], cos2a[slice] * sin2b[pole], cos2b[pole]);
 				}
-				begin(d, GL_TRIANGLE_FAN);
-				vertex(d, 0, 0, (float)(e ? -radius : radius));
+				glu_begin(d, GL_TRIANGLE_FAN);
+				glu_vertex(d, 0, 0, (float)(e ? -radius : radius));
 				/* (around the top backwards from outside, the bottom forwards) */
 				bool backwards = (e == 0) == outside;
 				for (int n = 0; n <= slices; n++) {
 					int i = backwards ? slices - n : n;
 					if (smooth)
-						normal(d, sin2a[i] * s3, cos2a[i] * s3, c3);
+						glu_normal(d, sin2a[i] * s3, cos2a[i] * s3, c3);
 					else if (flat && !backwards)
-						normal(d, sin3a[i] * s3, cos3a[i] * s3, c3);
+						glu_normal(d, sin3a[i] * s3, cos3a[i] * s3, c3);
 					else if (flat && i != slices)
-						normal(d, sin3a[i + 1] * s3, cos3a[i + 1] * s3, c3);
-					vertex(d, sr * sin1a[i], sr * cos1a[i], zr);
+						glu_normal(d, sin3a[i + 1] * s3, cos3a[i + 1] * s3, c3);
+					glu_vertex(d, sr * sin1a[i], sr * cos1a[i], zr);
 				}
-				end(d);
+				glu_end(d);
 			}
 		}
 		for (int j = start; j < finish; j++) {
@@ -934,77 +989,77 @@ static void sphere(const struct draw *d, const struct quadric *q, double radius,
 				s4 = sin2b[lo];
 				c4 = cos2b[lo];
 			}
-			begin(d, GL_QUAD_STRIP);
+			glu_begin(d, GL_QUAD_STRIP);
 			for (int i = 0; i <= slices; i++) {
 				float s = 1 - (float)i / (float)slices;
 				if (smooth)
-					normal(d, sin2a[i] * s3, cos2a[i] * s3, c3);
+					glu_normal(d, sin2a[i] * s3, cos2a[i] * s3, c3);
 				if (outside) {
 					if (tex)
 						texcoord(d, s, 1 - (float)(j + 1) / (float)stacks);
-					vertex(d, s2 * sin1a[i], s2 * cos1a[i], zhigh);
+					glu_vertex(d, s2 * sin1a[i], s2 * cos1a[i], zhigh);
 				} else {
 					if (tex)
 						texcoord(d, s, 1 - (float)j / (float)stacks);
-					vertex(d, s1 * sin1a[i], s1 * cos1a[i], zlow);
+					glu_vertex(d, s1 * sin1a[i], s1 * cos1a[i], zlow);
 				}
 				if (smooth)
-					normal(d, sin2a[i] * s4, cos2a[i] * s4, c4);
+					glu_normal(d, sin2a[i] * s4, cos2a[i] * s4, c4);
 				else if (flat)
-					normal(d, sin3a[i] * s4, cos3a[i] * s4, c4);
+					glu_normal(d, sin3a[i] * s4, cos3a[i] * s4, c4);
 				if (outside) {
 					if (tex)
 						texcoord(d, s, 1 - (float)j / (float)stacks);
-					vertex(d, s1 * sin1a[i], s1 * cos1a[i], zlow);
+					glu_vertex(d, s1 * sin1a[i], s1 * cos1a[i], zlow);
 				} else {
 					if (tex)
 						texcoord(d, s, 1 - (float)(j + 1) / (float)stacks);
-					vertex(d, s2 * sin1a[i], s2 * cos1a[i], zhigh);
+					glu_vertex(d, s2 * sin1a[i], s2 * cos1a[i], zhigh);
 				}
 			}
-			end(d);
+			glu_end(d);
 		}
 		break;
 	}
 	case GLU_POINT:
-		begin(d, GL_POINTS);
+		glu_begin(d, GL_POINTS);
 		for (int j = 0; j <= stacks; j++)
 			for (int i = 0; i < slices; i++) {
 				if (smooth || flat)
-					normal(d, sin2a[i] * sin2b[j], cos2a[i] * sin2b[j], cos2b[j]);
+					glu_normal(d, sin2a[i] * sin2b[j], cos2a[i] * sin2b[j], cos2b[j]);
 				if (tex)
 					texcoord(d, 1 - (float)i / (float)slices, 1 - (float)j / (float)stacks);
-				vertex(d, sin1b[j] * sin1a[i], sin1b[j] * cos1a[i], cos1b[j]);
+				glu_vertex(d, sin1b[j] * sin1a[i], sin1b[j] * cos1a[i], cos1b[j]);
 			}
-		end(d);
+		glu_end(d);
 		break;
 	case GLU_LINE:
 	case GLU_SILHOUETTE:
 		for (int j = 1; j < stacks; j++) {
-			begin(d, GL_LINE_STRIP);
+			glu_begin(d, GL_LINE_STRIP);
 			for (int i = 0; i <= slices; i++) {
 				if (flat)
-					normal(d, sin3a[i] * sin2b[j], cos3a[i] * sin2b[j], cos2b[j]);
+					glu_normal(d, sin3a[i] * sin2b[j], cos3a[i] * sin2b[j], cos2b[j]);
 				else if (smooth)
-					normal(d, sin2a[i] * sin2b[j], cos2a[i] * sin2b[j], cos2b[j]);
+					glu_normal(d, sin2a[i] * sin2b[j], cos2a[i] * sin2b[j], cos2b[j]);
 				if (tex)
 					texcoord(d, 1 - (float)i / (float)slices, 1 - (float)j / (float)stacks);
-				vertex(d, sin1b[j] * sin1a[i], sin1b[j] * cos1a[i], cos1b[j]);
+				glu_vertex(d, sin1b[j] * sin1a[i], sin1b[j] * cos1a[i], cos1b[j]);
 			}
-			end(d);
+			glu_end(d);
 		}
 		for (int i = 0; i < slices; i++) {
-			begin(d, GL_LINE_STRIP);
+			glu_begin(d, GL_LINE_STRIP);
 			for (int j = 0; j <= stacks; j++) {
 				if (flat)
-					normal(d, sin2a[i] * sin3b[j], cos2a[i] * sin3b[j], cos3b[j]);
+					glu_normal(d, sin2a[i] * sin3b[j], cos2a[i] * sin3b[j], cos3b[j]);
 				else if (smooth)
-					normal(d, sin2a[i] * sin2b[j], cos2a[i] * sin2b[j], cos2b[j]);
+					glu_normal(d, sin2a[i] * sin2b[j], cos2a[i] * sin2b[j], cos2b[j]);
 				if (tex)
 					texcoord(d, 1 - (float)i / (float)slices, 1 - (float)j / (float)stacks);
-				vertex(d, sin1a[i] * sin1b[j], cos1a[i] * sin1b[j], cos1b[j]);
+				glu_vertex(d, sin1a[i] * sin1b[j], cos1a[i] * sin1b[j], cos1b[j]);
 			}
-			end(d);
+			glu_end(d);
 		}
 		break;
 	default:
@@ -1035,7 +1090,7 @@ static void partial_disk(const struct draw *d, const struct quadric *q, double i
 		cosc[slices] = cosc[0];
 	}
 	if (q->normals == GLU_FLAT || q->normals == GLU_SMOOTH)
-		normal(d, 0, 0, outside ? 1.0f : -1.0f);
+		glu_normal(d, 0, 0, outside ? 1.0f : -1.0f);
 	/* loop j's radius, its texture coordinates' radius */
 #define RADIUS(j) ((float)(outer - delta * ((float)(j) / (float)loops)))
 #define TEXR(r) ((float)((r) / outer / 2))
@@ -1044,37 +1099,37 @@ static void partial_disk(const struct draw *d, const struct quadric *q, double i
 		int finish = loops;
 		if (inner == 0.0) {
 			finish = loops - 1;
-			begin(d, GL_TRIANGLE_FAN);
+			glu_begin(d, GL_TRIANGLE_FAN);
 			if (tex)
 				texcoord(d, 0.5f, 0.5f);
-			vertex(d, 0, 0, 0);
+			glu_vertex(d, 0, 0, 0);
 			float r = RADIUS(loops - 1), t = tex ? TEXR(r) : 0;
 			for (int n = 0; n <= slices; n++) {
 				int i = outside ? slices - n : n;
 				if (tex)
 					texcoord(d, t * sinc[i] + 0.5f, t * cosc[i] + 0.5f);
-				vertex(d, r * sinc[i], r * cosc[i], 0);
+				glu_vertex(d, r * sinc[i], r * cosc[i], 0);
 			}
-			end(d);
+			glu_end(d);
 		}
 		for (int j = 0; j < finish; j++) {
 			float rlow = RADIUS(j), rhigh = RADIUS(j + 1);
 			float tlow = tex ? TEXR(rlow) : 0, thigh = tex ? TEXR(rhigh) : 0;
-			begin(d, GL_QUAD_STRIP);
+			glu_begin(d, GL_QUAD_STRIP);
 			for (int i = 0; i <= slices; i++)
 				for (int k = 0; k < 2; k++) {
 					bool low = (k == 0) == outside;
 					float r = low ? rlow : rhigh, t = low ? tlow : thigh;
 					if (tex)
 						texcoord(d, t * sinc[i] + 0.5f, t * cosc[i] + 0.5f);
-					vertex(d, r * sinc[i], r * cosc[i], 0);
+					glu_vertex(d, r * sinc[i], r * cosc[i], 0);
 				}
-			end(d);
+			glu_end(d);
 		}
 		break;
 	}
 	case GLU_POINT:
-		begin(d, GL_POINTS);
+		glu_begin(d, GL_POINTS);
 		for (int i = 0; i < slices2; i++)
 			for (int j = 0; j <= loops; j++) {
 				float r = RADIUS(j);
@@ -1082,67 +1137,67 @@ static void partial_disk(const struct draw *d, const struct quadric *q, double i
 					float t = TEXR(r);
 					texcoord(d, t * sinc[i] + 0.5f, t * cosc[i] + 0.5f);
 				}
-				vertex(d, r * sinc[i], r * cosc[i], 0);
+				glu_vertex(d, r * sinc[i], r * cosc[i], 0);
 			}
-		end(d);
+		glu_end(d);
 		break;
 	case GLU_LINE:
 		if (inner == outer) {
-			begin(d, GL_LINE_STRIP);
+			glu_begin(d, GL_LINE_STRIP);
 			for (int i = 0; i <= slices; i++) {
 				if (tex)
 					texcoord(d, sinc[i] / 2 + 0.5f, cosc[i] / 2 + 0.5f);
-				vertex(d, (float)(inner * sinc[i]), (float)(inner * cosc[i]), 0);
+				glu_vertex(d, (float)(inner * sinc[i]), (float)(inner * cosc[i]), 0);
 			}
-			end(d);
+			glu_end(d);
 			break;
 		}
 		for (int j = 0; j <= loops; j++) {
 			float r = RADIUS(j), t = tex ? TEXR(r) : 0;
-			begin(d, GL_LINE_STRIP);
+			glu_begin(d, GL_LINE_STRIP);
 			for (int i = 0; i <= slices; i++) {
 				if (tex)
 					texcoord(d, t * sinc[i] + 0.5f, t * cosc[i] + 0.5f);
-				vertex(d, r * sinc[i], r * cosc[i], 0);
+				glu_vertex(d, r * sinc[i], r * cosc[i], 0);
 			}
-			end(d);
+			glu_end(d);
 		}
 		for (int i = 0; i < slices2; i++) {
-			begin(d, GL_LINE_STRIP);
+			glu_begin(d, GL_LINE_STRIP);
 			for (int j = 0; j <= loops; j++) {
 				float r = RADIUS(j);
 				if (tex) {
 					float t = TEXR(r);
 					texcoord(d, t * sinc[i] + 0.5f, t * cosc[i] + 0.5f);
 				}
-				vertex(d, r * sinc[i], r * cosc[i], 0);
+				glu_vertex(d, r * sinc[i], r * cosc[i], 0);
 			}
-			end(d);
+			glu_end(d);
 		}
 		break;
 	case GLU_SILHOUETTE:
 		if (sweep < 360.0)
 			for (int i = 0; i <= slices; i += slices) {
-				begin(d, GL_LINE_STRIP);
+				glu_begin(d, GL_LINE_STRIP);
 				for (int j = 0; j <= loops; j++) {
 					float r = RADIUS(j);
 					if (tex) {
 						float t = TEXR(r);
 						texcoord(d, t * sinc[i] + 0.5f, t * cosc[i] + 0.5f);
 					}
-					vertex(d, r * sinc[i], r * cosc[i], 0);
+					glu_vertex(d, r * sinc[i], r * cosc[i], 0);
 				}
-				end(d);
+				glu_end(d);
 			}
 		for (int j = 0; j <= loops; j += loops) {
 			float r = RADIUS(j), t = tex ? TEXR(r) : 0;
-			begin(d, GL_LINE_STRIP);
+			glu_begin(d, GL_LINE_STRIP);
 			for (int i = 0; i <= slices; i++) {
 				if (tex)
 					texcoord(d, t * sinc[i] + 0.5f, t * cosc[i] + 0.5f);
-				vertex(d, r * sinc[i], r * cosc[i], 0);
+				glu_vertex(d, r * sinc[i], r * cosc[i], 0);
 			}
-			end(d);
+			glu_end(d);
 			if (inner == outer)
 				break;
 		}
@@ -1226,60 +1281,8 @@ static void quadric_set(struct opengl *o, struct ndrv_call *c, unsigned fn, cons
 		quadric_error(c, &q, GLU_INVALID_ENUM);
 		return;
 	}
-	set_word(o, a[0].u, offset, v);
+	glu_set_word(o, a[0].u, offset, v);
 	ndrv_finish(c, 0);
-}
-
-/* ---- tessellators and NURBS renderers: their properties ----------------------------------- */
-
-static void tess_property(struct opengl *o, const union gl_arg *a)
-{
-	uint32_t t = object(o, a[0].u, TESS_MAGIC, TESS_SIZE);
-	double v = a[2].d;
-	if (!t)
-		return;
-	switch (a[1].u) {
-	case GLU_TESS_WINDING_RULE:
-		if (v == floor(v) && v >= GLU_TESS_WINDING_ODD && v <= GLU_TESS_WINDING_ABS_GEQ_TWO)
-			set_word(o, t, T_WINDING, (uint32_t)v);
-		break;
-	case GLU_TESS_BOUNDARY_ONLY: set_word(o, t, T_BOUNDARY, v != 0); break;
-	case GLU_TESS_TOLERANCE:
-		if (v >= 0 && v <= 1) {
-			uint64_t b;
-			memcpy(&b, &v, 8);
-			put_be64(opengl_out(o, t + T_TOLERANCE, 8), b);
-		}
-		break;
-	default: break;
-	}
-}
-
-static void get_tess_property(struct opengl *o, const union gl_arg *a)
-{
-	uint32_t t = object(o, a[0].u, TESS_MAGIC, TESS_SIZE);
-	double v = 0;
-	if (t && a[1].u == GLU_TESS_WINDING_RULE)
-		v = word(o, t, T_WINDING);
-	else if (t && a[1].u == GLU_TESS_BOUNDARY_ONLY)
-		v = word(o, t, T_BOUNDARY);
-	else if (t && a[1].u == GLU_TESS_TOLERANCE)
-		doubles_in(o, t + T_TOLERANCE, &v, 1);
-	double_out(o, a[2].u, v);
-}
-
-static void nurbs_property(struct opengl *o, const union gl_arg *a, bool get)
-{
-	uint32_t n = object(o, a[0].u, NURBS_MAGIC, NURBS_SIZE), k = a[1].u - GLU_AUTO_LOAD_MATRIX;
-	if (!n || k >= NURBS_PROPERTIES)
-		return;
-	if (get) {
-		uint8_t *p = opengl_out(o, a[2].u, 4);
-		if (p)
-			put_be32(p, word(o, n, N_PROPERTY + 4 * k));
-	} else {
-		set_word(o, n, N_PROPERTY + 4 * k, a[2].u);
-	}
 }
 
 /* ---- calls ------------------------------------------------------------------------------- */
@@ -1288,6 +1291,10 @@ void glu_call(struct opengl *o, struct opengl_context *x, struct ndrv_call *c, c
 {
 	if (c->entry == NDRV_ENTRY_RESUME) {
 		uint32_t r = c->arg[0];
+		if (ndrv_state(c, 0) == STEP_EVENTS) {
+			glu_events_resume(o, c);
+			return;
+		}
 		if (ndrv_state(c, 0) == STEP_NEW) {
 			if (r)
 				made(o, r, ndrv_state(c, 1));
@@ -1348,12 +1355,12 @@ void glu_call(struct opengl *o, struct opengl_context *x, struct ndrv_call *c, c
 		quadric_set(o, c, fn, a);
 		return;
 	case U_gluQuadricTexture:
-		if (object(o, a[0].u, QUADRIC_MAGIC, QUADRIC_SIZE))
-			set_word(o, a[0].u, Q_TEXTURE, a[1].u != 0);
+		if (glu_object(o, a[0].u, QUADRIC_MAGIC, QUADRIC_SIZE))
+			glu_set_word(o, a[0].u, Q_TEXTURE, a[1].u != 0);
 		break;
 	case U_gluQuadricCallback:
-		if (object(o, a[0].u, QUADRIC_MAGIC, QUADRIC_SIZE) && a[1].u == GLU_ERROR)
-			set_word(o, a[0].u, Q_ERROR, a[2].u);
+		if (glu_object(o, a[0].u, QUADRIC_MAGIC, QUADRIC_SIZE) && a[1].u == GLU_ERROR)
+			glu_set_word(o, a[0].u, Q_ERROR, a[2].u);
 		break;
 	case U_gluSphere: case U_gluCylinder: case U_gluDisk: case U_gluPartialDisk:
 		draw_quadric(&d, c, fn, a);
@@ -1363,20 +1370,17 @@ void glu_call(struct opengl *o, struct opengl_context *x, struct ndrv_call *c, c
 	case U_gluDeleteTess: delete_object(o, c, a[0].u, TESS_MAGIC, TESS_SIZE); return;
 	case U_gluNewNurbsRenderer: new_object(o, c, NURBS_MAGIC, NURBS_SIZE); return;
 	case U_gluDeleteNurbsRenderer: delete_object(o, c, a[0].u, NURBS_MAGIC, NURBS_SIZE); return;
-	case U_gluTessProperty: tess_property(o, a); break;
-	case U_gluGetTessProperty: get_tess_property(o, a); break;
-	case U_gluNurbsProperty: nurbs_property(o, a, false); break;
-	case U_gluGetNurbsProperty: nurbs_property(o, a, true); break;
-	case U_gluTessCallback: case U_gluTessNormal: case U_gluTessBeginContour: case U_gluTessEndContour:
-	case U_gluTessBeginPolygon: case U_gluNurbsCallback: case U_gluLoadSamplingMatrices: case U_gluBeginCurve:
-	case U_gluBeginSurface: case U_gluBeginTrim: case U_gluEndTrim: case U_gluBeginPolygon:
-		break;                          /* (accepted: what they'd start draws nothing) */
-	default:                                /* (what tessellates or draws NURBS) */
-		if (!(o->glu_told >> fn & 1)) {
-			o->glu_told |= 1ull << fn;
-			printf("opengl: %s isn't done yet\n", names[fn]);
-			fflush(stdout);
-		}
+	case U_gluTessProperty: case U_gluGetTessProperty: case U_gluTessCallback: case U_gluTessNormal:
+	case U_gluTessVertex: case U_gluTessBeginPolygon: case U_gluTessBeginContour: case U_gluTessEndContour:
+	case U_gluTessEndPolygon: case U_gluBeginPolygon: case U_gluNextContour: case U_gluEndPolygon:
+		glu_tess_call(o, c, fn, a);
+		return;
+	case U_gluNurbsProperty: case U_gluGetNurbsProperty: case U_gluNurbsCallback: case U_gluLoadSamplingMatrices:
+	case U_gluBeginCurve: case U_gluEndCurve: case U_gluNurbsCurve: case U_gluBeginSurface: case U_gluEndSurface:
+	case U_gluNurbsSurface: case U_gluBeginTrim: case U_gluEndTrim: case U_gluPwlCurve:
+		glu_nurbs_call(o, x, c, fn, a);
+		return;
+	default:
 		break;
 	}
 	ndrv_finish(c, r);

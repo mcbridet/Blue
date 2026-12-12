@@ -47,6 +47,7 @@ void glf_lighting_init(struct gl_state *st)
 	}
 	for (int f = 0; f < 2; f++) {
 		struct gl_material *m = &st->material[f];
+		m->indexes[1] = m->indexes[2] = 1;
 		set4(m->ambient, 0.2f, 0.2f, 0.2f, 1);
 		set4(m->diffuse, 0.8f, 0.8f, 0.8f, 1);
 		set4(m->specular, 0, 0, 0, 1);
@@ -262,7 +263,8 @@ static void set_material(struct gl_state *st, uint32_t face, uint32_t pname, con
 		case GL_SPECULAR: memcpy(m->specular, v, 4 * sizeof *v); break;
 		case GL_EMISSION: memcpy(m->emission, v, 4 * sizeof *v); break;
 		case GL_SHININESS: m->shininess = v[0]; break;
-		default: break;                 /* (color indexes: no color index mode) */
+		case GL_COLOR_INDEXES: memcpy(m->indexes, v, sizeof m->indexes); break;
+		default: break;
 		}
 	}
 }
@@ -322,7 +324,7 @@ void glf_fog(struct gl_state *st, uint32_t pname, const float *v)
 		for (int k = 0; k < 4; k++)
 			st->fog_color[k] = v[k] < 0 ? 0 : v[k] > 1 ? 1 : v[k];
 		break;
-	case GL_FOG_INDEX: break;
+	case GL_FOG_INDEX: st->fog_index = v[0]; break;
 	default:
 		glf_error(st, GL_INVALID_ENUM);
 		return;
@@ -412,7 +414,7 @@ unsigned glf_get_material(struct gl_state *st, uint32_t face, uint32_t pname, do
 	case GL_SPECULAR: return values(v, m->specular, 4);
 	case GL_EMISSION: return values(v, m->emission, 4);
 	case GL_SHININESS: return values(v, &m->shininess, 1);
-	case GL_COLOR_INDEXES: v[0] = 0; v[1] = v[2] = 1; return 3;
+	case GL_COLOR_INDEXES: return values(v, m->indexes, 3);
 	default: glf_error(st, GL_INVALID_ENUM); return 0;
 	}
 }
@@ -462,7 +464,7 @@ unsigned glf_get_lighting(struct gl_state *st, uint32_t pname, double *v)
 	case GL_FOG_START: v[0] = st->fog_start; return 1;
 	case GL_FOG_END: v[0] = st->fog_end; return 1;
 	case GL_FOG_COLOR: return values(v, st->fog_color, 4);
-	case GL_FOG_INDEX: v[0] = 0; return 1;
+	case GL_FOG_INDEX: v[0] = st->fog_index; return 1;
 	default: return 0;
 	}
 }
@@ -500,6 +502,61 @@ static float power(float x, float y)
 	return y == 0 ? 1 : x > 0 ? (float)pow(x, y) : 0;
 }
 
+/* A light's direction from the vertex (vp, unit) and its attenuation times its spot (att x spot) there */
+static float light_vp(const struct gl_light *l, const float eye[4], float vp[3])
+{
+	float att = 1;
+	if (l->position[3] != 0) {
+		for (int k = 0; k < 3; k++)
+			vp[k] = l->position[k] / l->position[3] - eye[k];
+		float d = sqrtf(dot3(vp, vp));
+		if (d > 0)
+			for (int k = 0; k < 3; k++)
+				vp[k] /= d;
+		float denom = l->attenuation[0] + l->attenuation[1] * d + l->attenuation[2] * d * d;
+		att = denom > 0 ? 1 / denom : 1;
+	} else {
+		memcpy(vp, l->position, 3 * sizeof *vp);
+		normalize(vp);
+	}
+	float spot = 1;
+	if (l->spot_cutoff != 180) {
+		float s[3];
+		memcpy(s, l->spot_direction, sizeof s);
+		normalize(s);
+		float cosine = -dot3(vp, s);
+		double sd, cd;
+		glf_sincos(l->spot_cutoff, &sd, &cd);
+		spot = cosine >= (float)cd ? power(cosine, l->spot_exponent) : 0;
+	}
+	return att * spot;
+}
+
+/* n . h for a light in direction vp (the specular term's: or, with Apple's specular vector, n x (n x l)'s) */
+static float ndoth_of(const struct gl_state *st, const float eye[4], const float n[3], const float vp[3])
+{
+	float e[3] = { 0, 0, 1 };              /* (toward the eye) */
+	if (st->local_viewer) {
+		e[0] = -eye[0];
+		e[1] = -eye[1];
+		e[2] = -eye[2];
+		normalize(e);
+	}
+	if (st->specular_vector) {     /* (GL_APPLE_specular_vector: the light's reflection, 2 n x (n x l) + l) */
+		float nl[3], r[3];
+		cross3(n, vp, nl);
+		cross3(n, nl, r);
+		for (int k = 0; k < 3; k++)
+			r[k] = 2 * r[k] + vp[k];
+		return dot3(r, e);
+	}
+	float h[3];
+	for (int k = 0; k < 3; k++)
+		h[k] = vp[k] + e[k];
+	normalize(h);
+	return dot3(n, h);
+}
+
 /*
  * A face's lit colors at a vertex (eye coordinates; its normal n, for the
  * face): primary and secondary (all specular in the secondary, if separate)
@@ -514,31 +571,8 @@ static void light_face(const struct gl_state *st, const struct gl_material *m, c
 		if (!st->caps[GLF_CAP_LIGHT0 + i])
 			continue;
 		const struct gl_light *l = &st->lights[i];
-		float vp[3], att = 1;
-		if (l->position[3] != 0) {
-			for (int k = 0; k < 3; k++)
-				vp[k] = l->position[k] / l->position[3] - eye[k];
-			float d = sqrtf(dot3(vp, vp));
-			if (d > 0)
-				for (int k = 0; k < 3; k++)
-					vp[k] /= d;
-			float denom = l->attenuation[0] + l->attenuation[1] * d + l->attenuation[2] * d * d;
-			att = denom > 0 ? 1 / denom : 1;
-		} else {
-			memcpy(vp, l->position, 3 * sizeof *vp);
-			normalize(vp);
-		}
-		float spot = 1;
-		if (l->spot_cutoff != 180) {
-			float s[3];
-			memcpy(s, l->spot_direction, sizeof s);
-			normalize(s);
-			float cosine = -dot3(vp, s);
-			double sd, cd;
-			glf_sincos(l->spot_cutoff, &sd, &cd);
-			spot = cosine >= (float)cd ? power(cosine, l->spot_exponent) : 0;
-		}
-		float f = att * spot;
+		float vp[3];
+		float f = light_vp(l, eye, vp);
 		if (!(f > 0))
 			continue;
 		float ndotl = dot3(n, vp);
@@ -548,28 +582,7 @@ static void light_face(const struct gl_state *st, const struct gl_material *m, c
 			continue;
 		for (int k = 0; k < 3; k++)
 			c[k] += f * ndotl * m->diffuse[k] * l->diffuse[k];
-		float e[3] = { 0, 0, 1 };              /* (toward the eye) */
-		if (st->local_viewer) {
-			e[0] = -eye[0];
-			e[1] = -eye[1];
-			e[2] = -eye[2];
-			normalize(e);
-		}
-		float ndoth;
-		if (st->specular_vector) {     /* (GL_APPLE_specular_vector: the light's reflection, 2 n x (n x l) + l) */
-			float nl[3], r[3];
-			cross3(n, vp, nl);
-			cross3(n, nl, r);
-			for (int k = 0; k < 3; k++)
-				r[k] = 2 * r[k] + vp[k];
-			ndoth = dot3(r, e);
-		} else {
-			float h[3];
-			for (int k = 0; k < 3; k++)
-				h[k] = vp[k] + e[k];
-			normalize(h);
-			ndoth = dot3(n, h);
-		}
+		float ndoth = ndoth_of(st, eye, n, vp);
 		if (ndoth > 0) {
 			float p = f * power(ndoth, m->shininess);
 			for (int k = 0; k < 3; k++)
@@ -587,6 +600,40 @@ static void light_face(const struct gl_state *st, const struct gl_material *m, c
 	}
 	primary[3] = clampf(m->diffuse[3]);
 	secondary[3] = 0;
+}
+
+/*
+ * A face's lit color index at a vertex (OpenGL 1.2's 2.13.5): the lights'
+ * diffuse and specular intensities as their luminance, ambient light only
+ * in the material's ambient index; the result as a vertex's color
+ */
+static void light_index(const struct gl_state *st, const struct gl_material *m, const float eye[4],
+			const float n[3], float primary[4], float secondary[4])
+{
+	float s = 0, d = 0;
+	for (unsigned i = 0; i < GLF_LIGHTS; i++) {
+		if (!st->caps[GLF_CAP_LIGHT0 + i])
+			continue;
+		const struct gl_light *l = &st->lights[i];
+		float vp[3];
+		float f = light_vp(l, eye, vp);
+		if (!(f > 0))
+			continue;
+		float ndotl = dot3(n, vp);
+		if (!(ndotl > 0))
+			continue;
+		d += f * (0.30f * l->diffuse[0] + 0.59f * l->diffuse[1] + 0.11f * l->diffuse[2]) * ndotl;
+		float ndoth = ndoth_of(st, eye, n, vp);
+		if (ndoth > 0)
+			s += f * (0.30f * l->specular[0] + 0.59f * l->specular[1] + 0.11f * l->specular[2]) *
+			     power(ndoth, m->shininess);
+	}
+	float s1 = s < 1 ? s : 1, am = m->indexes[0], dm = m->indexes[1], sm = m->indexes[2];
+	float c = am + d * (1 - s1) * (dm - am) + s1 * (sm - am);
+	primary[0] = glf_index_color(c < sm ? c : sm);
+	primary[1] = primary[2] = 0;
+	primary[3] = 1;
+	memset(secondary, 0, 4 * sizeof *secondary);
 }
 
 void glf_shade(struct gl_state *st, const float obj[4], struct gl_vertex *v)
@@ -627,13 +674,21 @@ void glf_shade(struct gl_state *st, const float obj[4], struct gl_vertex *v)
 	/* colors */
 	if (lighting) {
 		track_color(st);
-		light_face(st, &st->material[0], eye, n, v->color[0], v->secondary[0]);
+		typedef void light_fn(const struct gl_state *, const struct gl_material *, const float[4], const float[3],
+				      float[4], float[4]);
+		light_fn *light = st->index_mode ? light_index : light_face;
+		light(st, &st->material[0], eye, n, v->color[0], v->secondary[0]);
 		if (st->two_side) {
 			float back[3] = { -n[0], -n[1], -n[2] };
-			light_face(st, &st->material[1], eye, back, v->color[1], v->secondary[1]);
+			light(st, &st->material[1], eye, back, v->color[1], v->secondary[1]);
 		} else {
 			memcpy(v->color[1], v->color[0], sizeof v->color[0]);
 			memcpy(v->secondary[1], v->secondary[0], sizeof v->secondary[0]);
+		}
+	} else if (st->index_mode) {
+		for (int i = 0; i < 4; i++) {
+			v->color[0][i] = v->color[1][i] = i == 0 ? glf_index_color(st->index) : i == 3 ? 1 : 0;
+			v->secondary[0][i] = v->secondary[1][i] = 0;
 		}
 	} else {
 		for (int i = 0; i < 4; i++) {

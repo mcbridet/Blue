@@ -63,7 +63,9 @@ static const char vertex_source[] =
  * textured, UNIT0 and UNIT1 (sampled), PROJECTIVE0 and PROJECTIVE1, and
  * VOLUME0 and VOLUME1 (3D textures), and the stages' code between the head
  * and the tail (see stage_code()); COVER (alpha times the coverage:
- * OpenGL's smooth points and lines), STIPPLE (the polygon stipple; rows go
+ * OpenGL's smooth points and lines), AA (antialiased triangles: the
+ * coverage counted per pixel from the edges' uniforms, as raster.c's
+ * raster_aa_cover()), STIPPLE (the polygon stipple; rows go
  * up from the bottom of the target, as OpenGL's do), LOD_BIAS (the units'
  * biases added to the GPU's levels of detail).
  */
@@ -80,6 +82,10 @@ static const char fragment_head[] =
 	"#ifdef STIPPLE\n"
 	"uniform vec2 u_size;\n"
 	"uniform uint u_stipple[32];\n"
+	"#endif\n"
+	"#ifdef AA\n"
+	"uniform vec4 u_aa[3];\n"                        /* each edge's a, b, px, py (raster_aa_edges()) */
+	"uniform int u_aa_own;\n"
 	"#endif\n"
 	"#ifdef VOLUME0\n"
 	"uniform sampler3D u_texture0;\n"
@@ -118,6 +124,39 @@ static const char fragment_head[] =
 	"	uint sy = uint(u_size.y) - 1u - uint(gl_FragCoord.y);\n"
 	"	if ((u_stipple[sy & 31u] >> (31u - (uint(gl_FragCoord.x) & 31u)) & 1u) == 0u)\n"
 	"		discard;\n"
+	"#endif\n"
+	"#ifdef AA\n"
+	"	float cover = 1.0;\n"
+	"	{\n"
+	"		vec3 e;\n"
+	"		bool whole = true;\n"
+	"		for (int i = 0; i < 3; i++) {\n"
+	"			e[i] = u_aa[i].x * (gl_FragCoord.x - u_aa[i].z) + u_aa[i].y * (gl_FragCoord.y - u_aa[i].w);\n"
+	"			float d = e[i] / sqrt(u_aa[i].x * u_aa[i].x + u_aa[i].y * u_aa[i].y);\n"
+	"			if (d < -0.7072)\n"
+	"				discard;\n"
+	"			whole = whole && d >= 0.7072;\n"
+	"		}\n"
+	"		if (!whole) {\n"
+	"			int n = 0;\n"
+	"			for (int j = 0; j < 16; j++) {\n"
+	"				float oy = (float(j) + 0.5) / 16.0 - 0.5;\n"
+	"				for (int k = 0; k < 16; k++) {\n"
+	"					float ox = (float(k) + 0.5) / 16.0 - 0.5;\n"
+	"					bool in_ = true;\n"
+	"					for (int i = 0; i < 3 && in_; i++) {\n"
+	"						float s = (e[i] + u_aa[i].x * ox) + u_aa[i].y * oy;\n"
+	"						in_ = s > 0.0 || (s == 0.0 && ((u_aa_own >> i) & 1) != 0);\n"
+	"					}\n"
+	"					if (in_)\n"
+	"						n++;\n"
+	"				}\n"
+	"			}\n"
+	"			if (n == 0)\n"
+	"				discard;\n"
+	"			cover = float(n) / 256.0;\n"
+	"		}\n"
+	"	}\n"
 	"#endif\n"
 	"#ifdef PERSPECTIVE_Z\n"
 	"	gl_FragDepth = v_invw > 0.0 ? v_invw / (1.0 + v_invw) : 0.0;\n"
@@ -192,6 +231,9 @@ static const char fragment_tail[] =
 	"#ifdef COVER\n"
 	"	c.a *= v_cover;\n"
 	"#endif\n"
+	"#ifdef AA\n"
+	"	c.a *= cover;\n"
+	"#endif\n"
 	"	if (u_alpha_test != 0) {\n"
 	"		bool pass = u_alpha_test == 1 ? c.a < u_alpha_ref : u_alpha_test == 2 ? c.a == u_alpha_ref :\n"
 	"			    u_alpha_test == 3 ? c.a <= u_alpha_ref : u_alpha_test == 4 ? c.a > u_alpha_ref :\n"
@@ -211,7 +253,7 @@ enum { MODE_COLOR, MODE_TEXTURED, MODE_BITMAP, MODE_PIXELS };
 
 /* What a program draws: what it's made for (all but the stages of textured drawing zero) */
 struct program_key {
-	uint8_t mode, perspective_z, units, projective, volume, stages, cover, stipple, lod_bias;
+	uint8_t mode, perspective_z, units, projective, volume, stages, cover, stipple, lod_bias, aa;
 	struct raster_stage stage[RASTER_STAGES];       /* (but for their constants, which are uniforms) */
 };
 
@@ -220,7 +262,7 @@ struct program {
 	GLuint id;
 	GLint size, texture0, texture1, constant, fog_mode, fog_coord, fog_color, fog_start, fog_end, fog_density,
 	      alpha_test, alpha_ref, transparent, pix_origin, pix_inv, pix_size, pix_kind, pix_bit, pix_color, pix_z,
-	      stipple, lod_bias;
+	      stipple, lod_bias, aa, aa_own;
 };
 
 /* per vertex: x, y, z, 1/w, the colors (r, g, b, a), fog, each unit's s/w, t/w, q/w, then each's r/w, coverage */
@@ -233,9 +275,13 @@ _Static_assert(RASTER_UNITS == 2 && RASTER_COLORS == 3 && RASTER_CONSTANT == 6, 
 struct gpu_target {
 	int width, height;
 	GLuint fbo, color, depth;
+	unsigned naux;
+	GLuint aux[RASTER_AUX];                 /* (color attachments 1 to naux) */
+	unsigned drawing;                       /* the color buffer drawn into: 0, or an auxiliary one's k + 1 */
 };
 
-enum job { JOB_NONE, JOB_TARGET_NEW, JOB_TARGET_FREE, JOB_COPY, JOB_DRAW, JOB_READ, JOB_READ_DEPTH, JOB_QUIT };
+enum job { JOB_NONE, JOB_TARGET_NEW, JOB_TARGET_FREE, JOB_COPY, JOB_DRAW, JOB_READ, JOB_READ_DEPTH, JOB_DRAW_READ,
+	   JOB_QUIT };
 
 /* Commands cut into draw calls: consecutive ones that draw the same way */
 struct range {
@@ -246,6 +292,7 @@ struct range {
 	const struct raster_texture *image;     /* (bitmaps, pixels) */
 	const struct raster_cmd *pixels;        /* (pixels: the command) */
 	bool cover, stipple;                    /* (OpenGL's smooth points and lines; stippled triangles) */
+	const struct raster_cmd *aa;            /* (an antialiased triangle: the command) */
 };
 
 struct gpu {
@@ -267,6 +314,7 @@ struct gpu {
 	const struct raster_cmd *cmds;
 	unsigned n;
 	uint32_t *color;
+	unsigned aux_read;                      /* (JOB_READ: 0 for the color, else the auxiliary buffer + 1) */
 	float *depth_out;
 	uint8_t *stencil_out;
 	bool job_ok;
@@ -408,12 +456,13 @@ static struct program *program_of(struct gpu *g, const struct program_key *key)
 
 	struct gl *gl = &g->gl;
 	char defines[512], code[4096];
-	snprintf(defines, sizeof defines, "#define MODE %u\n%s%s%s%s%s%s%s%s%s%s", key->mode,
+	snprintf(defines, sizeof defines, "#define MODE %u\n%s%s%s%s%s%s%s%s%s%s%s", key->mode,
 		 key->perspective_z ? "#define PERSPECTIVE_Z\n" : "", key->units & 1 ? "#define UNIT0\n" : "",
 		 key->units & 2 ? "#define UNIT1\n" : "", key->projective & 1 ? "#define PROJECTIVE0\n" : "",
 		 key->projective & 2 ? "#define PROJECTIVE1\n" : "", key->volume & 1 ? "#define VOLUME0\n" : "",
 		 key->volume & 2 ? "#define VOLUME1\n" : "", key->cover ? "#define COVER\n" : "",
-		 key->stipple ? "#define STIPPLE\n" : "", key->lod_bias ? "#define LOD_BIAS\n" : "");
+		 key->stipple ? "#define STIPPLE\n" : "", key->lod_bias ? "#define LOD_BIAS\n" : "",
+		 key->aa ? "#define AA\n" : "");
 	stage_code(key, code, sizeof code);
 	debug(g, "program %u: %s%s", g->nprograms, defines, code);
 	GLuint vs = compile(g, GL_VERTEX_SHADER, "", vertex_source, "", "");
@@ -463,6 +512,8 @@ static struct program *program_of(struct gpu *g, const struct program_key *key)
 	U(pix_z, "u_pix_z");
 	U(stipple, "u_stipple");
 	U(lod_bias, "u_lod_bias");
+	U(aa, "u_aa");
+	U(aa_own, "u_aa_own");
 #undef U
 	gl->UseProgram(p->id);
 	gl->Uniform1i(p->texture0, 0);
@@ -480,6 +531,7 @@ static void key_of(const struct raster_state *s, const struct range *r, struct p
 	k->perspective_z = s->perspective_z;
 	k->cover = r->cover;
 	k->stipple = r->stipple;
+	k->aa = r->aa != NULL;
 	if (mode != MODE_TEXTURED)
 		return;
 	k->units = (uint8_t)raster_units_used(s);
@@ -603,9 +655,16 @@ static bool new_target(struct gpu *g, struct gpu_target *t)
 	gl->GenRenderbuffers(1, &t->depth);
 	gl->BindRenderbuffer(GL_RENDERBUFFER, t->depth);
 	gl->RenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH32F_STENCIL8, t->width, t->height);
+	for (unsigned k = 0; k < t->naux; k++) {
+		gl->GenRenderbuffers(1, &t->aux[k]);
+		gl->BindRenderbuffer(GL_RENDERBUFFER, t->aux[k]);
+		gl->RenderbufferStorage(GL_RENDERBUFFER, GL_RGBA8, t->width, t->height);
+	}
 	gl->GenFramebuffers(1, &t->fbo);
 	gl->BindFramebuffer(GL_FRAMEBUFFER, t->fbo);
 	gl->FramebufferRenderbuffer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER, t->color);
+	for (unsigned k = 0; k < t->naux; k++)
+		gl->FramebufferRenderbuffer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0 + 1 + k, GL_RENDERBUFFER, t->aux[k]);
 	gl->FramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_RENDERBUFFER, t->depth);
 	if (gl->CheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE)
 		return false;
@@ -617,6 +676,11 @@ static bool new_target(struct gpu *g, struct gpu_target *t)
 	gl->ClearDepth(0);
 	gl->ClearStencil(0);
 	gl->Clear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT);
+	for (unsigned k = 0; k < t->naux; k++) {
+		gl->DrawBuffer(GL_COLOR_ATTACHMENT0 + 1 + k);
+		gl->Clear(GL_COLOR_BUFFER_BIT);
+	}
+	gl->DrawBuffer(GL_COLOR_ATTACHMENT0);
 	gl->Enable(GL_SCISSOR_TEST);
 	return true;
 }
@@ -627,6 +691,8 @@ static void free_target(struct gpu *g, struct gpu_target *t)
 	gl->DeleteFramebuffers(1, &t->fbo);
 	gl->DeleteRenderbuffers(1, &t->color);
 	gl->DeleteRenderbuffers(1, &t->depth);
+	for (unsigned k = 0; k < t->naux; k++)
+		gl->DeleteRenderbuffers(1, &t->aux[k]);
 	free(t);
 }
 
@@ -803,6 +869,51 @@ static bool put_gl(struct gpu *g, const struct raster_state *s, const struct ras
 	return q.ok;
 }
 
+/*
+ * An antialiased triangle: the pixels its bounding box touches (within the
+ * clip), as a rectangle whose corners have the triangle's plane's values
+ * carried out to them, for the shader to count each pixel's coverage; false
+ * only if there's no memory (*drawn: whether there's anything to draw)
+ */
+static bool put_aa(struct gpu *g, const struct raster_state *s, const struct raster_cmd *c, bool *drawn)
+{
+	const struct raster_vertex *v = c->v;
+	float e[3][4];
+	unsigned own;
+	*drawn = false;
+	if (!raster_aa_edges(&v[0], &v[1], &v[2], e, &own))
+		return true;
+	float minx = fminf(v[0].x, fminf(v[1].x, v[2].x)), maxx = fmaxf(v[0].x, fmaxf(v[1].x, v[2].x));
+	float miny = fminf(v[0].y, fminf(v[1].y, v[2].y)), maxy = fmaxf(v[0].y, fmaxf(v[1].y, v[2].y));
+	if (!(fabsf(minx) < 1e6f && fabsf(maxx) < 1e6f && fabsf(miny) < 1e6f && fabsf(maxy) < 1e6f))
+		return true;
+	float x0 = fmaxf(floorf(minx), (float)s->clip_left), x1 = fminf(ceilf(maxx), (float)s->clip_right);
+	float y0 = fmaxf(floorf(miny), (float)s->clip_top), y1 = fminf(ceilf(maxy), (float)s->clip_bottom);
+	if (!(x0 < x1 && y0 < y1))
+		return true;
+	float *p = new_vertices(g, 6);
+	if (!p)
+		return false;
+	double det = ((double)v[1].x - v[0].x) * ((double)v[2].y - v[0].y) -
+		     ((double)v[2].x - v[0].x) * ((double)v[1].y - v[0].y);
+	const float corner[6][2] = { { x0, y0 }, { x1, y0 }, { x1, y1 }, { x0, y0 }, { x1, y1 }, { x0, y1 } };
+	for (int k = 0; k < 6; k++) {
+		double dx = (double)corner[k][0] - v[0].x, dy = (double)corner[k][1] - v[0].y;
+		double w1 = (dx * ((double)v[2].y - v[0].y) - ((double)v[2].x - v[0].x) * dy) / det;
+		double w2 = (((double)v[1].x - v[0].x) * dy - dx * ((double)v[1].y - v[0].y)) / det;
+		double w[3] = { 1 - w1 - w2, w1, w2 };
+		struct raster_vertex q;
+		float *qf = (float *)&q;
+		const float *f[3] = { (const float *)&v[0], (const float *)&v[1], (const float *)&v[2] };
+		for (size_t j = 0; j < sizeof q / sizeof(float); j++)
+			qf[j] = (float)(w[0] * f[0][j] + w[1] * f[1][j] + w[2] * f[2][j]);
+		q.z = q.z < 0 ? 0 : q.z > 1 ? 1 : q.z;
+		put_vertex(p + k * FLOATS, &q, corner[k][0], corner[k][1]);
+	}
+	*drawn = true;
+	return true;
+}
+
 /* The pixels a pixels command may draw (as raster.c's pixel_span(): the shader finds each one's texel) */
 static bool put_pixels(struct gpu *g, const struct raster_cmd *c)
 {
@@ -837,13 +948,14 @@ static bool put_bitmap(struct gpu *g, const struct raster_texture *image, const 
 }
 
 static bool add_range(struct gpu *g, unsigned first, const struct raster_cmd *clear, unsigned state, int mode,
-		      const struct raster_texture *image, const struct raster_cmd *pixels, bool cover, bool stipple)
+		      const struct raster_texture *image, const struct raster_cmd *pixels, bool cover, bool stipple,
+		      const struct raster_cmd *aa)
 {
 	unsigned count = (unsigned)g->nverts - first;
 	if (!clear && !count)
 		return true;
 	struct range *last = g->nranges ? &g->ranges[g->nranges - 1] : NULL;
-	if (!clear && !pixels && last && !last->clear && last->state == state && last->mode == mode &&
+	if (!clear && !pixels && !aa && last && !last->aa && !last->clear && last->state == state && last->mode == mode &&
 	    last->image == image && last->cover == cover && last->stipple == stipple &&
 	    last->first + last->count == first) {
 		last->count += count;
@@ -857,7 +969,7 @@ static bool add_range(struct gpu *g, unsigned first, const struct raster_cmd *cl
 		g->ranges = r;
 		g->ranges_cap = cap;
 	}
-	g->ranges[g->nranges++] = (struct range){ first, count, clear, state, mode, image, pixels, cover, stipple };
+	g->ranges[g->nranges++] = (struct range){ first, count, clear, state, mode, image, pixels, cover, stipple, aa };
 	return true;
 }
 
@@ -873,11 +985,18 @@ static bool build(struct gpu *g, const struct raster_state *states, const struct
 		int mode = MODE_COLOR;
 		const struct raster_texture *image = NULL;
 		bool ok = true, cover = false, stipple = false;
+		const struct raster_cmd *aa = NULL;
 		switch (c->kind) {
 		case RASTER_CMD_TRIANGLE: {
 			if (raster_textured(s, c->textured))
 				mode = MODE_TEXTURED;
 			stipple = s->polygon_stippled;
+			if (s->smooth) {
+				bool drawn;
+				ok = put_aa(g, s, c, &drawn);
+				aa = drawn ? c : NULL;
+				break;
+			}
 			float *p = new_vertices(g, 3);
 			ok = p != NULL;
 			for (int j = 0; ok && j < 3; j++)
@@ -913,12 +1032,13 @@ static bool build(struct gpu *g, const struct raster_state *states, const struct
 			ok = put_pixels(g, c);
 			break;
 		case RASTER_CMD_CLEAR:
-			ok = add_range(g, first, c, c->state, 0, NULL, NULL, false, false);
+			ok = add_range(g, first, c, c->state, 0, NULL, NULL, false, false, NULL);
 			continue;
 		default:
 			continue;
 		}
-		if (!ok || !add_range(g, first, NULL, c->state, mode, image, mode == MODE_PIXELS ? c : NULL, cover, stipple))
+		if (!ok || !add_range(g, first, NULL, c->state, mode, image, mode == MODE_PIXELS ? c : NULL, cover, stipple,
+				      aa))
 			return false;
 	}
 	return true;
@@ -1118,7 +1238,16 @@ static void draw_pixels(struct gpu *g, const struct raster_state *s, const struc
 		}
 }
 
-static bool draw(struct gpu *g, const struct gpu_target *t, const struct raster_state *states,
+/* Colors drawn into the target's color buffer b (0, or an auxiliary one's k + 1) from now on */
+static void draw_into(struct gpu *g, struct gpu_target *t, unsigned b)
+{
+	if (t->drawing != b) {
+		g->gl.DrawBuffer(GL_COLOR_ATTACHMENT0 + b);
+		t->drawing = b;
+	}
+}
+
+static bool draw(struct gpu *g, struct gpu_target *t, const struct raster_state *states,
 		 const struct raster_cmd *cmds, unsigned n)
 {
 	struct gl *gl = &g->gl;
@@ -1132,17 +1261,30 @@ static bool draw(struct gpu *g, const struct gpu_target *t, const struct raster_
 	for (unsigned k = 0; k < g->nranges; k++) {
 		const struct range *r = &g->ranges[k];
 		const struct raster_state *s = &states[r->state];
+		if (s->buffer > t->naux)
+			continue;
+		draw_into(g, t, s->buffer);
 		if (r->clear) {
 			clear(g, t, s, r->clear);
 			continue;
 		}
 		if (!set_state(g, t, s, r))
 			return false;
-		if (r->pixels)
+		if (r->pixels) {
 			draw_pixels(g, s, r);
-		else
+		} else if (r->aa) {
+			float e[3][4];
+			unsigned own;
+			const struct program *p = &g->programs[g->last_program];
+			raster_aa_edges(&r->aa->v[0], &r->aa->v[1], &r->aa->v[2], e, &own);
+			gl->Uniform4fv(p->aa, 3, &e[0][0]);
+			gl->Uniform1i(p->aa_own, (GLint)own);
 			gl->DrawArrays(GL_TRIANGLES, (GLint)r->first, (GLsizei)r->count);
+		} else {
+			gl->DrawArrays(GL_TRIANGLES, (GLint)r->first, (GLsizei)r->count);
+		}
 	}
+	draw_into(g, t, 0);
 	return true;
 }
 
@@ -1158,11 +1300,11 @@ static void copy(struct gpu *g, const struct gpu_target *to, const struct gpu_ta
 	gl->BindFramebuffer(GL_FRAMEBUFFER, 0);
 }
 
-static void read_back(struct gpu *g, const struct gpu_target *t, uint32_t *color)
+static void read_back(struct gpu *g, const struct gpu_target *t, unsigned buffer, uint32_t *color)
 {
 	struct gl *gl = &g->gl;
 	gl->BindFramebuffer(GL_READ_FRAMEBUFFER, t->fbo);
-	gl->ReadBuffer(GL_COLOR_ATTACHMENT0);
+	gl->ReadBuffer(GL_COLOR_ATTACHMENT0 + buffer);
 	gl->ReadPixels(0, 0, t->width, t->height, GL_BGRA, GL_UNSIGNED_INT_8_8_8_8_REV, color);
 }
 
@@ -1279,7 +1421,7 @@ static bool self_test(struct gpu *g, char *why, size_t why_size)
 	cmds[7].v[0].x = 44.4f;
 	cmds[7].v[0].y = 36.6f;
 
-	struct raster_target cpu = { W, H, cpu_color, cpu_depth, NULL };
+	struct raster_target cpu = { W, H, cpu_color, cpu_depth, NULL, { NULL } };
 	for (unsigned k = 0; k < 8; k++) {
 		const struct raster_cmd *c = &cmds[k];
 		const struct raster_state *s = &states[c->state];
@@ -1306,7 +1448,7 @@ static bool self_test(struct gpu *g, char *why, size_t why_size)
 	t->height = H;
 	bool ok = new_target(g, t) && draw(g, t, states, cmds, 8);
 	if (ok) {
-		read_back(g, t, gpu_color);
+		read_back(g, t, 0, gpu_color);
 		ok = g->gl.GetError() == GL_NO_ERROR;
 	}
 	g->gl.DeleteTextures(1, &tx.gpu);
@@ -1433,7 +1575,13 @@ static void cleanup(struct gpu *g)
 
 /* ---- the thread: jobs -------------------------------------------------------------------- */
 
-static const char *const job_names[] = { "none", "target", "free", "copy", "draw", "read", "read depth", "quit" };
+static const char *const job_names[] = { "none", "target", "free", "copy", "draw", "read", "read depth", "draw and read",
+					 "quit" };
+
+static uint64_t elapsed(const struct timespec *a, const struct timespec *b)
+{
+	return (uint64_t)(b->tv_sec - a->tv_sec) * 1000000000u + (uint64_t)b->tv_nsec - (uint64_t)a->tv_nsec;
+}
 
 static void run_job(struct gpu *g)
 {
@@ -1453,7 +1601,7 @@ static void run_job(struct gpu *g)
 		return;
 	}
 	bool ok = true;
-	struct timespec t0, t1;
+	struct timespec t0, t1, t2;
 	clock_gettime(CLOCK_MONOTONIC, &t0);
 	switch (g->job) {
 	case JOB_TARGET_NEW:
@@ -1466,19 +1614,27 @@ static void run_job(struct gpu *g)
 		copy(g, g->target, g->from);
 		break;
 	case JOB_READ:
-		read_back(g, g->target, g->color);
+		read_back(g, g->target, g->aux_read, g->color);
 		break;
 	case JOB_READ_DEPTH:
 		ok = read_depth(g, g->target, g->depth_out, g->stencil_out);
+		break;
+	case JOB_DRAW_READ:
+		ok = !g->n || draw(g, g->target, g->states, g->cmds, g->n);
+		clock_gettime(CLOCK_MONOTONIC, &t2);
+		atomic_fetch_add(&g->draw_ns, elapsed(&t0, &t2));
+		t0 = t2;
+		if (ok)
+			read_back(g, g->target, 0, g->color);       /* (the frame: the color buffer) */
 		break;
 	default:
 		break;
 	}
 	clock_gettime(CLOCK_MONOTONIC, &t1);
-	uint64_t ns = (uint64_t)(t1.tv_sec - t0.tv_sec) * 1000000000u + (uint64_t)t1.tv_nsec - (uint64_t)t0.tv_nsec;
+	uint64_t ns = elapsed(&t0, &t1);
 	if (g->job == JOB_DRAW)
 		atomic_fetch_add(&g->draw_ns, ns);
-	else if (g->job == JOB_READ)
+	else if (g->job == JOB_READ || g->job == JOB_DRAW_READ)
 		atomic_fetch_add(&g->read_ns, ns);
 	GLenum err = gl->GetError();
 	if (!ok || err != GL_NO_ERROR) {
@@ -1609,13 +1765,19 @@ void gpu_close(struct gpu *g)
 
 struct gpu_target *gpu_target_new(struct gpu *g, int width, int height)
 {
-	if (!usable(g) || width <= 0 || height <= 0)
+	return gpu_target_new_aux(g, width, height, 0);
+}
+
+struct gpu_target *gpu_target_new_aux(struct gpu *g, int width, int height, unsigned aux)
+{
+	if (!usable(g) || width <= 0 || height <= 0 || aux > RASTER_AUX)
 		return NULL;
 	struct gpu_target *t = calloc(1, sizeof *t);
 	if (!t)
 		return NULL;
 	t->width = width;
 	t->height = height;
+	t->naux = aux;
 	g->target = t;
 	post(g, JOB_TARGET_NEW);
 	wait_idle(g);
@@ -1677,12 +1839,47 @@ void gpu_times(struct gpu *g, uint64_t *draw_ns, uint64_t *read_ns, uint64_t *up
 	*upload_bytes = atomic_load(&g->upload_bytes);
 }
 
+bool gpu_draw_read_start(struct gpu *g, struct gpu_target *t, const struct raster_state *states,
+			 const struct raster_cmd *cmds, unsigned n, uint32_t *color)
+{
+	if (!usable(g) || !t)
+		return false;
+	g->target = t;
+	g->states = states;
+	g->cmds = cmds;
+	g->n = n;
+	g->color = color;
+	post(g, JOB_DRAW_READ);
+	return true;
+}
+
+bool gpu_read_end(struct gpu *g)
+{
+	if (!g)
+		return false;
+	wait_idle(g);
+	return !g->failed;
+}
+
 bool gpu_read(struct gpu *g, struct gpu_target *t, uint32_t *color)
 {
 	if (!usable(g) || !t)
 		return false;
 	g->target = t;
 	g->color = color;
+	g->aux_read = 0;
+	post(g, JOB_READ);
+	wait_idle(g);
+	return g->job_ok;
+}
+
+bool gpu_read_aux(struct gpu *g, struct gpu_target *t, unsigned k, uint32_t *color)
+{
+	if (!usable(g) || !t || k >= t->naux)
+		return false;
+	g->target = t;
+	g->color = color;
+	g->aux_read = k + 1;
 	post(g, JOB_READ);
 	wait_idle(g);
 	return g->job_ok;

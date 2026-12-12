@@ -22,6 +22,7 @@
 #define RASTER_UNITS 2                  /* texture units */
 #define RASTER_COLORS 3                 /* colors per vertex */
 #define RASTER_STAGES 4                 /* combining stages */
+#define RASTER_AUX 4                    /* auxiliary color buffers a target may have */
 
 /*
  * A texture: a 2D one, or a 3D one if its levels have depths (each level's
@@ -160,11 +161,18 @@ struct raster_state {
 	unsigned logic_op;                      /* (RASTER_BLEND_LOGIC: the color's bits with the target's) */
 	uint32_t color_keep;                    /* bits of the target's colors left as they are (0: none) */
 	float width;                            /* of points and lines */
+	/*
+	 * The color buffer drawn into: 0, the target's color, or k for its
+	 * auxiliary buffer k - 1 (depth and stencil are the target's own
+	 * whichever); nothing is drawn if the target has no such buffer
+	 */
+	uint8_t buffer;
 	int clip_left, clip_top, clip_right, clip_bottom;      /* pixels drawn: [left, right) x [top, bottom) */
 	/*
 	 * Points and lines as OpenGL draws them (else as RAVE's: a square of
 	 * `width` at each step along a line): see raster_gl_fragments().
-	 * Antialiased (smooth), each fragment's alpha is times its coverage.
+	 * Antialiased (smooth), each fragment's alpha is times its coverage; for
+	 * triangles, see raster_aa_cover().
 	 * Stippled, a line's fragment k is drawn if bit (stipple_counter + k) /
 	 * factor % 16 of the pattern is set (the counter: the command's
 	 * `stipple`).
@@ -210,6 +218,7 @@ struct raster_target {
 	uint32_t *color;
 	float *depth;
 	uint8_t *stencil;                       /* (NULL: none; then the stencil test passes) */
+	uint32_t *aux[RASTER_AUX];              /* auxiliary color buffers (NULL: none), as `color` is */
 };
 
 /* Depth that means "farthest" in the state's z mode */
@@ -278,6 +287,27 @@ struct raster_cmd {
 typedef void raster_fragment_fn(void *ctx, int x, int y, float t, float cover);
 unsigned raster_gl_fragments(const struct raster_state *s, const struct raster_cmd *c, int left, int top, int right,
 			     int bottom, raster_fragment_fn *fn, void *ctx);
+
+/*
+ * Antialiased triangles (a command whose state is smooth): drawn where
+ * their pixels' squares are touched at all, each fragment taking its values
+ * at the pixel's center (the triangle's planes carried on past its edges:
+ * depth clamped to 0..1) and its alpha times the share of the pixel the
+ * triangle covers, counted by RASTER_AA x RASTER_AA samples (the same
+ * samples on the GPU). A sample on an edge belongs to the triangle on the
+ * edge's top-left side, so triangles sharing an edge share a pixel's samples
+ * between them exactly.
+ *
+ * raster_aa_edges() makes a triangle's three edge functions, each
+ * e(x, y) = a (x - px) + b (y - py) as {a, b, px, py}, which are 0 or more
+ * inside, and *own the edges (bit k) that take the samples on them;
+ * raster_aa_cover() the coverage of the pixel whose center is (x, y) from
+ * them. False if the triangle has no area.
+ */
+#define RASTER_AA 16
+bool raster_aa_edges(const struct raster_vertex *v0, const struct raster_vertex *v1, const struct raster_vertex *v2,
+		     float e[3][4], unsigned *own);
+float raster_aa_cover(const float e[3][4], unsigned own, float x, float y);
 
 /* A vertex's values (but x and y) t of the way from a's to b's, as raster_gl_fragments()'s fragments have them */
 void raster_lerp_vertex(struct raster_vertex *out, const struct raster_vertex *a, const struct raster_vertex *b,
