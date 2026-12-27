@@ -20,6 +20,7 @@
 #include "chooser.h"
 #include "density.h"
 #include "hostlib.h"
+#include "hostwin_host.h"
 #include "icon.h"
 #include "menubar.h"
 #include "pad.h"
@@ -337,6 +338,9 @@ struct handed {
 	bool seamless_wanted, seamless_show_desktop;
 	int seamless_active, seamless_sent; /* seamless mode active on the window (1) or off (0); -1: as it is */
 	char seamless_why_not[160];
+	bool reverse_wanted;
+	int reverse_active, reverse_sent;
+	char reverse_why_not[160];
 	char *clipboard;                /* text for the host's clipboard (to free), or NULL */
 	bool clipboard_asked;           /* the host's clipboard wanted (display_clipboard()) ... */
 	bool clipboard_answered;        /* ... and here it is: */
@@ -429,6 +433,11 @@ struct display {
 	bool seamless_supported, seamless_wayland;
 	bool seamless_wanted, seamless_active, seamless_show_desktop;
 	char seamless_why_not[160];
+	bool reverse_supported;
+	char reverse_unsupported_why[160];
+	bool reverse_wanted, reverse_active, reverse_above, reverse_ax_noticed;
+	char reverse_why_not[160];
+	struct hostwin_geom host_geom;
 	bool has_saved_rect;
 	int saved_x, saved_y, saved_w, saved_h;
 	bool has_mask, was_masked;
@@ -625,9 +634,14 @@ void display_times(struct display *d, struct display_times *t)
 }
 
 /* The status bar's height in the window's units (0: hidden) */
+static bool any_seamless(const struct display *d)
+{
+	return d->seamless_active || d->reverse_active;
+}
+
 static int bar_units(const struct display *d)
 {
-	return d->status_bar && !d->seamless_active ? UI_STATUS_BAR_HEIGHT : 0;
+	return d->status_bar && !any_seamless(d) ? UI_STATUS_BAR_HEIGHT : 0;
 }
 
 /* ... and in its pixels, in a window wh units and ph pixels high */
@@ -904,7 +918,7 @@ static void keep_on_display(struct display *d, int ww, int wh)
  */
 static void fit_window(struct display *d)
 {
-	if (d->seamless_active)
+	if (any_seamless(d))
 		return;
 	int ww, wh, pw, ph, sw, sh;
 	window_size(d, &ww, &wh, &pw, &ph);
@@ -1062,7 +1076,7 @@ static void scaled_stale(struct display *d, unsigned from, unsigned to)
 static struct display_view screen_view(struct display *d, int *ww, int *wh, int *pw, int *ph)
 {
 	window_size(d, ww, wh, pw, ph);
-	if (d->seamless_active) {
+	if (any_seamless(d)) {
 		unsigned s = d->scale ? d->scale : 1;
 		return (struct display_view){
 			.screen_w = d->width,
@@ -1137,7 +1151,7 @@ static bool cursor_textures(struct display *d, unsigned k, bool filtered, bool a
 static void draw_cursor(struct display *d, const struct display_view *v, unsigned k, bool filtered)
 {
 	const struct display_cursor *c = &d->cursor;
-	bool inside = !d->seamless_active || (d->pointer_inside && seamless_host_pointer_inside());
+	bool inside = !any_seamless(d) || (d->pointer_inside && seamless_host_pointer_inside());
 	if (!c->visible || !inside || v->w <= 0 || v->h <= 0)
 		return;
 	bool allow_invert = !d->seamless_active || d->seamless_show_desktop;
@@ -1171,12 +1185,12 @@ static void draw(struct display *d)
 		k--;
 	void *src = k && d->prescale ? prescaled(d, k) : NULL;
 	SDL_Rect dst = { v.x, v.y, v.w, v.h };
-	d->sdl.SetRenderDrawColor(d->renderer, 0, 0, 0, d->seamless_active ? 0 : 255);
+	d->sdl.SetRenderDrawColor(d->renderer, 0, 0, 0, any_seamless(d) ? 0 : 255);
 	d->sdl.RenderClear(d->renderer);
 	if (d->texture && (!d->seamless_active || d->has_mask || d->seamless_show_desktop))
 		d->sdl.RenderCopy(d->renderer, src ? src : d->texture, NULL, &dst);
 	draw_cursor(d, &v, k, src != NULL);
-	if (d->ui && (d->menu || (d->status_bar && !d->seamless_active) || d->prompt || d->has_launcher)) {
+	if (d->ui && (d->menu || (d->status_bar && !any_seamless(d)) || d->prompt || d->has_launcher)) {
 		double now = (double)t * 1e-9;
 		struct ui_state s = {
 			.menu = d->menu,
@@ -1210,6 +1224,10 @@ static void draw(struct display *d)
 			.seamless_active = d->seamless_active,
 			.show_desktop = d->seamless_show_desktop,
 			.seamless_why_not = d->seamless_why_not[0] ? d->seamless_why_not : NULL,
+			.reverse_seamless = d->reverse_wanted,
+			.reverse_seamless_active = d->reverse_active,
+			.reverse_needs_permission = d->reverse_wanted && d->reverse_supported && !hostwin_host_trusted(),
+			.reverse_seamless_why_not = d->reverse_why_not[0] ? d->reverse_why_not : NULL,
 			.browser = d->browser,
 		};
 		enum ui_action action = ui_draw(d->ui, &s, ww, wh, ww > 0 ? (float)pw / (float)ww : 1, now - d->menu_time);
@@ -1217,11 +1235,29 @@ static void draw(struct display *d)
 		if (action != UI_NONE)
 			d->choice = action;
 	}
-	if (d->seamless_active) {
+	if (any_seamless(d)) {
 		struct ui_rect ub, cb;
 		const struct ui_rect *ubp = (d->menu || d->prompt) && ui_bounds(d->ui, &ub) ? &ub : NULL;
 		const struct ui_rect *cbp = NULL;
 		double dens = ww > 0 && pw > 0 ? (double)pw / ww : 1.0;
+		if (d->reverse_active) {
+			int wx = 0, wy = 0;
+			d->sdl.GetWindowPosition(d->window, &wx, &wy);
+			pthread_mutex_lock(&host.lock);
+			d->host_geom = (struct hostwin_geom){
+				.valid = d->width > 0 && d->height > 0 && v.w > 0 && v.h > 0,
+				.win_x = wx,
+				.win_y = wy,
+				.vx = v.x,
+				.vy = v.y,
+				.vw = v.w,
+				.vh = v.h,
+				.sw = d->width,
+				.sh = d->height,
+				.density = dens,
+			};
+			pthread_mutex_unlock(&host.lock);
+		}
 		if (d->cursor.visible && d->pointer_inside && seamless_host_pointer_inside() &&
 		    v.w > 0 && v.h > 0 && d->width > 0 && d->height > 0) {
 			double inv = dens > 0 ? 1.0 / dens : 1.0;
@@ -1232,9 +1268,10 @@ static void draw(struct display *d)
 			cb = (struct ui_rect){ cx0, cy0, cx1 - cx0, cy1 - cy0 };
 			cbp = &cb;
 		}
+		bool accept_all = d->rects_accept_all || (d->seamless_active && d->seamless_show_desktop) ||
+				  (d->reverse_active && !d->has_mask);
 		seamless_host_set_rects(d->sdl.lib, d->window, ww, wh, d->rects, d->nrects, v.x, v.y, v.w, v.h,
-					d->width, d->height, dens, ubp, cbp,
-					d->rects_accept_all || d->seamless_show_desktop);
+					d->width, d->height, dens, ubp, cbp, accept_all);
 	}
 	d->stale = false;
 	t = timed(d, DISPLAY_TIME_DRAW, t, &cpu);
@@ -1319,7 +1356,7 @@ static bool ui_input(const struct display *d)
 static void show_pointer(struct display *d)
 {
 	bool host_cursor = (d->menu || d->prompt || d->has_launcher) && d->ui;
-	if (d->seamless_active && !seamless_host_pointer_inside())
+	if (any_seamless(d) && !seamless_host_pointer_inside())
 		host_cursor = true;
 	d->sdl.ShowCursor(host_cursor ? 1 : 0);
 }
@@ -1624,7 +1661,7 @@ static void chosen(struct display *d, enum ui_action action)
 		d->fullscreen = !d->fullscreen;
 		d->sdl.SetWindowFullscreen(d->window, d->fullscreen ? SDL_WINDOW_FULLSCREEN_DESKTOP : 0);
 		d->stale = true;
-		if (d->fullscreen && d->seamless_wanted)
+		if (d->fullscreen && (d->seamless_wanted || d->reverse_wanted))
 			emit(d, &ev, NULL, 0);
 		return;
 	case UI_SEAMLESS:
@@ -1634,6 +1671,23 @@ static void chosen(struct display *d, enum ui_action action)
 		}
 		d->stale = true;
 		break;
+	case UI_REVERSE_SEAMLESS:
+		if (!d->reverse_wanted && d->fullscreen) {
+			d->fullscreen = false;
+			d->sdl.SetWindowFullscreen(d->window, 0);
+		}
+		if (!d->reverse_wanted && d->reverse_supported && !hostwin_host_trusted())
+			hostwin_host_request_permission();
+		d->stale = true;
+		break;
+	case UI_REVERSE_PERMISSION:
+		if (d->reverse_above) {
+			seamless_host_set_above(d->sdl.lib, d->window, false);
+			d->reverse_above = false;
+		}
+		hostwin_host_request_permission();
+		d->stale = true;
+		return;
 	case UI_STATUS_BAR:
 		show_status_bar(d, !d->status_bar);
 		emit(d, &ev, NULL, 0);
@@ -1797,13 +1851,13 @@ static void handle(struct display *d, SDL_Event *e)
 	case SDL_WINDOWEVENT:
 		if (e->window.event == SDL_WINDOWEVENT_ENTER) {
 			d->pointer_inside = true;
-			if (d->seamless_active)
+			if (any_seamless(d))
 				d->stale = true;
 			return;
 		}
 		if (e->window.event == SDL_WINDOWEVENT_LEAVE) {
 			d->pointer_inside = false;
-			if (d->seamless_active)
+			if (any_seamless(d))
 				d->stale = true;
 			return;
 		}
@@ -1828,7 +1882,7 @@ static void handle(struct display *d, SDL_Event *e)
 			d->recheck = true;
 		/* (some compositors, Wayland's, resize the window only as fast as it's drawn) */
 		if (e->window.event == SDL_WINDOWEVENT_EXPOSED || e->window.event == SDL_WINDOWEVENT_SIZE_CHANGED) {
-			if (d->seamless_active && e->window.event == SDL_WINDOWEVENT_SIZE_CHANGED)
+			if (any_seamless(d) && e->window.event == SDL_WINDOWEVENT_SIZE_CHANGED)
 				seamless_host_refresh(d->sdl.lib, d->window);
 			d->stale = true;
 			return;
@@ -2018,7 +2072,7 @@ struct taken {
 	unsigned nbands;
 	bool menu, prompt;              /* opened or closed */
 	bool launcher;                  /* shown, changed or taken away */
-	int capture, status_bar, shortcuts, seamless_active;
+	int capture, status_bar, shortcuts, seamless_active, reverse_active;
 	char *clipboard;
 	bool clipboard_asked;
 	bool close;
@@ -2159,6 +2213,8 @@ static void take(struct display *d, struct taken *t)
 		d->seamless_wanted = in->seamless_wanted;
 		d->seamless_show_desktop = in->seamless_show_desktop;
 		memcpy(d->seamless_why_not, in->seamless_why_not, sizeof d->seamless_why_not);
+		d->reverse_wanted = in->reverse_wanted;
+		memcpy(d->reverse_why_not, in->reverse_why_not, sizeof d->reverse_why_not);
 		d->stale |= d->menu;
 		in->info_changed = false;
 	}
@@ -2182,7 +2238,8 @@ static void take(struct display *d, struct taken *t)
 	t->status_bar = in->status_bar;
 	t->shortcuts = in->shortcuts;
 	t->seamless_active = in->seamless_active;
-	in->capture = in->status_bar = in->shortcuts = in->seamless_active = -1;
+	t->reverse_active = in->reverse_active;
+	in->capture = in->status_bar = in->shortcuts = in->seamless_active = in->reverse_active = -1;
 	if (in->follows >= 0)
 		d->follows = in->follows;
 	in->follows = -1;
@@ -2199,12 +2256,24 @@ static void take(struct display *d, struct taken *t)
 
 static void print_next(struct display *d);
 
-static void set_seamless(struct display *d, bool on)
+static void set_seamless_mode(struct display *d, bool seamless, bool reverse)
 {
-	if (on == d->seamless_active)
+	if (seamless && reverse)
+		seamless = false;
+	if (seamless == d->seamless_active && reverse == d->reverse_active)
 		return;
-	if (on) {
-		if (!d->seamless_supported)
+	bool was_any = any_seamless(d), now_any = seamless || reverse;
+	if (d->reverse_active && !reverse) {
+		hostwin_host_enable(d->sdl.lib, d->window, false, NULL, NULL, NULL, 0);
+		seamless_host_set_above(d->sdl.lib, d->window, false);
+		d->reverse_active = false;
+		d->reverse_above = false;
+		pthread_mutex_lock(&host.lock);
+		d->host_geom.valid = false;
+		pthread_mutex_unlock(&host.lock);
+	}
+	if (!was_any && now_any) {
+		if (!d->seamless_supported || (reverse && !d->reverse_supported))
 			return;
 		if (d->fullscreen) {
 			d->fullscreen = false;
@@ -2237,7 +2306,7 @@ static void set_seamless(struct display *d, bool on)
 				d->sdl.SetWindowResizable(d->window, 1);
 			return;
 		}
-		d->seamless_active = true;
+		d->seamless_active = seamless;
 		d->has_mask = false;
 		d->mac_inside = seamless_host_pointer_inside();
 		show_pointer(d);
@@ -2252,9 +2321,11 @@ static void set_seamless(struct display *d, bool on)
 		struct display_event ev = { .type = DISPLAY_EVENT_RESIZE, .value = 1 };
 		display_screen_for(pw, ph, d->scale, &ev.x, &ev.y);
 		emit(d, &ev, NULL, 0);
-	} else {
+	} else if (was_any && !now_any) {
 		d->seamless_active = false;
+		d->reverse_active = false;
 		d->has_mask = false;
+		seamless_host_set_above(d->sdl.lib, d->window, false);
 		seamless_host_enable(d->sdl.lib, d->window, false, NULL, NULL);
 		if (d->seamless_wayland && d->sdl.RestoreWindow)
 			d->sdl.RestoreWindow(d->window);
@@ -2272,6 +2343,26 @@ static void set_seamless(struct display *d, bool on)
 		struct display_event ev = { .type = DISPLAY_EVENT_RESIZE, .value = 1 };
 		screen_for_window(d, wh, pw, ph, &ev.x, &ev.y);
 		emit(d, &ev, NULL, 0);
+	} else {
+		d->seamless_active = seamless;
+		d->has_mask = false;
+	}
+	if (reverse && !d->reverse_active) {
+		char note[200] = "";
+		if (hostwin_host_enable(d->sdl.lib, d->window, true, chooser_wake, d, note, sizeof note)) {
+			d->reverse_active = true;
+			bool trusted = hostwin_host_trusted();
+			d->reverse_above = trusted;
+			seamless_host_set_above(d->sdl.lib, d->window, trusted);
+			if (note[0] && !d->reverse_ax_noticed) {
+				d->reverse_ax_noticed = true;
+				fprintf(stderr, "reverse seamless: %s\n", note);
+				fflush(stderr);
+			}
+		} else {
+			d->reverse_above = false;
+			seamless_host_set_above(d->sdl.lib, d->window, false);
+		}
 	}
 	d->stale = true;
 }
@@ -2279,8 +2370,11 @@ static void set_seamless(struct display *d, bool on)
 /* ... and done */
 static void act(struct display *d, struct taken *t)
 {
-	if (t->seamless_active >= 0)
-		set_seamless(d, t->seamless_active != 0);
+	if (t->seamless_active >= 0 || t->reverse_active >= 0) {
+		bool s_on = t->seamless_active >= 0 ? t->seamless_active != 0 : d->seamless_active;
+		bool r_on = t->reverse_active >= 0 ? t->reverse_active != 0 : d->reverse_active;
+		set_seamless_mode(d, s_on, r_on);
+	}
 	if (t->resized && set_screen_size(d, t->width, t->height))
 		fit_window(d);
 	uint64_t cpu = clock_ns(CLOCK_THREAD_CPUTIME_ID), t0 = clock_ns(CLOCK_MONOTONIC);
@@ -2432,12 +2526,20 @@ static void run(struct display *d)
 		/* (the display the window is on and its density: when they may have changed, and every second) */
 		if ((d->recheck || t0 - d->checked_ns >= CHECK_NS) && check_display(d))
 			rescale(d);
-		if (d->seamless_active) {
+		if (any_seamless(d)) {
 			bool inside = seamless_host_pointer_inside();
 			if (inside != d->mac_inside) {
 				d->mac_inside = inside;
 				show_pointer(d);
 				d->stale = true;
+			}
+			if (d->reverse_active) {
+				bool want_above = hostwin_host_trusted();
+				if (want_above != d->reverse_above) {
+					d->reverse_above = want_above;
+					seamless_host_set_above(d->sdl.lib, d->window, want_above);
+					d->stale = true;
+				}
 			}
 		}
 		flush(d);
@@ -2539,6 +2641,14 @@ static struct display *open_window(const char *title, unsigned width, unsigned h
 	}
 	d->seamless_supported = seamless_host_available(d->sdl.lib, d->window);
 	d->seamless_wayland = seamless_host_is_wayland(d->sdl.lib, d->window);
+	d->reverse_supported = d->seamless_supported &&
+			       hostwin_host_available(d->sdl.lib, d->window, d->reverse_unsupported_why,
+						      sizeof d->reverse_unsupported_why);
+	if (!d->seamless_supported && !d->reverse_unsupported_why[0])
+		snprintf(d->reverse_unsupported_why, sizeof d->reverse_unsupported_why,
+			 "Reverse seamless mode isn't supported on this display backend");
+	if (d->sdl.SetHintWithPriority)
+		d->sdl.SetHintWithPriority("SDL_MOUSE_FOCUS_CLICKTHROUGH", "1", SDL_HINT_OVERRIDE);
 	SDL_RendererInfo info;
 	if (d->sdl.GetRendererInfo(d->renderer, &info) == 0) {
 		/* (in software, drawing the screen at several times its size each frame costs too much) */
@@ -2560,7 +2670,8 @@ static struct display *open_window(const char *title, unsigned width, unsigned h
 	d->sdl.ShowCursor(0);           /* Mac OS draws its own */
 	d->pointer_inside = true;
 	d->ui = open_menu(d);
-	d->in.capture = d->in.status_bar = d->in.follows = d->in.shortcuts = d->in.seamless_active = d->in.seamless_sent = -1;
+	d->in.capture = d->in.status_bar = d->in.follows = d->in.shortcuts = d->in.seamless_active = d->in.seamless_sent =
+		d->in.reverse_active = d->in.reverse_sent = -1;
 	d->stale = true;
 #ifdef __APPLE__
 	struct kevent e;
@@ -2600,7 +2711,12 @@ static void destroy_window(struct display *d)
 			d->sdl.JoystickClose(d->virtual_pad[k].joystick);
 	}
 	ui_close(d->ui);
-	if (d->seamless_active)
+	if (d->reverse_active) {
+		hostwin_host_enable(d->sdl.lib, d->window, false, NULL, NULL, NULL, 0);
+		seamless_host_set_above(d->sdl.lib, d->window, false);
+	}
+	hostwin_host_shutdown();
+	if (any_seamless(d))
 		seamless_host_enable(d->sdl.lib, d->window, false, NULL, NULL);
 	seamless_host_shutdown();
 	if (d->cursor_color)
@@ -3108,6 +3224,61 @@ void display_seamless_state(struct display *d, bool wanted, bool active, bool sh
 bool display_seamless_supported(const struct display *d)
 {
 	return d && d->seamless_supported;
+}
+
+void display_reverse_seamless_state(struct display *d, bool wanted, bool active, const char *why_not)
+{
+	if (!d)
+		return;
+	pthread_mutex_lock(&host.lock);
+	struct handed *in = &d->in;
+	const char *why = why_not ? why_not : "";
+	bool wake_needed = false;
+	if (in->reverse_wanted != wanted || strcmp(in->reverse_why_not, why) != 0) {
+		in->reverse_wanted = wanted;
+		snprintf(in->reverse_why_not, sizeof in->reverse_why_not, "%s", why);
+		in->info_changed = true;
+	}
+	if (in->reverse_sent != (int)active) {
+		in->reverse_sent = active ? 1 : 0;
+		in->reverse_active = active ? 1 : 0;
+		wake_needed = true;
+	}
+	pthread_mutex_unlock(&host.lock);
+	if (wake_needed)
+		wake(d);
+}
+
+bool display_reverse_seamless_supported(const struct display *d, char *why_not, size_t why_len)
+{
+	if (!d) {
+		if (why_not && why_len)
+			snprintf(why_not, why_len, "Reverse seamless mode needs a window");
+		return false;
+	}
+	if (!d->reverse_supported) {
+		if (why_not && why_len)
+			snprintf(why_not, why_len, "%s",
+				 d->reverse_unsupported_why[0] ? d->reverse_unsupported_why
+							       : "Reverse seamless mode isn't supported");
+		return false;
+	}
+	if (why_not && why_len)
+		why_not[0] = '\0';
+	return true;
+}
+
+void display_host_geometry(struct display *d, struct hostwin_geom *out)
+{
+	if (!out)
+		return;
+	if (!d) {
+		memset(out, 0, sizeof *out);
+		return;
+	}
+	pthread_mutex_lock(&host.lock);
+	*out = d->host_geom;
+	pthread_mutex_unlock(&host.lock);
 }
 
 void display_status_bar(struct display *d, bool on)

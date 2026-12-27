@@ -234,16 +234,14 @@ static int look(void *ctx, const struct hfsread_file *f)
 static int save(const struct disk_backend *b, const char *path)
 {
 	static uint8_t buf[1 << 20];
+	static const uint8_t zeros[1 << 20];
 	int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0644);
 	int rc = fd < 0 || ftruncate(fd, (off_t)b->size) ? -1 : 0;
 	for (uint64_t at = 0; !rc && at < b->size; at += sizeof buf) {
 		size_t n = b->size - at < sizeof buf ? (size_t)(b->size - at) : sizeof buf;
 		if (b->read(b->ctx, buf, n, at))
 			rc = -1;
-		bool zero = true;
-		for (size_t k = 0; k < n && zero; k++)
-			zero = !buf[k];
-		if (!rc && !zero && pwrite(fd, buf, n, (off_t)at) != (ssize_t)n)
+		if (!rc && memcmp(buf, zeros, n) && pwrite(fd, buf, n, (off_t)at) != (ssize_t)n)
 			rc = -1;
 	}
 	if (fd >= 0)
@@ -348,7 +346,7 @@ static void test_volume(void)
 	if (!s)
 		goto out;
 	const struct disk_backend *b = share_disk(s);
-	CHECK(b->size >= (1u << 30));
+	CHECK(b->size == DISK_MAX_SIZE);                        /* (as big as a disk gets: 128 GB) */
 	struct hfsread_volume v;
 	CHECK_EQ(hfsread_open_with(&v, b->read, b->ctx, b->size), 0);
 	CHECK(!v.plus && !v.blessed && (v.attributes & HFS_UNMOUNTED));
@@ -454,7 +452,7 @@ static void test_big_files(void)
 		CHECK(hfsread_open_with(&v, b->read, b->ctx, b->size) == 0 && hfsread_walk(&v, look, &seen) == 0);
 		CHECK_EQ(seen.files, 2);
 		CHECK(seen.found[0].data.size == HFS_MAX_FORK && !seen.found[1].id);
-		CHECK(b->size > (uint64_t)HFS_MAX_FORK + (1u << 30) && b->size < (4ull << 30));
+		CHECK(b->size == DISK_MAX_SIZE);
 		char end[4];
 		CHECK(hfsread_read(&v, &seen.found[0].data, HFS_MAX_FORK - 4, end, 4) == 0 && !memcmp(end, "END!", 4));
 		CHECK(hfsread_read(&v, &seen.found[2].data, 0, end, 4) == 0 && !memcmp(end, "smal", 4));

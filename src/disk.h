@@ -129,8 +129,27 @@ int disk_open_backend(struct disk *d, struct mem *mem, const struct disk_backend
 /* Whether a partition starts with boot blocks (what the Start Manager looks for) */
 bool disk_bootable(const struct disk *d, unsigned part);
 
-/* Creates a (sparse) image of `size` bytes holding an empty HFS volume; returns 0 on success. */
-int disk_create(const char *path, uint64_t size, const char *volume_name);
+/*
+ * The biggest disk Blue makes, or makes a disk into: 2^28 blocks of 512
+ * bytes (128 GB), as far as an ATA drive's 28-bit block addresses reached
+ * in Mac OS 9's day.
+ */
+#define DISK_MAX_SIZE (1ull << 37)
+
+/*
+ * Creates a (sparse) image of `size` bytes holding an empty volume: HFS+
+ * (Mac OS Extended) with `extended`, else HFS. Returns 0 on success.
+ */
+int disk_create(const char *path, uint64_t size, const char *volume_name, bool extended);
+
+/*
+ * Makes the disk image at `path` `size` bytes (at most DISK_MAX_SIZE), and
+ * its volume as big: an HFS+ volume, filling the image or the last
+ * partition of its Apple partition map (Apple_Free partitions after it
+ * go). With `check_only`, nothing changes: whether it could. Returns 0, or
+ * -1 with why not in `why` (a clause: "it's ...", "its volume ...").
+ */
+int disk_grow(const char *path, uint64_t size, bool check_only, char *why, size_t len);
 
 size_t disk_build_ndrv(struct disk *d, uint8_t *out, size_t size, uint32_t hostcall);
 

@@ -1,5 +1,6 @@
 #import <AppKit/AppKit.h>
 #import <QuartzCore/QuartzCore.h>
+#import <objc/runtime.h>
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
@@ -8,6 +9,7 @@
 
 static struct {
 	bool enabled;
+	bool above;
 	bool accept_all;
 	bool pointer_inside;
 	bool dragging_inside, dragging_outside;
@@ -23,6 +25,65 @@ static struct {
 	void *wake_arg;
 } mac;
 
+static Class swizzled_view_cls = Nil;
+static void (*orig_update_layer)(id, SEL) = NULL;
+static void (*orig_draw_rect)(id, SEL, NSRect) = NULL;
+
+static NSWindow *sdl_window(void);
+
+/*
+ * SDL3's SDL3View (and SDL2's SDLView) paints an opaque black background in
+ * updateLayer / drawRect: whenever AppKit redraws the view (focus change, move,
+ * resize, activation), hiding transparent pixels in the Metal layer above it.
+ * Intercept those methods on the SDL content view class while seamless is on.
+ */
+static void seamless_update_layer(id self, SEL cmd)
+{
+	NSView *v = (NSView *)self;
+	if (mac.enabled && v.window == sdl_window()) {
+		if (v.layer) {
+			v.layer.opaque = NO;
+			v.layer.backgroundColor = CGColorGetConstantColor(kCGColorClear);
+		}
+		return;
+	}
+	if (orig_update_layer)
+		orig_update_layer(self, cmd);
+}
+
+static void seamless_draw_rect(id self, SEL cmd, NSRect dirty)
+{
+	NSView *v = (NSView *)self;
+	if (mac.enabled && v.window == sdl_window()) {
+		[[NSColor clearColor] setFill];
+		NSRectFill(dirty);
+		return;
+	}
+	if (orig_draw_rect)
+		orig_draw_rect(self, cmd, dirty);
+}
+
+static void hook_content_view(NSView *v)
+{
+	if (!v)
+		return;
+	Class cls = [v class];
+	if (cls == swizzled_view_cls)
+		return;
+	Class sup = class_getSuperclass(cls);
+	Method m_upd = class_getInstanceMethod(cls, @selector(updateLayer));
+	if (m_upd && m_upd != class_getInstanceMethod(sup, @selector(updateLayer))) {
+		orig_update_layer = (void (*)(id, SEL))method_getImplementation(m_upd);
+		method_setImplementation(m_upd, (IMP)seamless_update_layer);
+	}
+	Method m_draw = class_getInstanceMethod(cls, @selector(drawRect:));
+	if (m_draw && m_draw != class_getInstanceMethod(sup, @selector(drawRect:))) {
+		orig_draw_rect = (void (*)(id, SEL, NSRect))method_getImplementation(m_draw);
+		method_setImplementation(m_draw, (IMP)seamless_draw_rect);
+	}
+	swizzled_view_cls = cls;
+}
+
 static NSWindow *sdl_window(void)
 {
 	if (!NSApp)
@@ -36,33 +97,70 @@ static NSWindow *sdl_window(void)
 	return nil;
 }
 
+static void set_layer_transparent(CALayer *layer, BOOL transparent)
+{
+	if (!layer)
+		return;
+	layer.opaque = !transparent;
+	if (transparent)
+		layer.backgroundColor = CGColorGetConstantColor(kCGColorClear);
+	for (CALayer *sub in layer.sublayers)
+		set_layer_transparent(sub, transparent);
+}
+
 static void set_view_transparent(NSView *view, BOOL transparent)
 {
 	if (!view)
 		return;
-	if (view.layer) {
-		view.layer.opaque = !transparent;
-		if (transparent)
-			view.layer.backgroundColor = CGColorGetConstantColor(kCGColorClear);
-	}
+	set_layer_transparent(view.layer, transparent);
 	for (NSView *sub in view.subviews)
 		set_view_transparent(sub, transparent);
 }
+
+/*
+ * SDL's OpenGL renderer (what it may pick on Intel Macs) draws into an
+ * NSOpenGLContext, whose surface is opaque, black where the frame is clear,
+ * unless its surface opacity says otherwise.
+ */
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+static void set_gl_transparent(NSWindow *w, BOOL transparent)
+{
+	NSOpenGLContext *ctx = [NSOpenGLContext currentContext];
+	if (!ctx || !ctx.view || ctx.view.window != w)
+		return;
+	GLint opaque = transparent ? 0 : 1, now = -1;
+	[ctx getValues:&now forParameter:NSOpenGLContextParameterSurfaceOpacity];
+	if (now != opaque)
+		[ctx setValues:&opaque forParameter:NSOpenGLContextParameterSurfaceOpacity];
+}
+#pragma clang diagnostic pop
 
 static void configure_window(NSWindow *w, BOOL transparent)
 {
 	if (!w)
 		return;
+	if (transparent)
+		hook_content_view(w.contentView);
 	w.opaque = !transparent;
 	w.backgroundColor = transparent ? [NSColor clearColor] : [NSColor blackColor];
 	w.hasShadow = !transparent;
+	w.level = (transparent && mac.above) ? NSFloatingWindowLevel : NSNormalWindowLevel;
+	if (transparent && mac.above)
+		w.hidesOnDeactivate = NO;
+	[CATransaction begin];
+	[CATransaction setDisableActions:YES];
 	set_view_transparent(w.contentView, transparent);
 	if (w.contentView.superview)
 		set_view_transparent(w.contentView.superview, transparent);
-	if (!transparent)
+	[CATransaction commit];
+	set_gl_transparent(w, transparent);
+	if (!transparent) {
 		w.ignoresMouseEvents = NO;
-	else
+		[w.contentView setNeedsDisplay:YES];
+	} else {
 		[w invalidateShadow];
+	}
 }
 
 static bool hit_test(NSWindow *w)
@@ -163,6 +261,7 @@ bool seamless_host_enable(void *sdl_lib, void *sdl_win, bool on, void (*wake_fn)
 			mac.global_monitor = nil;
 		}
 		mac.enabled = false;
+		mac.above = false;
 		mac.pointer_inside = true;
 		mac.dragging_inside = mac.dragging_outside = false;
 		configure_window(w, NO);
@@ -238,6 +337,21 @@ void seamless_host_refresh(void *sdl_lib, void *sdl_win)
 	if ([NSThread isMainThread] && mac.enabled) {
 		configure_window(sdl_window(), YES);
 		update_mouse();
+	}
+}
+
+void seamless_host_set_above(void *sdl_lib, void *sdl_win, bool above)
+{
+	(void)sdl_lib;
+	(void)sdl_win;
+	if (![NSThread isMainThread])
+		return;
+	mac.above = above;
+	NSWindow *w = sdl_window();
+	if (w) {
+		w.level = (mac.enabled && mac.above) ? NSFloatingWindowLevel : NSNormalWindowLevel;
+		if (mac.enabled && mac.above)
+			w.hidesOnDeactivate = NO;
 	}
 }
 

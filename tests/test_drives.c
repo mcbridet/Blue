@@ -33,7 +33,7 @@ static void make_image(char *path, size_t len, uint64_t size, const char *name)
 {
 	temp_path(path, len);
 	unlink(path);
-	CHECK_EQ(disk_create(path, size, name), 0);
+	CHECK_EQ(disk_create(path, size, name, false), 0);
 }
 
 /* An image with an Apple partition map and two HFS partitions of 1 MB, each a volume */

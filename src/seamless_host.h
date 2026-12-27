@@ -42,6 +42,9 @@ void seamless_host_set_rects(void *sdl_lib, void *sdl_window, int ww, int wh,
 /* Re-applies window transparency / opaque region after a window resize. */
 void seamless_host_refresh(void *sdl_lib, void *sdl_window);
 
+/* Keeps Blue's window above normal host windows (for reverse seamless mode). */
+void seamless_host_set_above(void *sdl_lib, void *sdl_window, bool above);
+
 /* Whether the host pointer is over an opaque interactive region (on macOS; X11/Wayland use ENTER/LEAVE). */
 bool seamless_host_pointer_inside(void);
 

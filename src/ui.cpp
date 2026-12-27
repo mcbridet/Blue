@@ -73,7 +73,12 @@ struct ui {
 	bool settings_open;             /* ... or the menu's Settings, in a run */
 	enum ui_action direct;          /* ... what it asks of the window itself (its scale, say), for ui_draw() to give */
 	bool new_disk;
-	unsigned new_size;
+	unsigned new_size;              /* ... a preset's index, or LAUNCH_SIZES: the size typed */
+	char new_other[16];             /* ... in gigabytes */
+	bool new_standard;              /* ... HFS rather than HFS+ */
+	bool resizing;                  /* the Resize Disk box is open: for drive resize_drive, the new size typed */
+	unsigned resize_drive;
+	char resize_text[16];
 	bool launched;
 	struct ui_launch_event launch;
 	bool about;                     /* the About box is open */
@@ -1062,7 +1067,7 @@ static bool browsing(const struct ui_state *s)
 static enum ui_action menu(struct ui *u, const struct ui_state *s, const struct keys *keys)
 {
 	enum ui_action action = UI_NONE;
-	if (!s->seamless_active) {
+	if (!s->seamless_active && !s->reverse_seamless_active) {
 		const ImGuiViewport *vp = ImGui::GetMainViewport();
 		ImGui::GetBackgroundDrawList()->AddRectFilled(vp->Pos, ImVec2(vp->Pos.x + vp->Size.x, vp->Pos.y + vp->Size.y),
 							      IM_COL32(0, 0, 0, 110));
@@ -1151,6 +1156,21 @@ static enum ui_action menu(struct ui *u, const struct ui_state *s, const struct 
 	bool bar = s->status_bar > 0;
 	if (checkbox("Status bar", &bar))
 		action = UI_STATUS_BAR;
+	ImGui::SameLine(0, 24);
+	bool reverse = s->reverse_seamless;
+	ImGui::BeginDisabled(s->reverse_seamless_why_not != nullptr && !s->reverse_seamless);
+	if (checkbox("Reverse seamless mode (alpha)", &reverse))
+		action = UI_REVERSE_SEAMLESS;
+	ImGui::EndDisabled();
+	tip(s->reverse_seamless_why_not ? s->reverse_seamless_why_not :
+	    s->reverse_seamless && !s->reverse_seamless_active ? "Waiting for Mac OS and Blue Enhancements to run" :
+	    "Host windows appear inside Mac OS with Platinum window decorations (once Mac OS and Guest Tools are running)");
+	if (s->reverse_seamless && s->reverse_needs_permission) {
+		ImGui::SameLine(0, 14);
+		if (button("Grant permission" ELLIPSIS, 0))
+			action = UI_REVERSE_PERMISSION;
+		tip("Ask macOS for Accessibility access so Blue can move, resize, raise and close host windows");
+	}
 	bool capture = s->mouse == UI_MOUSE_CAPTURED;
 	ImGui::BeginDisabled(s->mouse == UI_MOUSE_FOLLOWS);
 	if (checkbox("Capture the mouse", &capture))
@@ -1419,7 +1439,7 @@ static enum ui_action mappings(struct ui *u, const struct ui_state *s, const str
 	const struct ui_pad_type *t = &p->type[shown];
 	snprintf(u->map_id, sizeof u->map_id, "%s", t->id);
 
-	if (!s->seamless_active) {
+	if (!s->seamless_active && !s->reverse_seamless_active) {
 		const ImGuiViewport *vp = ImGui::GetMainViewport();
 		ImGui::GetBackgroundDrawList()->AddRectFilled(vp->Pos, ImVec2(vp->Pos.x + vp->Size.x, vp->Pos.y + vp->Size.y),
 							      IM_COL32(0, 0, 0, 110));
@@ -1567,12 +1587,39 @@ static enum ui_action prompt(struct ui *u, const struct ui_state *s, const struc
 #define LAUNCH_KIND 66.0f
 #define LAUNCH_CHANGE 76.0f             /* (the buttons at a row's end) */
 #define LAUNCH_REMOVE 66.0f
+#define LAUNCH_RESIZE 70.0f
 #define LAUNCH_LABEL 112.0f             /* (the floppies' and the shared folder's labels) */
 #define MISSING IM_COL32(0xA8, 0x14, 0x14, 0xFF)        /* (an image that's gone) */
 
 static const unsigned launch_rams[] = { 64, 128, 256, 512, 768, 1024 };
 static const unsigned launch_sizes[] = { 500, 1024, 2048, 4096, 8192 };
 static const char *const launch_size_names[] = { "500 MB", "1 GB", "2 GB", "4 GB", "8 GB" };
+#define LAUNCH_SIZES (sizeof launch_sizes / sizeof launch_sizes[0])
+#define LAUNCH_MAX_GB 128               /* (DISK_MAX_SIZE) */
+
+/* A size typed in gigabytes ("20", "2.5", "20 GB"), in megabytes: 0 if it isn't one, or is over LAUNCH_MAX_GB */
+static int typed_mb(const char *text)
+{
+	char *end;
+	double gb = strtod(text, &end);
+	while (*end == ' ')
+		end++;
+	if (end == text || (*end && strcasecmp(end, "GB") && strcasecmp(end, "G")) || !(gb > 0) || gb > LAUNCH_MAX_GB)
+		return 0;
+	return (int)(gb * 1024 + 0.5);
+}
+
+/* A size in bytes, as the boxes say it: "500 MB", "2 GB", "2.5 GB" */
+static void size_text(char *out, size_t size, uint64_t bytes)
+{
+	const double gb = (double)bytes / (1u << 30);
+	if (bytes < (1u << 30))
+		snprintf(out, size, "%.0f MB", (double)bytes / (1u << 20));
+	else if (gb == (double)(uint64_t)gb)
+		snprintf(out, size, "%.0f GB", gb);
+	else
+		snprintf(out, size, "%.1f GB", gb);
+}
 
 void ui_launch_event(const struct ui *u, struct ui_launch_event *out)
 {
@@ -1624,11 +1671,11 @@ static void line_text_at(float x, float y)
  * cursor is left where it was.
  */
 static void launch_line(const char *number, const char *kind, const struct ui_launch_item *it, const char *empty,
-			float label_width)
+			float label_width, float buttons = 0)
 {
 	char name[256], where[256];
 	const float x0 = ImGui::GetCursorPosX(), y = ImGui::GetCursorPosY();
-	const float room = LAUNCH_WIDTH - label_width - LAUNCH_CHANGE - LAUNCH_REMOVE - 24;
+	const float room = LAUNCH_WIDTH - label_width - LAUNCH_CHANGE - LAUNCH_REMOVE - buttons - 24;
 	if (number[0]) {
 		line_text_at(x0, y);
 		ImGui::TextUnformatted(number);
@@ -1664,6 +1711,7 @@ static void launch_drives(struct ui *u, const struct ui_launcher *l)
 {
 	const float x0 = ImGui::GetCursorPosX(), step = BUTTON_HEIGHT + ImGui::GetStyle().ItemSpacing.y;
 	const float buttons = x0 + LAUNCH_WIDTH - LAUNCH_CHANGE - LAUNCH_REMOVE - 8;
+	const float drive_buttons = buttons - LAUNCH_RESIZE - 8;
 	ImGui::TextUnformatted("Drives, in the order Mac OS looks for a disk to start up from:");
 	for (unsigned k = 0; k < l->drives && k < UI_LAUNCH_DRIVES; k++) {
 		const struct ui_launch_item *d = &l->drive[k];
@@ -1671,11 +1719,28 @@ static void launch_drives(struct ui *u, const struct ui_launcher *l)
 		snprintf(number, sizeof number, "%u", k + 1);
 		ImGui::PushID((int)k);
 		const float y = ImGui::GetCursorPosY();
-		launch_line(number, d->cdrom ? "CD-ROM" : "Disk", d, "empty drive", LAUNCH_NUMBER + LAUNCH_KIND);
-		ImGui::SetCursorPos(ImVec2(buttons, y));
+		launch_line(number, d->cdrom ? "CD-ROM" : "Disk", d, "empty drive", LAUNCH_NUMBER + LAUNCH_KIND,
+			    LAUNCH_RESIZE + 8);
+		ImGui::SetCursorPos(ImVec2(drive_buttons, y));
 		if (button(d->name[0] || !d->cdrom ? "Change" ELLIPSIS : "Insert" ELLIPSIS, LAUNCH_CHANGE))
 			launch(u, UI_LAUNCH_CHANGE, (int)k);
 		tip(d->cdrom ? "Another CD image in this drive" : "Another disk image for this drive");
+		ImGui::SameLine(0, 8);
+		if (!d->cdrom) {
+			ImGui::BeginDisabled(!d->size || d->busy);
+			if (button("Resize" ELLIPSIS, LAUNCH_RESIZE)) {
+				u->resizing = true;
+				u->resize_drive = k;
+				size_text(u->resize_text, sizeof u->resize_text, d->size < (1ull << 30) ? 2ull << 30 : 2 * d->size);
+				if (d->size >= ((uint64_t)LAUNCH_MAX_GB << 30) / 2)
+					snprintf(u->resize_text, sizeof u->resize_text, "%u GB", LAUNCH_MAX_GB);
+			}
+			ImGui::EndDisabled();
+			tip(d->busy ? "The Mac has this disk now: resize it once Mac OS has shut down, before the Mac starts again" :
+				      "Makes this disk image bigger, and its Mac OS Extended (HFS+) volume with it");
+		} else {
+			ImGui::Dummy(ImVec2(LAUNCH_RESIZE, BUTTON_HEIGHT));
+		}
 		ImGui::SameLine(0, 8);
 		if (button("Remove", LAUNCH_REMOVE))
 			launch(u, UI_LAUNCH_REMOVE, (int)k);
@@ -1706,6 +1771,8 @@ static void launch_drives(struct ui *u, const struct ui_launcher *l)
 	if (button("New Disk" ELLIPSIS, 0)) {
 		u->new_disk = true;
 		u->new_size = 2;
+		u->new_standard = false;
+		snprintf(u->new_other, sizeof u->new_other, "16");
 	}
 	tip(l->drives_full ? "The Mac has four drives (a shared folder takes one)" :
 			     "Makes an empty disk image for Mac OS to be installed on, and adds it");
@@ -1847,6 +1914,8 @@ static void launch_settings(struct ui *u, const struct ui_state *s, const struct
 				      "every Mac";
 	static const char seamless_why[] = "Mac OS's windows float over your desktop, without the Mac's desktop behind "
 					   "them (once the Finder and Blue Enhancements are running)";
+	static const char reverse_why[] = "Host windows appear inside Mac OS with Platinum window decorations (once "
+					  "Mac OS and Guest Tools are running)";
 	if (run) {
 		bool integer = s->integer, bar = s->status_bar > 0, seamless = s->seamless;
 		if (checkbox("Whole-number scaling only", &integer))
@@ -1879,6 +1948,17 @@ static void launch_settings(struct ui *u, const struct ui_state *s, const struct
 	separator();
 	launch_switch(u, l, UI_SWITCH_NET, "Network",
 		      "Mac OS's Ethernet reaches the internet through your computer's connection");
+	ImGui::SameLine(every_mac);
+	if (run) {
+		bool reverse = s->reverse_seamless;
+		ImGui::BeginDisabled(s->reverse_seamless_why_not != nullptr && !s->reverse_seamless);
+		if (checkbox("Reverse seamless mode (alpha)", &reverse))
+			u->direct = UI_REVERSE_SEAMLESS;
+		ImGui::EndDisabled();
+		tip(s->reverse_seamless_why_not ? s->reverse_seamless_why_not : reverse_why);
+	} else {
+		launch_switch(u, l, UI_SWITCH_REVERSE_SEAMLESS, "Reverse seamless mode (alpha)", reverse_why);
+	}
 	launch_switch(u, l, UI_SWITCH_MODEM, "Internal modem",
 		      "The iMac's modem: its calls go over the internet (ATDT host:port)");
 	separator();
@@ -1907,7 +1987,8 @@ static void launch_settings(struct ui *u, const struct ui_state *s, const struct
  * its text edited in place. True once Return is pressed in it, or it's left after a change. `focus`
  * puts the keyboard in it; `select` selects all of its text whenever it's taken up.
  */
-static bool text_field(const char *id, char *text, size_t size, float width, bool focus = false, bool select = false)
+static bool text_field(const char *id, char *text, size_t size, float width, bool focus = false, bool select = false,
+		       bool *returned = nullptr)
 {
 	const float h = hair();
 	const ImVec2 a = snap(ImGui::GetCursorScreenPos()), b(a.x + width, a.y + BUTTON_HEIGHT);
@@ -1928,6 +2009,8 @@ static bool text_field(const char *id, char *text, size_t size, float width, boo
 	bool entered = ImGui::InputText(id, text, size,
 					ImGuiInputTextFlags_EnterReturnsTrue | (select ? ImGuiInputTextFlags_AutoSelectAll : 0));
 	const bool left = ImGui::IsItemDeactivatedAfterEdit(), active = ImGui::IsItemActive();
+	if (returned)
+		*returned = entered;
 	ImGui::PopStyleVar(2);
 	ImGui::PopStyleColor();
 	if (active) {
@@ -2223,29 +2306,127 @@ static void browser_box(struct ui *u, const struct ui_state *s, const struct key
 		browser_new_folder_box(u, b, keys);
 }
 
-/* The New Disk box: how big, then where (the host's chooser) */
+/* The New Disk box: how big and which format, then where (the host's chooser) */
 static void launch_new_disk(struct ui *u, const struct keys *keys)
 {
+	const float label = 60;
 	begin_box("Blue: new disk", "New Disk");
 	ImGui::SetCursorPosY(ImGui::GetCursorPosY() + 4);
 	text_wrapped("Makes an empty disk image, for Mac OS to be installed on from a Mac OS CD. It's as big as it's "
-		     "made, but takes only what Mac OS writes on it.", 380);
+		     "made, but takes only what Mac OS writes on it.", 400);
 	ImGui::Dummy(ImVec2(0, 6));
-	int chosen = launch_radios("Size:", launch_size_names, sizeof launch_sizes / sizeof launch_sizes[0],
-				   (int)u->new_size, 44);
+	const float x0 = ImGui::GetCursorPosX();
+	int chosen = launch_radios("Size:", launch_size_names, LAUNCH_SIZES, (int)u->new_size, label);
 	if (chosen >= 0)
 		u->new_size = (unsigned)chosen;
+	const float y = ImGui::GetCursorPosY() + 4;
+	ImGui::SetCursorPos(ImVec2(x0 + label, y + (BUTTON_HEIGHT - ImGui::GetFontSize() - 6) / 2));
+	if (radio("##size-other", "Other:", u->new_size == LAUNCH_SIZES))
+		u->new_size = LAUNCH_SIZES;
+	ImGui::SameLine(0, 8);
+	ImGui::SetCursorPosY(y);
+	char was[sizeof u->new_other];
+	memcpy(was, u->new_other, sizeof was);
+	bool returned = false;
+	text_field("##size-gb", u->new_other, sizeof u->new_other, 64, false, false, &returned);
+	if (strcmp(was, u->new_other))
+		u->new_size = LAUNCH_SIZES;
+	ImGui::SameLine(0, 6);
+	line_text_at(ImGui::GetCursorPosX(), y);
+	ImGui::Text("GB (up to %u)", LAUNCH_MAX_GB);
+	ImGui::SetCursorPos(ImVec2(x0, y + BUTTON_HEIGHT + 8));
+
+	static const char *const formats[] = { "Mac OS Extended", "Mac OS Standard" };
+	chosen = launch_radios("Format:", formats, 2, u->new_standard ? 1 : 0, label);
+	if (chosen >= 0)
+		u->new_standard = chosen == 1;
+	const int mb = u->new_size < LAUNCH_SIZES ? (int)launch_sizes[u->new_size] : typed_mb(u->new_other);
+	char why[200];
+	if (!u->new_standard) {
+		snprintf(why, sizeof why, "HFS+, for Mac OS 8.1 and later: small files take little room, and Resize... "
+			 "makes the disk bigger later.");
+	} else {
+		/* (HFS has at most 65535 allocation blocks: a big volume's are big, and every file takes one at least) */
+		uint64_t block = mb > 0 ? ((((uint64_t)mb << 20) / 512 + 65534) / 65535) * 512 : 512;
+		char each[32];
+		if (block < 1024)
+			snprintf(each, sizeof each, "%u bytes", (unsigned)block);
+		else if (block < (1u << 20))
+			snprintf(each, sizeof each, "%g KB", (double)block / 1024);
+		else
+			size_text(each, sizeof each, block);
+		snprintf(why, sizeof why, "HFS, as every Mac OS reads: on a disk this big, every file takes %s at "
+			 "least, and the disk can't be made bigger.", each);
+	}
+	ImGui::SetCursorPosX(x0 + label);
+	ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
+	text_wrapped(why, 400 - label);
+	ImGui::PopStyleColor();
 	ImGui::Dummy(ImVec2(0, 8));
+	const bool ok = mb > 0 && (u->new_standard || mb >= 8);
 	const float width = 86, gap = 12;
-	ImGui::SetCursorPosX(ImGui::GetCursorPosX() + 380 - 2 * width - gap);
+	ImGui::SetCursorPosX(ImGui::GetCursorPosX() + 400 - 2 * width - gap);
 	if (button("Cancel", width))
 		u->new_disk = false;
 	ImGui::SameLine(0, gap);
-	if (button("Create" ELLIPSIS, width, keys)) {
+	ImGui::BeginDisabled(!ok);
+	if (button("Create" ELLIPSIS, width, ok ? keys : nullptr) || (ok && returned)) {
 		u->new_disk = false;
-		launch(u, UI_LAUNCH_NEW_DISK, 0, (int)launch_sizes[u->new_size]);
+		launch(u, UI_LAUNCH_NEW_DISK, u->new_standard ? 0 : 1, mb);
 	}
+	ImGui::EndDisabled();
+	if (!ok)
+		tip(mb > 0 ? "A Mac OS Extended disk is 8 MB or more" : "Type a size in gigabytes, up to 128");
 	ImGui::SetItemDefaultFocus();
+	end_box();
+}
+
+/* The Resize Disk box: a drive's disk image, made bigger */
+static void launch_resize(struct ui *u, const struct ui_launcher *l, const struct keys *keys)
+{
+	const struct ui_launch_item *d = u->resize_drive < l->drives ? &l->drive[u->resize_drive] : nullptr;
+	if (!d || d->cdrom || !d->size || d->busy) {
+		u->resizing = false;
+		return;
+	}
+	char text[600], now[32];
+	size_text(now, sizeof now, d->size);
+	begin_box("Blue: resize disk", "Resize Disk");
+	ImGui::SetCursorPosY(ImGui::GetCursorPosY() + 4);
+	snprintf(text, sizeof text, "Makes %s bigger, and its volume with it: Mac OS has the room the next time it "
+		 "starts up. Only a Mac OS Extended (HFS+) volume grows, and a disk can't be made smaller.", d->name);
+	text_wrapped(text, 400);
+	ImGui::Dummy(ImVec2(0, 6));
+	const float label = 76, x0 = ImGui::GetCursorPosX(), y = ImGui::GetCursorPosY();
+	line_text_at(x0, y);
+	ImGui::TextUnformatted("Now:");
+	line_text_at(x0 + label, y);
+	ImGui::TextUnformatted(now);
+	const float y2 = y + BUTTON_HEIGHT + 6;
+	line_text_at(x0, y2);
+	ImGui::TextUnformatted("New size:");
+	ImGui::SetCursorPos(ImVec2(x0 + label, y2));
+	bool returned = false;
+	text_field("##resize-gb", u->resize_text, sizeof u->resize_text, 80, ImGui::IsWindowAppearing(), true, &returned);
+	ImGui::SameLine(0, 6);
+	line_text_at(ImGui::GetCursorPosX(), y2);
+	ImGui::Text("GB (up to %u)", LAUNCH_MAX_GB);
+	ImGui::SetCursorPos(ImVec2(x0, y2 + BUTTON_HEIGHT + 10));
+	const int mb = typed_mb(u->resize_text);
+	const bool ok = mb > 0 && ((uint64_t)mb << 20) > d->size;
+	const float width = 86, gap = 12;
+	ImGui::SetCursorPosX(ImGui::GetCursorPosX() + 400 - 2 * width - gap);
+	if (button("Cancel", width))
+		u->resizing = false;
+	ImGui::SameLine(0, gap);
+	ImGui::BeginDisabled(!ok);
+	if (button("Resize", width, ok ? keys : nullptr) || (ok && returned)) {
+		u->resizing = false;
+		launch(u, UI_LAUNCH_RESIZE, (int)u->resize_drive, mb);
+	}
+	ImGui::EndDisabled();
+	if (!ok)
+		tip(mb > 0 ? "Bigger than it is now" : "Type a size in gigabytes, up to 128");
 	end_box();
 }
 
@@ -2778,7 +2959,7 @@ static void launcher_box(struct ui *u, const struct ui_state *s, const struct ui
 	const bool behind = s->prompt != nullptr && !run;
 
 	/* (under a box that's over it, a click on it doesn't bring it up over that box) */
-	const bool covered = behind || u->new_disk || u->dialog != u->DIALOG_NONE || u->about || browsing(s);
+	const bool covered = behind || u->new_disk || u->resizing || u->dialog != u->DIALOG_NONE || u->about || browsing(s);
 	begin_box(run ? "Blue: settings" : "Blue: launcher", run ? "Settings" : "Blue",
 		  covered ? ImGuiWindowFlags_NoBringToFrontOnFocus : 0);
 	ImGui::BeginDisabled(covered);
@@ -2850,7 +3031,7 @@ static void launcher_box(struct ui *u, const struct ui_state *s, const struct ui
 	ImGui::Dummy(ImVec2(0, 6));
 	if (run) {
 		const float done = 92, now = 110, after = 170;
-		if (button("Done", done, keys))
+		if (button("Done", done, covered ? nullptr : keys))
 			u->settings_open = false;
 		ImGui::SameLine();
 		ImGui::SetCursorPosX(ImGui::GetCursorPosX() + LAUNCH_WIDTH - done - now - after -
@@ -2879,7 +3060,7 @@ static void launcher_box(struct ui *u, const struct ui_state *s, const struct ui
 		ImGui::SameLine(0, 0);
 		ImGui::SetCursorPosX(pad + LAUNCH_WIDTH - width);
 		ImGui::BeginDisabled(!l->can_start);
-		if (button("Start", width, l->can_start ? keys : &none))
+		if (button("Start", width, l->can_start && !covered ? keys : &none))
 			launch(u, UI_LAUNCH_START);
 		ImGui::EndDisabled();
 		tip(l->can_start ? "Starts the Mac up" : l->status);
@@ -2889,6 +3070,8 @@ static void launcher_box(struct ui *u, const struct ui_state *s, const struct ui
 	end_box(!covered);
 	if (u->new_disk)
 		launch_new_disk(u, behind ? &none : keys);
+	if (u->resizing)
+		launch_resize(u, l, behind ? &none : keys);
 }
 
 /* ---- the status bar ---------------------------------------------------------------- */
@@ -3099,11 +3282,13 @@ enum ui_action ui_draw(struct ui *u, const struct ui_state *s, int w, int h, flo
 			u->about = false;
 		else if (u->new_disk)
 			u->new_disk = false;
+		else if (u->resizing)
+			u->resizing = false;
 	}
 	u->escape = false;
 	if (!s->menu && !s->launcher)
 		u->about = false;
-	u->modal = browse || u->new_disk || u->dialog != u->DIALOG_NONE || u->about;
+	u->modal = browse || u->new_disk || u->resizing || u->dialog != u->DIALOG_NONE || u->about;
 	if (!browse)
 		u->browser_seen = nullptr;
 	if (s->status_bar > 0)
@@ -3140,6 +3325,7 @@ enum ui_action ui_draw(struct ui *u, const struct ui_state *s, int w, int h, flo
 		u->settings_open = false;
 	if (!u->settings_open) {
 		u->new_disk = false;
+		u->resizing = false;
 		u->dialog = u->DIALOG_NONE;
 		u->devices_shown = false;       /* (the Devices page lists the host's devices again when it's next shown) */
 	}
@@ -3149,7 +3335,7 @@ enum ui_action ui_draw(struct ui *u, const struct ui_state *s, int w, int h, flo
 		u->capture = -1;
 	}
 	if (s->menu && u->settings_open) {
-		if (!s->seamless_active) {
+		if (!s->seamless_active && !s->reverse_seamless_active) {
 			const ImGuiViewport *vp = ImGui::GetMainViewport();
 			ImGui::GetBackgroundDrawList()->AddRectFilled(vp->Pos, ImVec2(vp->Pos.x + vp->Size.x, vp->Pos.y + vp->Size.y),
 								      IM_COL32(0, 0, 0, 110));

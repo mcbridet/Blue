@@ -18,9 +18,11 @@ build/blue boot --disk hd.img --share ~/Mac --nvram blue.nvram
 
 The volume (`src/share.c`) is made when Blue starts: its catalog and the
 rest of its metadata in memory (`src/hfs.c` lays volumes out), its files'
-contents read from the host's files only as Mac OS reads them. It has half
-as much free space as there is in it, at least 1 GB but under 2 GB (older
-installers count free space in 31 bits). It is attached after the other
+contents read from the host's files only as Mac OS reads them. It's as big
+as a disk gets in Blue, 128 GB (`DISK_MAX_SIZE`), the folder's files and the
+rest free (if they don't fit in that, as big as they need with 1 GB free):
+what Mac OS writes goes to a sparse temporary file, so the room is only
+taken as it's used (but the host's disk must have it). It is attached after the other
 drives, as one of the four, and is never the startup disk (no boot blocks,
 no System Folder). Names become Mac OS Roman, with `/` for `:` as macOS
 shows them; one longer than 31 characters, or the same as another's to

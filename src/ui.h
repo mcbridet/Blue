@@ -78,7 +78,9 @@ enum ui_action { UI_NONE, UI_RESUME, UI_RESTART, UI_SHUT_DOWN, UI_SCREENSHOT, UI
 		 UI_LAUNCH,                     /* (the launcher's, or the menu's Settings: ui_launch_event() says what) */
 		 UI_INTEGER_SCALE,              /* (whole-number scaling only, or not: the window's) */
 		 UI_SEAMLESS,                   /* (seamless mode: Mac OS's windows among the host's) */
-		 UI_SHOW_DESKTOP };             /* (... with the Mac's desktop shown in place, for its icons) */
+		 UI_SHOW_DESKTOP,               /* (... with the Mac's desktop shown in place, for its icons) */
+		 UI_REVERSE_SEAMLESS,           /* (reverse seamless: host windows inside Mac OS with Platinum frames) */
+		 UI_REVERSE_PERMISSION };       /* (... ask macOS for Accessibility permission / open System Settings) */
 
 /* What becomes of the mouse after the menu */
 enum ui_mouse {
@@ -180,7 +182,8 @@ enum ui_launch_what {
 	UI_LAUNCH_RAM,                  /* value: megabytes */
 	UI_LAUNCH_SCALE,                /* value: 0 for Auto, else 1 to 4 */
 	UI_LAUNCH_SWITCH,               /* index: which (ui_launch_switch), value: 1 (on) or 0 */
-	UI_LAUNCH_NEW_DISK,             /* value: its size in megabytes; where it goes is to choose */
+	UI_LAUNCH_NEW_DISK,             /* value: its size in megabytes, index: 1 for HFS+ (else HFS); where it goes is to choose */
+	UI_LAUNCH_RESIZE,               /* index: that drive's image, made bigger; value: its new size in megabytes */
 	UI_LAUNCH_APPLY,                /* (Settings in a run) restart now, with the machine chosen */
 	UI_LAUNCH_APPLY_SHUTDOWN,       /* ... or when Mac OS has shut down, which it's asked to */
 	UI_LAUNCH_CHOOSE_FILE,          /* index: which file (ui_launch_file): to choose */
@@ -213,7 +216,8 @@ enum ui_launch_file { UI_FILE_ROM, UI_FILE_NVRAM, UI_FILE_PHONEBOOK, UI_FILES };
 #define UI_RECENT_PATH 512              /* (a longer path isn't offered again) */
 
 enum ui_launch_switch {
-	UI_SWITCH_INTEGER_SCALE, UI_SWITCH_STATUS_BAR, UI_SWITCH_SEAMLESS, UI_SWITCH_NET, UI_SWITCH_MODEM,
+	UI_SWITCH_INTEGER_SCALE, UI_SWITCH_STATUS_BAR, UI_SWITCH_SEAMLESS, UI_SWITCH_REVERSE_SEAMLESS, UI_SWITCH_NET,
+	UI_SWITCH_MODEM,
 	UI_SWITCH_SOUND, UI_SWITCH_GPU, UI_SWITCH_NVRAM,
 	UI_SWITCH_MIC, UI_SWITCH_RIGHT_CLICK,   /* (the settings file's, for every machine: not a machine's lines) */
 	UI_SWITCHES
@@ -233,6 +237,8 @@ struct ui_launch_item {
 	bool missing;                   /* the file isn't there */
 	char name[96];                  /* its name ("": an empty CD-ROM drive) */
 	char where[160];                /* the folder it's in */
+	uint64_t size;                  /* (a disk drive's) the image's size in bytes, 0 if unknown */
+	bool busy;                      /* (in a run) the Mac has it: it can't be resized now */
 };
 
 /* A host port forwarded to the Mac's */
@@ -356,6 +362,9 @@ struct ui_state {
 	/* seamless mode: whether it's chosen, active now, showing the Mac's desktop, or why it can't be chosen */
 	bool seamless, seamless_active, show_desktop;
 	const char *seamless_why_not;
+	/* reverse seamless mode: host windows inside Mac OS with Platinum frames */
+	bool reverse_seamless, reverse_seamless_active, reverse_needs_permission;
+	const char *reverse_seamless_why_not;
 	/* the file browser, over whatever else is shown (NULL: none): the window's, which ui_draw() uses and changes */
 	struct browser *browser;
 };

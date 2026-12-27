@@ -498,7 +498,7 @@ static void test_blank(void)
 		return;
 	close(fd);
 	unlink(path);
-	CHECK_EQ(disk_create(path, 1440 * K, "Untitled"), 0);
+	CHECK_EQ(disk_create(path, 1440 * K, "Untitled", false), 0);
 	struct floppy_image img;
 	char why[400];
 	fd = open(path, O_RDONLY);
@@ -506,7 +506,7 @@ static void test_blank(void)
 	CHECK(strcmp(img.volume, "HFS \"Untitled\"") == 0);
 	close(fd);
 	unlink(path);
-	CHECK_EQ(disk_create(path, 400 * K, "Small"), 0);
+	CHECK_EQ(disk_create(path, 400 * K, "Small", false), 0);
 	fd = open(path, O_RDONLY);
 	CHECK_EQ(floppy_probe(fd, &img, why, sizeof why), 0);
 	CHECK(strcmp(img.volume, "HFS \"Small\"") == 0);

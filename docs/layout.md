@@ -30,7 +30,8 @@ src/      be.h, lzss.c, rom.c + parcels.c, mem.c (flat 4 GB guest space, its pag
           modemnet.c (its calls over TCP), lpr.c (the line printer daemon's
           protocol), printer.c (the virtual printer: jobs, Ghostscript, the viewer),
           printdialog.c + printdialog_mac.m (the host's print dialog for a job's PDF),
-          hfs.c (HFS volume writer), hfsread.c (HFS and HFS+
+          hfs.c (HFS volume writer), hfsplus.c (HFS+ volumes: made, and
+          made bigger), hfsread.c (HFS and HFS+
           reader: the startup disk's ROM file), startup.c (which disk is
           the startup disk, and a Pippin disc's without one), ofnvram.c (Open Firmware's variables in
           NVRAM: boot-device), share.c (shared folder),
@@ -48,7 +49,9 @@ src/      be.h, lzss.c, rom.c + parcels.c, mem.c (flat 4 GB guest space, its pag
           surface.c + region.c + raster.c + gpu.c + gl.c (the 3D backend:
           drawing, in software and with OpenGL, and presenting),
           seamless.c + seamless_host.h + seamless_mac.m + seamless_linux.c
-          (seamless mode: guest window/menu mask and host cutouts), display.c (SDL2
+          (seamless mode: guest window/menu mask and host cutouts),
+          hostwin.c + hostwin_host.h + hostwin_mac.m + hostwin_linux.c
+          (reverse seamless mode: host window tracking and Blue Host Windows guest proxy), display.c (SDL2
           window, on the main thread, and what the Mac hands it), density.c (displays'
           pixels per inch, for its scale), ui.cpp (its menu and prompts, with Dear ImGui),
           browser.c (Blue's own file browser: its model; ui.cpp draws it), chooser.c, chooser_mac.m

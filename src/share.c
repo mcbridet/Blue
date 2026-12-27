@@ -23,7 +23,6 @@
 
 #define SECTOR 512u
 #define MIN_FREE (1ull << 30)
-#define MAX_FREE ((2ull << 30) - (64ull << 20))         /* old installers count free space in 31 bits */
 #define MAX_DEPTH 64u
 #define MAX_ITEMS 0xFFFFu                               /* in a folder */
 #define OPEN_FILES 8u
@@ -550,13 +549,14 @@ static int scan(struct share *s, const struct stat *st)
 	return 0;
 }
 
+/*
+ * The volume: as big as a disk gets (DISK_MAX_SIZE; what Mac OS writes goes to the overlay, a sparse file), or
+ * if the folder's files don't fit in that, as small as they do with MIN_FREE free
+ */
 static int build(struct share *s)
 {
-	uint64_t content = 0;
-	for (unsigned k = 0; k < s->n; k++)
-		content += (uint64_t)s->entries[k].data_len + s->entries[k].rsrc_len;
-	uint64_t free_bytes = content / 2 < MIN_FREE ? MIN_FREE : content / 2 > MAX_FREE ? MAX_FREE : content / 2;
-	if (hfs_build(&s->layout, s->entries, s->n, 0, free_bytes, s->entries[0].created)) {
+	if (hfs_build(&s->layout, s->entries, s->n, DISK_MAX_SIZE, 0, s->entries[0].created) &&
+	    hfs_build(&s->layout, s->entries, s->n, 0, MIN_FREE, s->entries[0].created)) {
 		fprintf(stderr, "share: %s has too many files for an HFS volume (%u)\n", s->dir, s->n);
 		return -1;
 	}
@@ -657,9 +657,15 @@ static bool written(const struct share *s, uint64_t sector)
 
 static bool any_written(const struct share *s, uint64_t at, uint64_t len)
 {
-	for (uint64_t k = at / SECTOR; k < (at + len + SECTOR - 1) / SECTOR; k++)
+	uint64_t end = (at + len + SECTOR - 1) / SECTOR;
+	for (uint64_t k = at / SECTOR; k < end; k++) {
+		if (!(k % 64) && k + 64 <= end && !s->written[k / 64]) {       /* (64 sectors unwritten at once) */
+			k += 63;
+			continue;
+		}
 		if (written(s, k))
 			return true;
+	}
 	return false;
 }
 

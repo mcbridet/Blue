@@ -38,6 +38,7 @@ int main(int argc, char **argv)
 		{ "drivers", test_drivers },
 		{ "net", test_net },
 		{ "hfs", test_hfs },
+		{ "hfsplus", test_hfsplus },
 		{ "hfsread", test_hfsread },
 		{ "floppy", test_floppy },
 		{ "drives", test_drives },
@@ -69,6 +70,7 @@ int main(int argc, char **argv)
 		{ "launcher", test_launcher },
 		{ "browser", test_browser },
 		{ "seamless", test_seamless },
+		{ "hostwin", test_hostwin },
 	};
 
 	env_renamed("blue-tests");

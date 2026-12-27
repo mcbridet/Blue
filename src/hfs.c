@@ -14,6 +14,7 @@
 #define HEADER_MAP_NODES 2048u          /* nodes a header node's map record covers (256 bytes) */
 #define MAP_NODE_NODES 3936u            /* ... and a map node's (492 bytes) */
 #define MAC_EPOCH 2082844800            /* 1904-01-01 in Unix time */
+#define MAX_CLUMP (1u << 20)            /* a default clump bigger is an allocation block (as Disk First Aid has it) */
 
 #define ROOT_PAR_ID 1u
 #define ROOT_DIR_ID 2u
@@ -177,6 +178,30 @@ size_t hfs_from_utf8(const char *s, uint8_t *out, size_t max)
 	return n;
 }
 
+size_t hfs_to_unicode(const uint8_t *s, size_t n, uint16_t *out, size_t max)
+{
+	size_t at = 0;
+	for (size_t k = 0; k < n; k++) {
+		uint32_t c = s[k] < 0x80 ? s[k] : hfs_mac_roman[s[k] - 0x80], letter = c, mark = 0;
+		if (c >= 0xC0 && c <= 0xFF && (c & 0x1F) < 0x1D && latin1_marks[c & 0x1F].letter) {
+			letter = (uint32_t)latin1_marks[c & 0x1F].letter + (c >= 0xE0 ? 0x20 : 0);
+			mark = 0x300u + latin1_marks[c & 0x1F].mark;
+		} else if (c == 0xFF || c == 0x178) {
+			letter = c == 0xFF ? 'y' : 'Y';
+			mark = 0x308;
+		}
+		if (at < max)
+			out[at] = (uint16_t)letter;
+		at++;
+		if (mark) {
+			if (at < max)
+				out[at] = (uint16_t)mark;
+			at++;
+		}
+	}
+	return at;
+}
+
 size_t hfs_to_utf8(const uint8_t *s, size_t n, char *out, size_t len)
 {
 	size_t at = 0;
@@ -225,10 +250,15 @@ int64_t hfs_unix_time(uint32_t mac_time)
 	return t - tm.tm_gmtoff;
 }
 
-uint32_t hfs_mac_time_now(void)
+int64_t hfs_unix_now(void)
 {
 	const char *epoch = getenv("SOURCE_DATE_EPOCH");        /* reproducible images */
-	return hfs_mac_time(epoch ? strtoll(epoch, NULL, 10) : (int64_t)time(NULL));
+	return epoch ? strtoll(epoch, NULL, 10) : (int64_t)time(NULL);
+}
+
+uint32_t hfs_mac_time_now(void)
+{
+	return hfs_mac_time(hfs_unix_now());
 }
 
 /* ---- B-trees ---------------------------------------------------------------- */
@@ -642,7 +672,7 @@ int hfs_build(struct hfs_layout *l, struct hfs_entry *e, unsigned n, uint64_t si
 		total = 3 + bitmap_sectors + (uint64_t)nblocks * spb + 2;
 	}
 	uint32_t bs = spb * SECTOR, al_bl_st = 3 + bitmap_sectors;
-	uint32_t ext_nodes = clamp_u32((uint64_t)ext_alloc * spb, HEADER_MAP_NODES);
+	uint32_t ext_nodes = ext_alloc * spb, ext_used = 1 + map_nodes_for(ext_nodes);
 	uint32_t cat_nodes = cat_alloc * spb, cat_map = map_nodes_for(cat_nodes);
 	cat_used += cat_map;
 
@@ -676,7 +706,7 @@ int hfs_build(struct hfs_layout *l, struct hfs_entry *e, unsigned n, uint64_t si
 	for (uint32_t k = 0; k < next; k++)             /* the bitmap */
 		l->meta[3 * SECTOR + k / 8] |= (uint8_t)(0x80u >> (k % 8));
 	uint8_t *ext = l->meta + l->first_block, *cat = ext + (size_t)ext_alloc * bs;
-	header_node(ext, 0, 0, 0, 0, 0, EXTENTS_KEY_MAX, ext_nodes, 1);
+	header_node(ext, 0, 0, 0, 0, 0, EXTENTS_KEY_MAX, ext_nodes, ext_used);
 	header_node(cat, 1 + s.levels, s.nodes, nrec, 1, s.leaves, CATALOG_KEY_MAX, cat_nodes, cat_used);
 	write_catalog(cat, &s, r, e, valence, bs);
 
@@ -690,7 +720,7 @@ int hfs_build(struct hfs_layout *l, struct hfs_entry *e, unsigned n, uint64_t si
 	put_be16(mdb + MDB_ALLOC_PTR, (uint16_t)next);
 	put_be16(mdb + MDB_NM_AL_BLKS, (uint16_t)nblocks);
 	put_be32(mdb + MDB_AL_BLK_SIZ, bs);
-	put_be32(mdb + MDB_CLP_SIZ, 4 * bs);
+	put_be32(mdb + MDB_CLP_SIZ, 4 * bs <= MAX_CLUMP ? 4 * bs : bs);
 	put_be16(mdb + MDB_AL_BL_ST, (uint16_t)al_bl_st);
 	put_be32(mdb + MDB_NXT_CNID, next_id);
 	put_be16(mdb + MDB_FREE_BKS, (uint16_t)(nblocks - next));

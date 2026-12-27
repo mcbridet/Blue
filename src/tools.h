@@ -48,12 +48,13 @@
 #define HOSTCALL_TOOLS_GL_TEST 0x107u   /* the OpenGL test application (gltest.h) */
 #define HOSTCALL_TOOLS_PIPPIN 0x108u    /* the Pippin library's (pippin.h) */
 #define HOSTCALL_TOOLS_ISP 0x109u       /* the InputSprocket driver's (isp.h) */
+#define HOSTCALL_TOOLS_HOSTWIN 0x10Au   /* reverse seamless mode's host-window proxy (hostwin.h) */
 #define TOOLS_VOLUME_SIZE (2u << 20)
 
 /* The tools' files, in the volume's order */
 enum {
 	TOOLS_ENHANCEMENTS, TOOLS_3D_ENGINE, TOOLS_GL_LIBRARY, TOOLS_GL_MEMORY, TOOLS_GL_UTILITY, TOOLS_PIPPIN, TOOLS_ISP,
-	TOOLS_FILES
+	TOOLS_HOSTWIN, TOOLS_FILES
 };
 #define TOOLS_GL_FIRST TOOLS_GL_LIBRARY
 #define TOOLS_GL_FILES 3
@@ -113,7 +114,7 @@ struct helper_click {
 
 struct helper {
 	struct ndrv_layout layout;      /* of the helper's fragment */
-	uint32_t v1_extra, v2_extra, v3_extra;  /* ... and where versions 1's, 2's and 3's data are */
+	uint32_t v1_extra, v2_extra, v3_extra, v4_extra;  /* ... and where versions 1's to 4's data are */
 	bool running;
 	bool quit;                      /* to quit when it next looks (see install.h) */
 	unsigned long quits;            /* times it has quit (asked by Blue or by the Process Manager) */
@@ -160,6 +161,9 @@ struct helper {
 	enum helper_open_kind open_kind;
 	int16_t open_vref;
 	unsigned long opens;            /* volumes/Trash opened in Finder */
+	/* reverse seamless mode: launch "Blue Host Windows" from Extensions */
+	bool launch_hostwin;
+	unsigned long hostwin_launches;
 };
 
 void helper_init(struct helper *h);

@@ -129,6 +129,7 @@ struct nk_boot_options {
 	unsigned scale;         /* the window's scale: display pixels to a screen pixel (0: Auto, display.h) */
 	bool no_status_bar;     /* the window starts without its status bar */
 	bool seamless;          /* seamless mode: Mac OS's windows float over the host desktop */
+	bool reverse_seamless;  /* reverse seamless mode: host windows appear inside Mac OS with Platinum frames */
 	bool no_net;            /* no host network behind the guest's Ethernet (real time has one) */
 	bool no_modem;          /* no internal modem (a window or real time has one) */
 	bool no_printer;        /* no virtual printer on the guest's network (real time, with the network, has one) */

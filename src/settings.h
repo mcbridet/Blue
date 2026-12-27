@@ -96,7 +96,7 @@ struct settings_machine {
 	char nvram[SETTINGS_PATH];
 	char share[SETTINGS_PATH];
 	char phonebook[SETTINGS_PATH];
-	int8_t gpu, net, modem, sound, status_bar, integer_scale, seamless;
+	int8_t gpu, net, modem, sound, status_bar, integer_scale, seamless, reverse_seamless;
 	int8_t scale;
 	unsigned drives;
 	struct settings_drive drive[SETTINGS_DRIVES];

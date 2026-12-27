@@ -216,14 +216,15 @@ static void sample_launcher(struct ui_launcher *l)
 {
 	memset(l, 0, sizeof *l);
 	l->drives = 3;
-	l->drive[0] = (struct ui_launch_item){ false, false, "Mac OS 9.2.2 Hard Disk.img", "~/Documents/Mac" };
-	l->drive[1] = (struct ui_launch_item){ true, false, "Mac OS 9.2.2 Install.iso", "~/Downloads" };
-	l->drive[2] = (struct ui_launch_item){ true, false, "", "" };
+	l->drive[0] = (struct ui_launch_item){ false, false, "Mac OS 9.2.2 Hard Disk.img", "~/Documents/Mac", 2ull << 30,
+					       false };
+	l->drive[1] = (struct ui_launch_item){ true, false, "Mac OS 9.2.2 Install.iso", "~/Downloads", 0, false };
+	l->drive[2] = (struct ui_launch_item){ true, false, "", "", 0, false };
 	l->floppies = 2;
-	l->floppy[0] = (struct ui_launch_item){ false, false, "Disk 1.img", "~/Floppies" };
-	l->floppy[1] = (struct ui_launch_item){ false, false, "Disk 2.img", "~/Floppies" };
+	l->floppy[0] = (struct ui_launch_item){ false, false, "Disk 1.img", "~/Floppies", 0, false };
+	l->floppy[1] = (struct ui_launch_item){ false, false, "Disk 2.img", "~/Floppies", 0, false };
 	l->share = true;
-	l->folder = (struct ui_launch_item){ false, false, "Shared", "~/Documents" };
+	l->folder = (struct ui_launch_item){ false, false, "Shared", "~/Documents", 0, false };
 	l->ram_mb = 128;
 	snprintf(l->file[UI_FILE_NVRAM], sizeof l->file[0], "/Users/me/Library/Application Support/Blue/blue.nvram");
 	l->scale = 0;
@@ -341,14 +342,24 @@ static void test_launcher_window(struct scene *c)
 	CHECK(DID(click_launcher(c, &s, 128, 273), UI_LAUNCH_ADD_DISK, 0, 0));              /* Add Disk... */
 	CHECK(DID(click_launcher(c, &s, 221, 273), UI_LAUNCH_ADD_CDROM, 0, 0));             /* Add CD... */
 	CHECK(DID(click_launcher(c, &s, 360, 273), UI_LAUNCH_ADD_EMPTY_CDROM, 0, 0));       /* Empty CD-ROM Drive */
-	CHECK(DID(click_launcher(c, &s, 507, 195), UI_LAUNCH_CHANGE, 0, 0));                /* drive 1's Change... */
-	CHECK(DID(click_launcher(c, &s, 507, 247), UI_LAUNCH_CHANGE, 2, 0));                /* the empty drive's Insert... */
+	CHECK(DID(click_launcher(c, &s, 429, 195), UI_LAUNCH_CHANGE, 0, 0));                /* drive 1's Change... */
+	CHECK(DID(click_launcher(c, &s, 429, 247), UI_LAUNCH_CHANGE, 2, 0));                /* the empty drive's Insert... */
 	CHECK(DID(click_launcher(c, &s, 587, 221), UI_LAUNCH_REMOVE, 1, 0));                /* drive 2's Remove */
 	CHECK(DID(click_launcher(c, &s, 507, 315), UI_LAUNCH_ADD_FLOPPY, 0, 0));
 	CHECK(DID(click_launcher(c, &s, 587, 315), UI_LAUNCH_REMOVE_FLOPPIES, 0, 0));
 	CHECK(DID(click_launcher(c, &s, 507, 341), UI_LAUNCH_SHARE, 0, 0));
 	CHECK(DID(click_launcher(c, &s, 587, 341), UI_LAUNCH_REMOVE_SHARE, 0, 0));
 	CHECK(DID(click_launcher(c, &s, 126, 531), UI_LAUNCH_QUIT, 0, 0));
+	CHECK(DID(click_launcher(c, &s, 574, 531), UI_LAUNCH_START, 0, 0));
+	/* drive 1's Resize...: its box, the size typed in it (twice what it is, to begin with), and Return */
+	CHECK(click_launcher(c, &s, 510, 195).action == UI_NONE);
+	scene_draw(c, &s, 3);
+	shot(c, "launcher-resize");
+	CHECK(click_launcher(c, &s, 574, 531).action == UI_NONE);                   /* (the launcher waits meanwhile) */
+	struct did resized = commit(c, &s);
+	CHECK(DID(resized, UI_LAUNCH_RESIZE, 0, 4096));
+	CHECK(click_launcher(c, &s, 510, 221).action == UI_NONE);                   /* (a CD's drive has none) */
+	scene_draw(c, &s, 2);
 	CHECK(DID(click_launcher(c, &s, 574, 531), UI_LAUNCH_START, 0, 0));
 
 	/* the Settings page, by its radio button: memory, the scale, the switches */
@@ -397,7 +408,7 @@ static void test_launcher_window(struct scene *c)
 	snprintf(l.drive[0].name, sizeof l.drive[0].name, "A disk image with a rather long name, which has to be \xC3\xA9shortened.img");
 	l.drives = UI_LAUNCH_DRIVES;
 	l.drives_full = true;
-	l.drive[3] = (struct ui_launch_item){ false, false, "Fourth.img", "~/Disks" };
+	l.drive[3] = (struct ui_launch_item){ false, false, "Fourth.img", "~/Disks", 0, false };
 	l.share = false;
 	scene_draw(c, &s, 4);
 	shot(c, "launcher-full");
@@ -419,6 +430,8 @@ static void test_launcher_window(struct scene *c)
 	scene_draw(c, &s, 3);
 	shot(c, "launcher-new-disk");
 	CHECK(click_launcher(c, &s, 574, 531).action == UI_NONE);                   /* (the launcher waits meanwhile) */
+	struct did made = commit(c, &s);
+	CHECK(DID(made, UI_LAUNCH_NEW_DISK, 1, 2048));                              /* (2 GB, Mac OS Extended) */
 
 	/* a prompt over the launcher: its buttons, not the launcher's */
 	s.prompt = "This computer has no file chooser: drop the image on the window instead.";

@@ -3,6 +3,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -10,6 +11,7 @@
 #include "be.h"
 #include "dmg.h"
 #include "hfs.h"
+#include "hfsplus.h"
 #include "ndrv.h"
 #include "share.h"
 
@@ -289,7 +291,7 @@ void disk_close(struct disk *d)
 	d->cd = NULL;
 }
 
-int disk_create(const char *path, uint64_t size, const char *volume_name)
+int disk_create(const char *path, uint64_t size, const char *volume_name, bool extended)
 {
 	int fd = open(path, O_WRONLY | O_CREAT | O_EXCL, 0644);
 	if (fd < 0) {
@@ -300,12 +302,184 @@ int disk_create(const char *path, uint64_t size, const char *volume_name)
 	int err = ftruncate(fd, (off_t)size);
 	if (err)
 		fprintf(stderr, "%s: %s\n", path, strerror(errno));
-	else if ((err = hfs_format(fd, size, volume_name, hfs_mac_time_now(), NULL, 0)))
+	else if (extended && (err = hfsplus_format(fd, size, volume_name, hfs_unix_now())))
+		fprintf(stderr, "%s: cannot make an HFS+ volume of this size and name\n", path);
+	else if (!extended && (err = hfs_format(fd, size, volume_name, hfs_mac_time_now(), NULL, 0)))
 		fprintf(stderr, "%s: cannot make an HFS volume of this size and name\n", path);
 	close(fd);
 	if (err)
 		unlink(path);
 	return err ? -1 : 0;
+}
+
+/* An Apple partition map's entry, as disk_grow() goes by them */
+struct apm_entry {
+	uint8_t raw[512];
+	uint32_t start, blocks;
+	bool hfs, free;
+};
+
+static int grow_fail(int fd, char *why, size_t len, const char *text)
+{
+	snprintf(why, len, "%s", text);
+	if (fd >= 0)
+		close(fd);
+	return -1;
+}
+
+int disk_grow(const char *path, uint64_t size, bool check_only, char *why, size_t len)
+{
+	struct dmg *packed = NULL;
+	char err[400];
+	int compressed = dmg_open(path, &packed, err, sizeof err);
+	dmg_close(packed);
+	if (compressed > 0)
+		return grow_fail(-1, why, len, "it's a compressed image, which can't be written to");
+	if (compressed < 0) {
+		snprintf(why, len, "it's %s", err);
+		return -1;
+	}
+	int fd = open(path, check_only ? O_RDONLY : O_RDWR);
+	if (fd < 0) {
+		snprintf(why, len, "it can't be opened: %s", strerror(errno));
+		return -1;
+	}
+	struct stat st;
+	uint8_t b[512];
+	if (fstat(fd, &st) || st.st_size < 4096 || pread(fd, b, sizeof b, 0) != (ssize_t)sizeof b)
+		return grow_fail(fd, why, len, "it isn't a disk image Blue knows");
+	uint64_t old = (uint64_t)st.st_size;
+	if (size > DISK_MAX_SIZE)
+		return grow_fail(fd, why, len, "128 GB is as big as a disk gets");
+	size &= ~(uint64_t)511;
+	if (size <= old)
+		return grow_fail(fd, why, len, "disks only get bigger, not smaller");
+
+	/* where its volume is: the whole image, or the last partition of its map */
+	uint64_t offset = 0, vol_old = old, vol_new = size;
+	struct apm_entry *map = NULL;
+	unsigned entries = 0, target = 0, kept = 0, ddr_bs = 0;
+	if (be16(b) == 0x4552) {                /* 'ER': an Apple partition map */
+		ddr_bs = be16(b + 2);
+		unsigned bs = ddr_bs == 512 || ddr_bs == 1024 || ddr_bs == 2048 || ddr_bs == 4096 ? ddr_bs : 512;
+		uint8_t e[512];
+		if (pread(fd, e, sizeof e, 512) == (ssize_t)sizeof e && be16(e) == 0x504D)
+			bs = 512;
+		if (bs != 512)
+			return grow_fail(fd, why, len, "its partition map counts in blocks other than 512 bytes");
+		map = calloc(64, sizeof *map);
+		if (!map)
+			return grow_fail(fd, why, len, "there's no memory for it");
+		unsigned count = 1;
+		for (unsigned k = 1; k <= count && k <= 64; k++) {
+			struct apm_entry *x = &map[k - 1];
+			if (pread(fd, x->raw, 512, (off_t)k * 512) != 512 || be16(x->raw) != 0x504D)
+				break;
+			count = be32(x->raw + 4);
+			x->start = be32(x->raw + 8);
+			x->blocks = be32(x->raw + 12);
+			x->hfs = !strncmp((const char *)x->raw + 48, "Apple_HFS", 32);
+			x->free = !strncmp((const char *)x->raw + 48, "Apple_Free", 32);
+			entries = k;
+		}
+		if (!entries || entries != count) {
+			free(map);
+			return grow_fail(fd, why, len, "its partition map is damaged");
+		}
+		bool found = false;
+		for (unsigned k = 0; k < entries; k++)
+			if (map[k].hfs && (!found || map[k].start > map[target].start)) {
+				target = k;
+				found = true;
+			}
+		if (!found) {
+			free(map);
+			return grow_fail(fd, why, len, "it has no Mac OS partition");
+		}
+		for (unsigned k = 0; k < entries; k++) {
+			if (k != target && map[k].start > map[target].start && !map[k].free) {
+				free(map);
+				return grow_fail(fd, why, len, "its Mac OS partition isn't the last: another comes after it");
+			}
+			kept += k == target || map[k].start <= map[target].start || !map[k].free;
+		}
+		offset = (uint64_t)map[target].start * 512;
+		vol_old = (uint64_t)map[target].blocks * 512;
+		vol_new = size - offset;
+		if (offset + vol_old > old || vol_new / 512 > UINT32_MAX) {
+			free(map);
+			return grow_fail(fd, why, len, "its partition map is damaged");
+		}
+	} else {
+		uint8_t g[8];
+		if (pread(fd, g, sizeof g, 512) == (ssize_t)sizeof g && !memcmp(g, "EFI PART", 8))
+			return grow_fail(fd, why, len, "it has a GUID partition table, which Blue doesn't change");
+	}
+	if (pread(fd, b, sizeof b, (off_t)(offset + 1024)) != (ssize_t)sizeof b) {
+		free(map);
+		return grow_fail(fd, why, len, "it can't be read");
+	}
+	if (be16(b) == 0x4244) {                /* 'BD': HFS */
+		free(map);
+		return grow_fail(fd, why, len, be16(b + 0x7C) == 0x482B ?
+				 "its volume is Mac OS Extended inside an HFS wrapper (as Mac OS 9 makes them), "
+				 "whose allocation blocks can't grow in number" :
+				 "its volume is Mac OS Standard (HFS), which has as many allocation blocks as it ever can");
+	}
+	if (be16(b) != 0x482B && be16(b) != 0x4858) {
+		free(map);
+		return grow_fail(fd, why, len, "its volume isn't one Blue knows: only Mac OS Extended (HFS+) grows");
+	}
+	int64_t now = hfs_unix_now();
+	int bad = hfsplus_grow(fd, offset, vol_old, vol_new, true, now, why, len);
+	if (bad || check_only) {
+		free(map);
+		close(fd);
+		return bad ? -1 : 0;
+	}
+
+	if (ftruncate(fd, (off_t)size)) {
+		snprintf(why, len, "it can't be made bigger: %s", strerror(errno));
+		free(map);
+		close(fd);
+		return -1;
+	}
+	int rc = 0;
+	if (map) {                      /* the partition takes the room, and Apple_Free ones after it go */
+		struct apm_entry *x = &map[target];
+		if (be32(x->raw + 84) == x->blocks)             /* (its data: all of it) */
+			put_be32(x->raw + 84, (uint32_t)(vol_new / 512));
+		put_be32(x->raw + 12, (uint32_t)(vol_new / 512));
+		unsigned n = 0;
+		uint8_t zero[512] = { 0 };
+		for (unsigned k = 0; k < entries && !rc; k++) {
+			if (k != target && map[k].start > map[target].start && map[k].free)
+				continue;
+			put_be32(map[k].raw + 4, kept);
+			n++;
+			rc = pwrite(fd, map[k].raw, 512, (off_t)n * 512) == 512 ? 0 : -1;
+		}
+		for (unsigned k = n; k < entries && !rc; k++)
+			rc = pwrite(fd, zero, 512, (off_t)(k + 1) * 512) == 512 ? 0 : -1;
+		if (!rc && ddr_bs) {            /* the driver descriptor's count of the disk's blocks */
+			uint8_t ddr[512];
+			rc = pread(fd, ddr, sizeof ddr, 0) == (ssize_t)sizeof ddr ? 0 : -1;
+			put_be32(ddr + 4, (uint32_t)(size / ddr_bs));
+			if (!rc)
+				rc = pwrite(fd, ddr, sizeof ddr, 0) == (ssize_t)sizeof ddr ? 0 : -1;
+		}
+		free(map);
+		if (rc)
+			snprintf(why, len, "its partition map can't be written");
+	}
+	if (!rc)
+		rc = hfsplus_grow(fd, offset, vol_old, vol_new, false, now, why, len);
+	if (!rc && fsync(fd)) {
+		snprintf(why, len, "it can't be written: %s", strerror(errno));
+		rc = -1;
+	}
+	close(fd);
+	return rc;
 }
 
 size_t disk_build_ndrv(struct disk *d, uint8_t *out, size_t size, uint32_t hostcall)

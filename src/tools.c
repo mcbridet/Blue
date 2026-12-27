@@ -11,6 +11,7 @@
 #include "be.h"
 #include "gltest.h"
 #include "hfs.h"
+#include "hostwin.h"
 #include "opengl.h"
 #include "isp.h"
 #include "pippin.h"
@@ -65,7 +66,8 @@ enum {
 	IMP_NEW_MENU = IMP_V3_COUNT, IMP_DISPOSE_MENU, IMP_INSERT_MENU, IMP_DELETE_MENU, IMP_DRAW_MENU_BAR,
 	IMP_COUNT_M_ITEMS, IMP_DELETE_MENU_ITEM, IMP_APPEND_MENU, IMP_SET_MENU_ITEM_TEXT, IMP_HILITE_MENU,
 	IMP_FIND_FOLDER, IMP_FS_MAKE_FSSPEC, IMP_AE_CREATE_DESC, IMP_AE_CREATE_APPLE_EVENT, IMP_AE_PUT_PARAM_DESC,
-	IMP_AE_SEND, IMP_AE_DISPOSE_DESC, IMP_COUNT
+	IMP_AE_SEND, IMP_AE_DISPOSE_DESC, IMP_V4_COUNT,
+	IMP_LAUNCH_APPLICATION = IMP_V4_COUNT, IMP_COUNT
 };
 
 static const struct ndrv_import helper_imports[IMP_COUNT] = {
@@ -99,6 +101,7 @@ static const struct ndrv_import helper_imports[IMP_COUNT] = {
 	[IMP_AE_PUT_PARAM_DESC] = { "InterfaceLib", "AEPutParamDesc" },
 	[IMP_AE_SEND] = { "InterfaceLib", "AESend" },
 	[IMP_AE_DISPOSE_DESC] = { "InterfaceLib", "AEDisposeDesc" },
+	[IMP_LAUNCH_APPLICATION] = { "InterfaceLib", "LaunchApplication" },
 };
 
 /*
@@ -133,7 +136,7 @@ static const struct {
  * version is told apart: see copy_version()), then the rest.
  */
 #define HELPER_MAGIC 0x73794870u        /* 'syHp' */
-#define HELPER_VERSION 4u
+#define HELPER_VERSION 5u
 #define DATA_EVENT 8u                   /* EventRecord */
 #define DATA_DEPTH 24u                  /* depth mode, in and out of DMSetDisplayMode */
 #define DATA_PSN 28u                    /* two ProcessSerialNumbers, */
@@ -155,7 +158,9 @@ static const struct {
 #define DATA_SIG (DATA_AE_REPLY + 8u)   /* OSType 'MACS' */
 #define DATA_VREF (DATA_SIG + 4u)       /* FindFolder's vRefNum */
 #define DATA_DIRID (DATA_VREF + 4u)     /* FindFolder's dirID */
-#define DATA_SIZE (DATA_DIRID + 4u)
+#define V4_DATA_SIZE (DATA_DIRID + 4u)
+#define DATA_LAUNCH (DATA_DIRID + 4u)   /* LaunchParamBlockRec (44 bytes) */
+#define DATA_SIZE (DATA_LAUNCH + 44u)
 
 /* Version 1 (before the clipboard): the first three imports, main only, and this data */
 #define V1_DATA_EVENT 0u
@@ -164,10 +169,11 @@ static const struct {
 #define V3_PATCHES (E_V3_COUNT - 1)
 #define V3_DATA_SIZE (48u + 4u * V3_PATCHES + DESCRIPTOR_SIZE * V3_PATCHES + FILTER_SIZE + 12u)
 
-/* (versions 2 and 3: their imports and entries, so helper_init() knows where their data start) */
+/* (versions 2 to 4: their imports and entries, so helper_init() knows where their data start) */
 static size_t build_helper(uint8_t *out, size_t size, struct ndrv_layout *layout, unsigned version)
 {
 	static const uint8_t data[DATA_SIZE] = { 's', 'y', 'H', 'p', 0, 0, 0, HELPER_VERSION };
+	static const uint8_t v4_data[V4_DATA_SIZE];
 	static const uint8_t v3_data[V3_DATA_SIZE];
 	static const uint8_t v1_data[V1_DATA_SIZE];
 	const struct ndrv_spec spec = {
@@ -176,9 +182,10 @@ static size_t build_helper(uint8_t *out, size_t size, struct ndrv_layout *layout
 		.hostcall = HOSTCALL_TOOLS_HELPER,
 		.imports = helper_imports,
 		.import_count = version == 1 ? IMP_V1_COUNT : version == 2 ? IMP_V2_COUNT :
-				version == 3 ? IMP_V3_COUNT : IMP_COUNT,
-		.extra = version == 1 ? v1_data : version <= 3 ? v3_data : data,
-		.extra_len = version == 1 ? sizeof v1_data : version <= 3 ? sizeof v3_data : sizeof data,
+				version == 3 ? IMP_V3_COUNT : version == 4 ? IMP_V4_COUNT : IMP_COUNT,
+		.extra = version == 1 ? v1_data : version <= 3 ? v3_data : version == 4 ? v4_data : data,
+		.extra_len = version == 1 ? sizeof v1_data : version <= 3 ? sizeof v3_data :
+			     version == 4 ? sizeof v4_data : sizeof data,
 	};
 	return ndrv_build(&spec, out, size, layout);
 }
@@ -195,6 +202,8 @@ void helper_init(struct helper *h)
 	h->v2_extra = old.extra;
 	build_helper(scratch, sizeof scratch, &old, 3);
 	h->v3_extra = old.extra;
+	build_helper(scratch, sizeof scratch, &old, 4);
+	h->v4_extra = old.extra;
 }
 
 #define EVERY_EVENT 0xFFFFu
@@ -220,6 +229,7 @@ enum {
 	STEP_M_COUNT, STEP_M_CLEAR, STEP_M_APPEND_VOL, STEP_M_NAME_VOL, STEP_M_SEP, STEP_M_TRASH, STEP_M_UNHILITE,
 	STEP_O_TRASH, STEP_O_SPEC, STEP_O_ADDR, STEP_O_EVENT, STEP_O_ITEM, STEP_O_PARAM, STEP_O_SEND,
 	STEP_O_DISP_ITEM, STEP_O_DISP_EVENT, STEP_O_DISP_ADDR,
+	STEP_L_FOLDER, STEP_L_SPEC, STEP_L_LAUNCH,
 };
 /* The patches' other state words: which one, and its parameters */
 enum { S_ENTRY = 1, S_PARAM };
@@ -227,10 +237,13 @@ enum { S_ENTRY = 1, S_PARAM };
 /* Which version of Blue's the copy making this call is (an older one doesn't have its data where this one has) */
 static unsigned copy_version(const struct helper *h, const struct ndrv_call *c)
 {
-	uint32_t data = c->toc + h->layout.extra, v3 = c->toc + h->v3_extra, v2 = c->toc + h->v2_extra;
+	uint32_t data = c->toc + h->layout.extra, v4 = c->toc + h->v4_extra;
+	uint32_t v3 = c->toc + h->v3_extra, v2 = c->toc + h->v2_extra;
 	if (mem_ok(c->mem, data, 8, MEM_R) && mem_r32(c->mem, data) == HELPER_MAGIC &&
 	    mem_r32(c->mem, data + 4) >= HELPER_VERSION)
 		return HELPER_VERSION;
+	if (mem_ok(c->mem, v4, 8, MEM_R) && mem_r32(c->mem, v4) == HELPER_MAGIC && mem_r32(c->mem, v4 + 4) == 4)
+		return 4;
 	if (mem_ok(c->mem, v3, 8, MEM_R) && mem_r32(c->mem, v3) == HELPER_MAGIC && mem_r32(c->mem, v3 + 4) == 3)
 		return 3;
 	if (mem_ok(c->mem, v2, 8, MEM_R) && mem_r32(c->mem, v2) == HELPER_MAGIC && mem_r32(c->mem, v2 + 4) == 2)
@@ -246,7 +259,8 @@ static bool current(const struct helper *h, const struct ndrv_call *c)
 static uint32_t helper_data(const struct helper *h, const struct ndrv_call *c)
 {
 	unsigned v = copy_version(h, c);
-	return c->toc + (v == HELPER_VERSION ? h->layout.extra : v == 3 ? h->v3_extra : v == 2 ? h->v2_extra : h->v1_extra);
+	return c->toc + (v == HELPER_VERSION ? h->layout.extra : v == 4 ? h->v4_extra :
+			 v == 3 ? h->v3_extra : v == 2 ? h->v2_extra : h->v1_extra);
 }
 
 /* An older copy's: where its event record and depth are (version 2's are where this one's are, in its data) */
@@ -352,8 +366,9 @@ static void helper_main(struct helper *h, struct ndrv_call *c, struct clip *clip
 		h->old = true;
 		printf("enhancements: the guest's Blue Enhancements is older than this version of Blue (no %s): "
 		       "update it (Blue offers to, in a window), or by hand from a volume made with \"blue tools create\"\n",
-		       v == 1 ? "clipboard, scrolling or seamless Finder menu" :
-		       v == 2 ? "scrolling or seamless Finder menu" : "seamless Finder menu");
+		       v == 1 ? "clipboard, scrolling, seamless Finder menu or host windows" :
+		       v == 2 ? "scrolling, seamless Finder menu or host windows" :
+		       v == 3 ? "seamless Finder menu or host windows" : "reverse seamless host windows");
 		fflush(stdout);
 	} else if ((clip->enabled || w->enabled || h->seamless_enabled) && !h->patched && patch(h, c, true)) {
 		h->patched = true;
@@ -1283,6 +1298,69 @@ static void open_step(struct helper *h, struct ndrv_call *c, uint32_t result)
 	wait_next_event(h, c);
 }
 
+/* Launches "Blue Host Windows" from the Extensions folder when reverse seamless mode starts */
+static bool launch_hostwin_begin(struct helper *h, struct ndrv_call *c)
+{
+	struct mem *m = c->mem;
+	uint32_t data = helper_data(h, c);
+	h->launch_hostwin = false;
+	if (!guest_range(m, data + DATA_PSTR, DATA_SIZE - DATA_PSTR, MEM_RW))
+		return false;
+	ndrv_set_state(c, 0, STEP_L_FOLDER);
+	ndrv_callout(c, ndrv_import(c, &h->layout, IMP_FIND_FOLDER), K_ON_SYSTEM_DISK,
+		     FOURCC('e', 'x', 't', 'n'), 0, data + DATA_VREF);
+	c->out[4] = data + DATA_DIRID;
+	return true;
+}
+
+static void launch_hostwin_step(struct helper *h, struct ndrv_call *c, uint32_t result)
+{
+	struct mem *m = c->mem;
+	uint32_t data = helper_data(h, c);
+	int16_t err = (int16_t)result;
+	switch (ndrv_state(c, 0)) {
+	case STEP_L_FOLDER:
+		if (err) {
+			printf("hostwin: FindFolder(extn) failed (error %d)\n", err);
+			fflush(stdout);
+			break;
+		}
+		memcpy(mem_ptr(m, data + DATA_PSTR), "\x11" "Blue Host Windows", 18);
+		ndrv_set_state(c, 0, STEP_L_SPEC);
+		ndrv_callout(c, ndrv_import(c, &h->layout, IMP_FS_MAKE_FSSPEC),
+			     (uint32_t)(int32_t)(int16_t)mem_r16(m, data + DATA_VREF), mem_r32(m, data + DATA_DIRID),
+			     data + DATA_PSTR, data + DATA_SPEC);
+		return;
+	case STEP_L_SPEC: {
+		if (err) {
+			printf("hostwin: Blue Host Windows not found in Extensions (error %d); update Guest Tools\n", err);
+			fflush(stdout);
+			break;
+		}
+		uint32_t pb = data + DATA_LAUNCH;
+		memset(mem_ptr(m, pb), 0, 44);
+		mem_w16(m, pb + 6, 0x4C43u);            /* extendedBlock ('LC') */
+		mem_w32(m, pb + 8, 32u);                /* extendedBlockLen (sizeof - 12) */
+		mem_w16(m, pb + 14, 0x4A00u);           /* launchContinue | launchNoFileFlags | launchDontSwitch */
+		mem_w32(m, pb + 16, data + DATA_SPEC);
+		ndrv_set_state(c, 0, STEP_L_LAUNCH);
+		ndrv_callout(c, ndrv_import(c, &h->layout, IMP_LAUNCH_APPLICATION), pb, 0, 0, 0);
+		return;
+	}
+	case STEP_L_LAUNCH:
+		if (!err) {
+			h->hostwin_launches++;
+		} else {
+			printf("hostwin: LaunchApplication failed (error %d)\n", err);
+			fflush(stdout);
+		}
+		break;
+	default:
+		break;
+	}
+	wait_next_event(h, c);
+}
+
 static void look(struct helper *h, struct ndrv_call *c, struct video *v, struct clip *clip, bool old)
 {
 	uint32_t mode, depth;
@@ -1301,6 +1379,8 @@ static void look(struct helper *h, struct ndrv_call *c, struct video *v, struct 
 		return;
 	}
 	if (!old && h->open_kind != HELPER_OPEN_NONE && open_begin(h, c))
+		return;
+	if (!old && h->launch_hostwin && launch_hostwin_begin(h, c))
 		return;
 	wait_next_event(h, c);
 }
@@ -1428,6 +1508,10 @@ void helper_call(struct helper *h, struct ndrv_call *c, struct video *v, struct 
 			open_step(h, c, result);
 			return;
 		}
+		if (step >= STEP_L_FOLDER && step <= STEP_L_LAUNCH) {
+			launch_hostwin_step(h, c, result);
+			return;
+		}
 		ndrv_finish(c, 0);
 		return;
 	}
@@ -1450,6 +1534,7 @@ static void icon_resources(struct rsrc *r, unsigned icon)
 static int gl_files(struct hfs_file files[TOOLS_GL_FILES]);
 static int pippin_file(struct hfs_file *file);
 static int isp_file(struct hfs_file *file);
+static int hostwin_file(struct hfs_file *file);
 
 int tools_files(struct hfs_file files[TOOLS_FILES])
 {
@@ -1488,7 +1573,8 @@ int tools_files(struct hfs_file files[TOOLS_FILES])
 		engine, engine_rsrc, (uint32_t)engine_len, (uint32_t)engine_rsrc_len };
 	if (gl_files(files + TOOLS_GL_FIRST))
 		return -1;
-	return pippin_file(&files[TOOLS_PIPPIN]) || isp_file(&files[TOOLS_ISP]) ? -1 : 0;
+	return pippin_file(&files[TOOLS_PIPPIN]) || isp_file(&files[TOOLS_ISP]) ||
+	       hostwin_file(&files[TOOLS_HOSTWIN]) ? -1 : 0;
 }
 
 /* The Pippin library (pippin.h), under the fragment name of the Pippin's */
@@ -1524,6 +1610,30 @@ static int isp_file(struct hfs_file *file)
 		return -1;
 	*file = (struct hfs_file){ "Blue Game Controllers", FOURCC('s', 'h', 'l', 'b'), FOURCC('i', 'n', 's', 'p'),
 				   HAS_CUSTOM_ICON, 240, 60, frag, rsrc, (uint32_t)len, (uint32_t)rsrc_len };
+	return 0;
+}
+
+/* The host-window proxy application for reverse seamless mode (hostwin.h) */
+static int hostwin_file(struct hfs_file *file)
+{
+	static uint8_t frag[HOSTWIN_FRAGMENT_MAX], rsrc[4096];
+	struct ndrv_layout layout;
+	size_t len = hostwin_build(frag, sizeof frag, &layout);
+	uint8_t cfrg[128], size_res[10];
+	size_t cfrg_len = make_cfrg(cfrg, CFRG_APPLICATION, 32u << 10, "Blue Host Windows", 0);
+	put_be16(size_res, SIZE_CAN_BACKGROUND | SIZE_32_BIT | SIZE_HIGH_LEVEL_EVENTS);
+	put_be32(size_res + 2, 256u << 10);
+	put_be32(size_res + 6, 256u << 10);
+	struct rsrc res[2 + ICON_RESOURCES] = {
+		{ FOURCC('S', 'I', 'Z', 'E'), -1, size_res, sizeof size_res },
+		{ FOURCC('c', 'f', 'r', 'g'), 0, cfrg, (uint32_t)cfrg_len },
+	};
+	icon_resources(res + 2, FINDER_ICON_ENHANCEMENTS);
+	size_t rsrc_len = rsrc_build(res, 2 + ICON_RESOURCES, rsrc, sizeof rsrc);
+	if (!len || !rsrc_len)
+		return -1;
+	*file = (struct hfs_file){ "Blue Host Windows", FOURCC('A', 'P', 'P', 'L'), FOURCC('s', 'y', 'H', 'W'),
+				   HAS_CUSTOM_ICON, 240, 160, frag, rsrc, (uint32_t)len, (uint32_t)rsrc_len };
 	return 0;
 }
 

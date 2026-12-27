@@ -22,6 +22,8 @@
 #include "gltest.h"
 #include "gpu.h"
 #include "hfsread.h"
+#include "hostwin.h"
+#include "hostwin_host.h"
 #include "install.h"
 #include "jit.h"
 #include "macio.h"
@@ -546,6 +548,8 @@ struct machine {
 	bool hw_cursor;                 /* ... and the display driver offers Mac OS a hardware cursor for it */
 	struct seamless seamless;
 	bool seamless_wanted, seamless_active, seamless_show_desktop;
+	struct hostwin hostwin;
+	bool reverse_wanted, reverse_active, reverse_launched;
 	bool host_focused;
 	bool seamless_was_active, seamless_was_focused, seamless_was_finder;
 	uint8_t shown_clut[256][3];     /* the CLUT the window was last handed */
@@ -1555,6 +1559,7 @@ static int setup_machine(struct machine *m, const struct nk_boot_options *opt)
 	video_init(&m->video, &m->mem, FB_BASE, FB_SIZE, TIMEBASE_HZ);
 	helper_init(&m->helper);
 	seamless_init(&m->seamless);
+	hostwin_init(&m->hostwin);
 	m->helper.log_wheel = getenv("BLUE_LOG_WHEEL") != NULL;
 	isp_init(&m->isp, TIMEBASE_HZ);
 	m->isp.log = getenv("BLUE_LOG_PADS") != NULL;
@@ -3400,6 +3405,8 @@ static void settings_window(struct machine *m, enum ui_action action)
 			    !launcher_switch(m->conf, UI_SWITCH_INTEGER_SCALE), NULL);
 	else if (action == UI_SEAMLESS)
 		launcher_do(m->conf, UI_LAUNCH_SWITCH, UI_SWITCH_SEAMLESS, m->seamless_wanted, NULL);
+	else if (action == UI_REVERSE_SEAMLESS)
+		launcher_do(m->conf, UI_LAUNCH_SWITCH, UI_SWITCH_REVERSE_SEAMLESS, m->reverse_wanted, NULL);
 	m->conf->news[0] = '\0';
 }
 
@@ -3408,6 +3415,24 @@ static const char *seamless_why_not(const struct machine *m)
 	if (!display_seamless_supported(m->display))
 		return "Seamless mode isn't supported on this display backend";
 	return NULL;
+}
+
+static const char *reverse_why_not(const struct machine *m, char *buf, size_t len)
+{
+	if (!display_reverse_seamless_supported(m->display, buf, len))
+		return buf;
+	if (m->helper.running && m->helper.old)
+		return "Update Guest Tools first to use reverse seamless mode";
+	return NULL;
+}
+
+static bool fullscreen_3d_active(const struct machine *m);
+
+static bool reverse_can_engage(struct machine *m)
+{
+	return m->display && display_reverse_seamless_supported(m->display, NULL, 0) && m->reverse_wanted &&
+	       !m->scripted && m->os_up && m->helper.running && !m->helper.old &&
+	       seamless_mbar_height(&m->mem) > 0 && !m->mouse_captured && !fullscreen_3d_active(m);
 }
 
 static bool fullscreen_3d_active(const struct machine *m)
@@ -3460,6 +3485,28 @@ static void seamless_sync(struct machine *m)
 	}
 	display_seamless_state(m->display, m->seamless_wanted, m->seamless_active, m->seamless_show_desktop,
 			       seamless_why_not(m));
+	bool rev = !active && reverse_can_engage(m);
+	if (rev != m->reverse_active) {
+		m->reverse_active = rev;
+		if (!rev) {
+			seamless_reset(&m->seamless);
+			m->reverse_launched = false;
+			if (m->hostwin.running)
+				m->hostwin.quit = true;
+		} else {
+			seamless_reset(&m->seamless);
+			if (!m->hostwin.running && !m->reverse_launched) {
+				m->helper.launch_hostwin = true;
+				m->reverse_launched = true;
+			}
+		}
+		printf("reverse seamless: %s\n", rev ? "on" :
+		       m->reverse_wanted ? "waiting (needs Mac OS and Guest Tools)" : "off");
+		fflush(stdout);
+	}
+	char rev_why[160];
+	display_reverse_seamless_state(m->display, m->reverse_wanted, m->reverse_active,
+				       reverse_why_not(m, rev_why, sizeof rev_why));
 }
 
 /* What the menu shows: whether the mouse will be captured when the guest resumes, and news */
@@ -3642,19 +3689,35 @@ static void menu_action(struct machine *m, enum ui_action action, const char *pa
 		screenshot(m);
 		break;
 	case UI_FULLSCREEN:
-		if (m->seamless_wanted) {
+		if (m->seamless_wanted || m->reverse_wanted) {
 			m->seamless_wanted = false;
 			m->seamless_show_desktop = false;
+			m->reverse_wanted = false;
 			seamless_sync(m);
 			settings_window(m, UI_SEAMLESS);
+			settings_window(m, UI_REVERSE_SEAMLESS);
 		}
 		break;
 	case UI_SEAMLESS:
 		m->seamless_wanted = !m->seamless_wanted;
+		if (m->seamless_wanted && m->reverse_wanted) {
+			m->reverse_wanted = false;
+			settings_window(m, UI_REVERSE_SEAMLESS);
+		}
 		if (!m->seamless_wanted)
 			m->seamless_show_desktop = false;
 		seamless_sync(m);
 		settings_window(m, UI_SEAMLESS);
+		break;
+	case UI_REVERSE_SEAMLESS:
+		m->reverse_wanted = !m->reverse_wanted;
+		if (m->reverse_wanted && m->seamless_wanted) {
+			m->seamless_wanted = false;
+			m->seamless_show_desktop = false;
+			settings_window(m, UI_SEAMLESS);
+		}
+		seamless_sync(m);
+		settings_window(m, UI_REVERSE_SEAMLESS);
 		break;
 	case UI_SHOW_DESKTOP:
 		m->seamless_show_desktop = !m->seamless_show_desktop;
@@ -3928,6 +3991,17 @@ static void display_frame(struct machine *m, uint64_t now)
 		display_follow(m->display, follows);
 	}
 	seamless_sync(m);
+	uint32_t proxy_wins[HOSTWIN_MAX];
+	unsigned nproxy = 0;
+	if (m->reverse_active) {
+		struct hostwin_geom geom;
+		struct hostwin_info list[HOSTWIN_MAX];
+		uint64_t gen = 0;
+		display_host_geometry(m->display, &geom);
+		unsigned nlist = hostwin_host_snapshot(list, HOSTWIN_MAX, &gen);
+		hostwin_set_host(&m->hostwin, &geom, list, nlist, gen);
+		nproxy = hostwin_proxy_windows(&m->hostwin, proxy_wins, HOSTWIN_MAX);
+	}
 	struct display_frame *f = display_frame_begin(m->display, w, h, bpp, rb);
 	if (f) {
 		bool all = !f->kept || now - m->shown_ns >= 1000000000u ||
@@ -3947,6 +4021,14 @@ static void display_frame(struct machine *m, uint64_t now)
 					m->host_focused, btn, m->seamless_show_desktop);
 			display_frame_mask(m->display, m->seamless.mask, m->seamless.row_words, m->seamless.rects,
 					   m->seamless.nrects, m->seamless.generation, m->seamless_show_desktop);
+		} else if (m->reverse_active) {
+			bool btn = (m->cuda.adb.button_count ? m->cuda.adb.buttons[m->cuda.adb.button_count - 1]
+							     : m->cuda.adb.button) ||
+				   usbmouse_buttons(m->usbmouse) != 0;
+			seamless_update_reverse(&m->seamless, &m->mem, f->pixels, f->changed, all, w, rows, bpp, rb,
+						btn, proxy_wins, nproxy);
+			display_frame_mask(m->display, m->seamless.mask, m->seamless.row_words, m->seamless.rects,
+					   m->seamless.nrects, m->seamless.generation, false);
 		} else {
 			display_frame_mask(m->display, NULL, 0, NULL, 0, 0, false);
 		}
@@ -5855,6 +5937,9 @@ static const char *host_call(struct machine *m, uint32_t selector)
 		isp_call(&m->isp, &c, &m->pad);
 		isp_watch(m);
 		break;
+	case HOSTCALL_TOOLS_HOSTWIN:
+		hostwin_call(&m->hostwin, &c);
+		break;
 	case HOSTCALL_PUTAWAY:
 		putaway_call(&m->putaway, &c);
 		if (m->putaway.phase == PUTAWAY_DONE)
@@ -6720,6 +6805,7 @@ static int restart_machine(struct machine *m, struct nk_boot_options *opt)
 	m->hw_cursor = old.hw_cursor;
 	seamless_free(&old.seamless);
 	m->seamless_wanted = old.seamless_wanted;
+	m->reverse_wanted = old.reverse_wanted;
 	m->host_focused = old.host_focused;
 	seamless_sync(m);
 	m->gpu = old.gpu;
@@ -6939,9 +7025,11 @@ int nk_boot(const struct rom *rom, const struct nk_boot_options *options)
 				   strcmp(script.ev[k].cmd, "usbwheel") == 0;
 	}
 	m.wheel.enabled |= opt->window && opt->realtime && !m.scripted;
-	m.helper.seamless_enabled = opt->seamless || (opt->window && opt->realtime && !m.scripted);
+	m.helper.seamless_enabled = opt->seamless || opt->reverse_seamless || (opt->window && opt->realtime && !m.scripted);
 	if (!opt->window && opt->seamless)
 		m.helper.seamless = true;
+	if (!opt->window && opt->reverse_seamless)
+		m.helper.launch_hostwin = true;
 
 	usb_startup(&m, opt);           /* (before the Mac's clock starts: the password for a device may take a while) */
 	if ((opt->window && opt->realtime && !m.scripted) || script_usbmouse || getenv("BLUE_USB_MOUSE")) {
@@ -6966,7 +7054,8 @@ int nk_boot(const struct rom *rom, const struct nk_boot_options *options)
 		/* (the launcher's window had Command-Q and -H for Blue, as it has no Mac OS: here they're Mac OS's) */
 		display_shortcuts(m.display, false);
 		m.host_focused = true;
-		m.seamless_wanted = opt->seamless;
+		m.seamless_wanted = opt->seamless && !opt->reverse_seamless;
+		m.reverse_wanted = opt->reverse_seamless;
 		seamless_sync(&m);
 		if (!opt->no_status_bar)
 			display_status_bar(m.display, true);
@@ -7403,6 +7492,9 @@ int nk_boot(const struct rom *rom, const struct nk_boot_options *options)
 		printf("\nenhancements: %s, %lu launches, %lu mode switches, %lu failed (last error %d)",
 		       m.helper.running ? "running" : "quit", m.helper.launches, m.helper.switches, m.helper.failures,
 		       m.helper.last_error);
+	if (m.hostwin.launches || m.helper.hostwin_launches)
+		printf("\nhostwin: %s, %lu launches, %lu quits",
+		       m.hostwin.running ? "running" : "stopped", m.hostwin.launches, m.hostwin.quits);
 	if (m.helper.launches && m.clip.enabled)
 		printf("; clipboard: %lu scrap calls, %lu texts to Mac OS, %lu from it", m.helper.scrap_calls,
 		       m.clip.to_mac, m.clip.to_host);

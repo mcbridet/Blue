@@ -9,6 +9,7 @@
 #include "disk.h"
 #include "display.h"
 #include "env.h"
+#include "hfsplus.h"
 #include "hfsread.h"
 #include "hostlib.h"
 #include "launcher.h"
@@ -97,6 +98,8 @@ static int usage(void)
 		"                               and the processor's speed; F12's menu shows it)\n"
 		"      --seamless               seamless mode: Mac OS's windows float over your\n"
 		"                               desktop once the Finder and Blue Enhancements run\n"
+		"      --reverse-seamless       reverse seamless mode: host windows appear inside\n"
+		"                               Mac OS with Platinum window decorations\n"
 		"      --usb <VID:PID>|<BUS-PORT>\n"
 		"                               in real time, pass this USB device of the host's\n"
 		"                               through to Mac OS, into one of the Mac's two USB\n"
@@ -197,10 +200,14 @@ static int usage(void)
 		"  disk toc <image>             list a CD image's tracks (a .cue, .nrg, .mds, .ccd or\n"
 		"                               .chd's, or one data track) as its CD-ROM drive gives\n"
 		"                               them\n"
-		"  disk create <file> <size> [name]\n"
-		"                               make a disk image holding an empty HFS volume\n"
-		"                               (size in bytes, or with K, M or G; 1M or more, or a\n"
+		"  disk create [--hfs+] <file> <size> [name]\n"
+		"                               make a disk image holding an empty HFS volume, or\n"
+		"                               HFS+ (Mac OS Extended, 8M or more) with --hfs+ (size\n"
+		"                               in bytes, or with K, M or G; 1M to 128G, or a\n"
 		"                               floppy's: 400K, 720K, 800K or 1440K)\n"
+		"  disk resize <file> <size>    make a disk image bigger, up to 128G, and its HFS+\n"
+		"                               volume with it (the volume fills the image, or the\n"
+		"                               last partition of its Apple partition map)\n"
 		"  tools create <file>          make a volume of the guest tools, to install them by\n"
 		"                               hand (attach it with --cdrom; drag its files onto\n"
 		"                               the System Folder); in a window, Blue offers to\n"
@@ -738,6 +745,10 @@ static int cmd_boot(int argc, char **argv)
 			opt.no_status_bar = true;
 		} else if (strcmp(argv[k], "--seamless") == 0) {
 			opt.seamless = true;
+			opt.reverse_seamless = false;
+		} else if (strcmp(argv[k], "--reverse-seamless") == 0) {
+			opt.reverse_seamless = true;
+			opt.seamless = false;
 		} else if (strcmp(argv[k], "--usb") == 0 && k + 1 < argc) {
 			if (opt.usbs >= NK_MAX_USB) {
 				fprintf(stderr, "at most %d USB devices (the Mac has %d ports)\n", NK_MAX_USB, NK_MAX_USB);
@@ -994,25 +1005,55 @@ static int cmd_toc(const char *path)
 	return 0;
 }
 
+/* A size as given: bytes, or with K, M or G; 0 if it isn't one */
+static uint64_t size_arg(const char *arg)
+{
+	char *end;
+	unsigned long long size = strtoull(arg, &end, 0);
+	unsigned shift = 0;
+	switch (*end) {
+	case 'k': case 'K': shift = 10; end++; break;
+	case 'm': case 'M': shift = 20; end++; break;
+	case 'g': case 'G': shift = 30; end++; break;
+	}
+	if (*end || end == arg || size > (DISK_MAX_SIZE << 1) >> shift)
+		return 0;
+	return (uint64_t)size << shift;
+}
+
 static int cmd_disk(int argc, char **argv)
 {
 	if (argc == 2 && strcmp(argv[0], "toc") == 0)
 		return cmd_toc(argv[1]);
+	if (argc == 3 && strcmp(argv[0], "resize") == 0) {
+		uint64_t size = size_arg(argv[2]);
+		char why[400];
+		if (!size || size > DISK_MAX_SIZE) {
+			fprintf(stderr, "disk size must be at most 128G\n");
+			return 2;
+		}
+		if (disk_grow(argv[1], size, false, why, sizeof why)) {
+			fprintf(stderr, "%s: can't be made bigger: %s\n", argv[1], why);
+			return 1;
+		}
+		return 0;
+	}
+	bool extended = argc > 1 && strcmp(argv[1], "--hfs+") == 0;
+	if (extended) {
+		argv[1] = argv[0];
+		argc--;
+		argv++;
+	}
 	if (argc < 3 || argc > 4 || strcmp(argv[0], "create") != 0)
 		return usage();
-	char *end;
-	unsigned long long size = strtoull(argv[2], &end, 0);
-	switch (*end) {
-	case 'k': case 'K': size <<= 10; end++; break;
-	case 'm': case 'M': size <<= 20; end++; break;
-	case 'g': case 'G': size <<= 30; end++; break;
-	}
-	bool floppy = floppy_raw_size(size) && size <= 1440u << 10;
-	if (*end || (size < (1u << 20) && !floppy)) {
-		fprintf(stderr, "disk size must be at least 1M, or a floppy's (400K, 720K, 800K, 1440K)\n");
+	uint64_t size = size_arg(argv[2]);
+	bool floppy = !extended && floppy_raw_size(size) && size <= 1440u << 10;
+	if (size > DISK_MAX_SIZE || (size < (extended ? HFSPLUS_MIN_SIZE : 1u << 20) && !floppy)) {
+		fprintf(stderr, extended ? "an HFS+ disk's size must be 8M to 128G\n" :
+					   "disk size must be 1M to 128G, or a floppy's (400K, 720K, 800K, 1440K)\n");
 		return 2;
 	}
-	return disk_create(argv[1], size, argc > 3 ? argv[3] : floppy ? "Untitled" : "Macintosh HD") ? 1 : 0;
+	return disk_create(argv[1], size, argc > 3 ? argv[3] : floppy ? "Untitled" : "Macintosh HD", extended) ? 1 : 0;
 }
 
 /* blue usb: the host's USB devices, as --usb names them */

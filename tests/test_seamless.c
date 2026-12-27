@@ -147,6 +147,39 @@ void test_seamless(void)
 	CHECK_EQ(argb[60], 0xFF123456u);
 	CHECK_EQ(argb[250], 0xFF123456u);
 
+	/*
+	 * Reverse seamless mode:
+	 *   win1 (0x3000): real Mac OS window in front, strucRgn [40,100)x[50,150)
+	 *   finder_win (0x3400): proxy window behind win1, strucRgn [70,320)x[60,220), contRgn [72,318)x[82,218)
+	 */
+	mem_w32(&mem, LM_CUR_LAYER, 0x2200);
+	make_rect_rgn(&mem, 0x4008, 0x4140, 60, 70, 220, 320);  /* proxy strucRgn (with Platinum title bar 60..82) */
+	make_rect_rgn(&mem, 0x4010, 0x4180, 82, 72, 218, 318);  /* proxy contRgn */
+	mem_w32(&mem, 0x3400 + 118, 0x4010);                    /* contRgn on proxy window */
+	uint32_t proxies[1] = { 0x3400 };
+	seamless_reset(&s);
+	memset(changed, 0, h);
+	seamless_update_reverse(&s, &mem, fb, changed, true, w, h, 32, w * 4, false, proxies, 1);
+	CHECK(bit_at(&s, 10, 5));               /* menu bar: opaque */
+	CHECK(bit_at(&s, 10, 25));              /* Mac OS desktop: opaque */
+	CHECK(bit_at(&s, 150, 70));             /* proxy's Platinum title bar: opaque */
+	CHECK(bit_at(&s, 85, 100));             /* proxy content occluded by real OS 9 win1: opaque */
+	CHECK(!bit_at(&s, 150, 120));           /* unoccluded proxy content: transparent cutout */
+	CHECK(bit_at(&s, 310, 210));            /* bottom-right 15x15 Platinum grow box: opaque */
+	CHECK(!bit_at(&s, 290, 210));           /* just left of grow box: transparent cutout */
+
+	/* Pull-down menu over proxy cutout stays opaque */
+	mem_w32(&mem, 0x5100 + 36, 0x6000);     /* reopen menu [38,160)x[20,180) */
+	seamless_update_reverse(&s, &mem, fb, changed, false, w, h, 32, w * 4, false, proxies, 1);
+	CHECK(bit_at(&s, 150, 120));            /* covered by open menu: opaque */
+	CHECK(!bit_at(&s, 200, 120));           /* outside menu: still cutout */
+	mem_w32(&mem, 0x5100 + 36, 0);
+
+	/* Collapsed (WindowShade) proxy has empty contRgn -> completely opaque */
+	make_rect_rgn(&mem, 0x4010, 0x4180, 0, 0, 0, 0);
+	seamless_update_reverse(&s, &mem, fb, changed, false, w, h, 32, w * 4, false, proxies, 1);
+	CHECK(bit_at(&s, 200, 120));
+
 	seamless_free(&s);
 	free(changed);
 	free(fb);

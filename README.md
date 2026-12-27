@@ -195,9 +195,11 @@ terminal.)
   to start up from. Add Disk... and Add CD... choose an image (or drop
   images, floppies and folders on the window, and Blue tells which is
   which), Empty CD-ROM Drive adds a drive to put a disc in later, and New
-  Disk... makes an empty disk image, from 500 MB to 8 GB, to install Mac
-  OS on, and adds it. Below are the floppy disks, and a folder to share
-  with Mac OS as a disk (see [The shared folder](#the-shared-folder)).
+  Disk... makes an empty disk image, from 500 MB to 128 GB, to install Mac
+  OS on, and adds it (see [Making a disk bigger](#making-a-disk-bigger) for
+  its two formats). A disk's Resize... makes its image bigger. Below are
+  the floppy disks, and a folder to share with Mac OS as a disk (see
+  [The shared folder](#the-shared-folder)).
 - **Settings** is the Mac's memory, the window's scale, seamless mode and
   status bar, the network and the modem, sound, 3D drawn by your graphics card,
   and whether Mac OS's own settings are kept between runs (its NVRAM, in a
@@ -317,7 +319,9 @@ blue disk create hd.img 2G "Macintosh HD"
 This makes `hd.img`, a 2 GB disk image holding an empty Mac OS Standard
 (HFS) volume called Macintosh HD. On most file systems the file only takes
 up the space Mac OS fills. Blue won't overwrite a file that's already
-there.
+there. With `--hfs+` (`blue disk create --hfs+ hd.img 20G`), the volume is
+Mac OS Extended (HFS+) instead, which suits a big disk better and can be
+made bigger later (see [Making a disk bigger](#making-a-disk-bigger)).
 
 ### 2. Install Mac OS
 
@@ -959,6 +963,26 @@ Mac OS writes to a disk as soon as it mounts it. To keep a floppy or disk
 image as it is, lock it in the Finder, or make the file read-only: Mac OS
 then shows the disk as locked.
 
+#### Making a disk bigger
+
+A disk can be up to 128 GB, as big as an ATA drive of Mac OS 9's day could
+be (28-bit block addresses). New Disk... in the launcher offers two formats:
+**Mac OS Extended** (HFS+, the default) and **Mac OS Standard** (HFS). HFS
+has at most 65,535 allocation blocks, so on a big disk every file takes a
+lot of room (32 KB each on a 2 GB disk, 2 MB on a 128 GB one), and an HFS
+volume can't be made bigger.
+
+To make a disk bigger, click its Resize... in the launcher (or in Settings,
+for a disk the running Mac doesn't have), or type `blue disk resize hd.img
+40G`. Blue makes the image bigger and its HFS+ volume with it, and Mac OS
+sees the room the next time it starts. The volume fills the image, or the
+last partition of an Apple partition map (Apple_Free partitions after it
+go). Disks can't be made smaller. Blue says why it can't resize these: an
+HFS volume, an HFS+ volume inside an HFS wrapper (which is how Mac OS 9's
+Erase Disk and Drive Setup make them), a journaled one (Mac OS X's), one
+that wasn't put away cleanly, a compressed image, and one with a GUID
+partition table.
+
 ### The shared folder
 
 ```sh
@@ -1315,7 +1339,8 @@ Blue's commands:
 | Command | What it does |
 |---|---|
 | `blue boot [OPTIONS]` | Starts the Mac in a window (see the options below). |
-| `blue disk create FILE SIZE [NAME]` | Makes a disk image holding an empty HFS volume. `SIZE` is in bytes, or with `K`, `M` or `G`: 1M or more, or a floppy's size (400K, 720K, 800K or 1440K). The name is Macintosh HD, or Untitled for a floppy, unless you give one. |
+| `blue disk create [--hfs+] FILE SIZE [NAME]` | Makes a disk image holding an empty HFS volume, or HFS+ (Mac OS Extended) with `--hfs+`. `SIZE` is in bytes, or with `K`, `M` or `G`: 1M to 128G (8M or more for HFS+), or a floppy's size (400K, 720K, 800K or 1440K). The name is Macintosh HD, or Untitled for a floppy, unless you give one. |
+| `blue disk resize FILE SIZE` | Makes a disk image bigger, up to 128G, and its HFS+ volume with it (see [Making a disk bigger](#making-a-disk-bigger)). |
 | `blue disk toc FILE` | Lists a CD image's tracks, as its CD-ROM drive gives them to Mac OS. |
 | `blue tools create FILE` | Makes a disk of the guest tools, to install them by hand (attach it with `--cdrom`). |
 | `blue ps2pdf IN.ps OUT.pdf` | Makes a PDF of a PostScript file with Ghostscript, as Blue's printer does for a job (see [Printing](#printing)). |

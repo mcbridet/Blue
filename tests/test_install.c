@@ -98,7 +98,7 @@ static int temp_file(char *path, size_t len)
 }
 
 static struct hfs_file tools[TOOLS_FILES];
-static uint8_t older[4096];                     /* an older Enhancements: the same, but for a byte */
+static uint8_t older[8192];                     /* an older Enhancements: the same, but for a byte */
 static const uint8_t apple_pef[24] = "Joy!peffpwpc\0\0\0\1";
 
 /* Blue's libraries (OpenGL's, the Pippin's and the InputSprocket driver), current, in a folder: appended to items
@@ -167,7 +167,7 @@ static void test_check(void)
 	CHECK_EQ(ck.tool[TOOLS_GL_LIBRARY].state, INSTALL_MISSING);
 
 	/* current, under other names */
-	struct item both[12] = { folders[0], folders[1], tool_item(TOOLS_ENHANCEMENTS, EXTENSIONS, 50, "Helper", false),
+	struct item both[16] = { folders[0], folders[1], tool_item(TOOLS_ENHANCEMENTS, EXTENSIONS, 50, "Helper", false),
 				 tool_item(TOOLS_3D_ENGINE, EXTENSIONS, 51, "3D", false) };
 	CHECK_EQ(check(both, with_libs(both, 4, EXTENSIONS, 70), &ck), 0);
 	CHECK_EQ(ck.tool[TOOLS_GL_LIBRARY].state, INSTALL_CURRENT);
@@ -264,7 +264,7 @@ static void test_offer(void)
 	install_begin(&in, volume_path, 0, false);
 	CHECK_EQ(in.phase, INSTALL_OFF);
 
-	struct item both[12] = { folders[0], tool_item(TOOLS_ENHANCEMENTS, EXTENSIONS, 50, NULL, false),
+	struct item both[16] = { folders[0], tool_item(TOOLS_ENHANCEMENTS, EXTENSIONS, 50, NULL, false),
 				 tool_item(TOOLS_3D_ENGINE, EXTENSIONS, 51, NULL, false) };
 	unsigned n = with_libs(both, 3, EXTENSIONS, 70);
 	write_volume(both, n, 0);
@@ -279,7 +279,7 @@ static void test_offer(void)
 
 	/* Mac OS 9: Apple's OpenGL goes when Blue's comes; Blue's beside Apple's; Apple's back */
 	struct item folders9[] = { folder(SYSTEM, EXTENSIONS, "Extensions"), folder(SYSTEM, DISABLED, "Extensions (Disabled)") };
-	struct item nine[12] = { folders9[0], folders9[1] };
+	struct item nine[16] = { folders9[0], folders9[1] };
 	write_volume(nine, with_apple(nine, 2, EXTENSIONS, 80), 0);
 	install_begin(&in, volume_path, 0, false);
 	CHECK(strstr(in.question, "aren't installed on \"Test\"") != NULL);
@@ -294,7 +294,8 @@ static void test_offer(void)
 	CHECK(strstr(in.question, "move Apple's to \"Extensions (Disabled)\"?") != NULL);
 	nine[4] = tool_item(TOOLS_PIPPIN, EXTENSIONS, 75, NULL, false);
 	nine[5] = tool_item(TOOLS_ISP, EXTENSIONS, 76, NULL, false);
-	write_volume(nine, with_apple(nine, 6, DISABLED, 80), 0);
+	nine[6] = tool_item(TOOLS_HOSTWIN, EXTENSIONS, 77, NULL, false);
+	write_volume(nine, with_apple(nine, 7, DISABLED, 80), 0);
 	install_begin(&in, volume_path, 0, false);
 	CHECK_EQ(in.phase, INSTALL_WAIT_FINDER);
 	CHECK(strcmp(in.yes, "Put Back and Restart") == 0);
@@ -965,15 +966,16 @@ static void test_installer_apple(void)
 	run_installer(&in);
 	for (unsigned t = 0; t < TOOLS_FILES; t++)
 		CHECK(same_as(find(EXTENSIONS, tools[t].name), t));
-	CHECK(strcmp(in.news, "installed 7 guest tools in \"Extensions\"; put the printer \"Blue Printer\" on the Desktop (choose Set Default Printer in the Printing menu to use it). Mac OS is restarting.") == 0);
+	CHECK(strcmp(in.news, "installed 8 guest tools in \"Extensions\"; put the printer \"Blue Printer\" on the Desktop (choose Set Default Printer in the Printing menu to use it). Mac OS is restarting.") == 0);
 	h.running = true;
 
-	struct item items[12] = { folder(SYSTEM, EXTENSIONS, "Extensions"),
+	struct item items[16] = { folder(SYSTEM, EXTENSIONS, "Extensions"),
 				  tool_item(TOOLS_ENHANCEMENTS, EXTENSIONS, 50, NULL, false),
 				  tool_item(TOOLS_3D_ENGINE, EXTENSIONS, 51, NULL, false),
 				  tool_item(TOOLS_PIPPIN, EXTENSIONS, 52, NULL, false),
-				  tool_item(TOOLS_ISP, EXTENSIONS, 53, NULL, false) };
-	write_volume(items, with_apple(items, 5, EXTENSIONS, 80), 0);
+				  tool_item(TOOLS_ISP, EXTENSIONS, 53, NULL, false),
+				  tool_item(TOOLS_HOSTWIN, EXTENSIONS, 54, NULL, false) };
+	write_volume(items, with_apple(items, 6, EXTENSIONS, 80), 0);
 	memset(&fs, 0, sizeof fs);
 	fs.next_id = 100;
 	for (unsigned k = 0; k < 3; k++)
@@ -1000,7 +1002,8 @@ static void test_installer_apple(void)
 	items[3] = tool_item(TOOLS_3D_ENGINE, EXTENSIONS, 51, NULL, false);
 	items[4] = tool_item(TOOLS_PIPPIN, EXTENSIONS, 52, NULL, false);
 	items[5] = tool_item(TOOLS_ISP, EXTENSIONS, 53, NULL, false);
-	write_volume(items, with_apple(items, 6, DISABLED, 80), 0);
+	items[6] = tool_item(TOOLS_HOSTWIN, EXTENSIONS, 54, NULL, false);
+	write_volume(items, with_apple(items, 7, DISABLED, 80), 0);
 	install_begin(&in, volume_path, 0, false);
 	install_answer(&in, INSTALL_YES, &h);
 	CHECK(idle_until_diverted(&in, &h, &tb));
@@ -1012,7 +1015,7 @@ static void test_installer_apple(void)
 	CHECK_EQ(fs.restarts, 2);
 	/* ... after which Blue's aren't offered again, in this run */
 	CHECK(in.check.apple_kept);
-	write_volume(items, with_apple(items, 6, EXTENSIONS, 80), 0);
+	write_volume(items, with_apple(items, 7, EXTENSIONS, 80), 0);
 	install_begin(&in, volume_path, 0, false);
 	CHECK_EQ(in.phase, INSTALL_OFF);
 	in.check.apple_kept = false;            /* (another run) */

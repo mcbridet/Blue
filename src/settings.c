@@ -36,7 +36,8 @@ bool settings_default_path(char *out, size_t size)
 void settings_machine_init(struct settings_machine *m)
 {
 	memset(m, 0, sizeof *m);
-	m->gpu = m->net = m->modem = m->sound = m->status_bar = m->integer_scale = m->seamless = m->scale = -1;
+	m->gpu = m->net = m->modem = m->sound = m->status_bar = m->integer_scale = m->seamless = m->reverse_seamless =
+		m->scale = -1;
 }
 
 void settings_init(struct settings *s)
@@ -59,6 +60,7 @@ bool settings_machine_given(const struct settings_machine *m)
 {
 	return m->ram_mb || m->rom[0] || m->nvram[0] || m->share[0] || m->phonebook[0] || m->gpu >= 0 || m->net >= 0 ||
 	       m->modem >= 0 || m->sound >= 0 || m->status_bar >= 0 || m->integer_scale >= 0 || m->seamless >= 0 ||
+	       m->reverse_seamless >= 0 ||
 	       m->scale >= 0 || m->drives || m->floppies || m->forwards || m->modem_listen[0] || m->usbs || m->serial[0];
 }
 
@@ -81,6 +83,7 @@ void settings_machine_overlay(struct settings_machine *base, const struct settin
 	TAKE_SWITCH(status_bar);
 	TAKE_SWITCH(integer_scale);
 	TAKE_SWITCH(seamless);
+	TAKE_SWITCH(reverse_seamless);
 	TAKE_SWITCH(scale);
 #undef TAKE_PATH
 #undef TAKE_SWITCH
@@ -589,7 +592,7 @@ static void named_line(struct settings *s, struct settings_machine *m, char *lin
 		{ "ram", SEC_MACHINE }, { "rom", SEC_MACHINE }, { "nvram", SEC_MACHINE }, { "gpu", SEC_MACHINE },
 		{ "disk", SEC_DRIVES }, { "cdrom", SEC_DRIVES }, { "floppy", SEC_DRIVES }, { "share", SEC_DRIVES },
 		{ "scale", SEC_DISPLAY }, { "integer-scale", SEC_DISPLAY }, { "status-bar", SEC_DISPLAY },
-		{ "seamless", SEC_DISPLAY },
+		{ "seamless", SEC_DISPLAY }, { "reverse-seamless", SEC_DISPLAY },
 		{ "net", SEC_NETWORK }, { "modem", SEC_NETWORK }, { "modem-phonebook", SEC_NETWORK }, { "sound", SEC_SOUND },
 		{ "forward", SEC_NETWORK }, { "modem-listen", SEC_NETWORK }, { "device", SEC_USB }, { "serial-port", SEC_SERIAL },
 	};
@@ -706,6 +709,8 @@ static void section_line(struct settings *s, struct settings_machine *m, enum se
 		flag = &m->status_bar;
 	} else if (sec == SEC_DISPLAY && !strcasecmp(name, "seamless")) {
 		flag = &m->seamless;
+	} else if (sec == SEC_DISPLAY && !strcasecmp(name, "reverse-seamless")) {
+		flag = &m->reverse_seamless;
 	} else if (sec == SEC_NETWORK && !strcasecmp(name, "net")) {
 		flag = &m->net;
 	} else if (sec == SEC_NETWORK && !strcasecmp(name, "modem")) {
@@ -959,7 +964,8 @@ size_t settings_format(const struct settings *s, char *out, size_t size)
 		if (m->share[0])
 			PUT("share = %s\n", m->share);
 	}
-	if (m->scale >= 0 || m->integer_scale >= 0 || m->status_bar >= 0 || m->seamless >= 0) {
+	if (m->scale >= 0 || m->integer_scale >= 0 || m->status_bar >= 0 || m->seamless >= 0 ||
+	    m->reverse_seamless >= 0) {
 		PUT("\n[display]\n"
 		    "# The window's scale (Auto, or 1 to 4 pixels of your display to each of the Mac's);\n"
 		    "# whole-number scaling only, when the window scales a screen that isn't its own\n"
@@ -975,6 +981,8 @@ size_t settings_format(const struct settings *s, char *out, size_t size)
 			PUT("status-bar = %s\n", m->status_bar ? "on" : "off");
 		if (m->seamless >= 0)
 			PUT("seamless = %s\n", m->seamless ? "on" : "off");
+		if (m->reverse_seamless >= 0)
+			PUT("reverse-seamless = %s\n", m->reverse_seamless ? "on" : "off");
 	}
 	if (m->net >= 0 || m->modem >= 0 || m->phonebook[0] || m->modem_listen[0] || m->forwards) {
 		PUT("\n[network]\n"
@@ -1061,6 +1069,8 @@ size_t settings_format(const struct settings *s, char *out, size_t size)
 			PUT("status-bar = %s\n", sp->status_bar ? "on" : "off");
 		if (sp->seamless >= 0)
 			PUT("seamless = %s\n", sp->seamless ? "on" : "off");
+		if (sp->reverse_seamless >= 0)
+			PUT("reverse-seamless = %s\n", sp->reverse_seamless ? "on" : "off");
 		if (sp->net >= 0)
 			PUT("net = %s\n", sp->net ? "on" : "off");
 		if (sp->modem >= 0)

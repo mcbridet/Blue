@@ -10,6 +10,7 @@
 
 #include "disk.h"
 #include "floppy.h"
+#include "hfsplus.h"
 #include "machinecfg.h"
 #include "net.h"
 #include "say.h"
@@ -85,6 +86,7 @@ static int8_t switch_get(const struct settings_machine *m, enum ui_launch_switch
 	case UI_SWITCH_INTEGER_SCALE: return m->integer_scale;
 	case UI_SWITCH_STATUS_BAR: return m->status_bar;
 	case UI_SWITCH_SEAMLESS: return m->seamless;
+	case UI_SWITCH_REVERSE_SEAMLESS: return m->reverse_seamless;
 	case UI_SWITCH_NET: return m->net;
 	case UI_SWITCH_MODEM: return m->modem;
 	case UI_SWITCH_SOUND: return m->sound;
@@ -99,7 +101,16 @@ static void switch_set(struct settings_machine *m, enum ui_launch_switch which, 
 	switch (which) {
 	case UI_SWITCH_INTEGER_SCALE: m->integer_scale = on; break;
 	case UI_SWITCH_STATUS_BAR: m->status_bar = on; break;
-	case UI_SWITCH_SEAMLESS: m->seamless = on; break;
+	case UI_SWITCH_SEAMLESS:
+		m->seamless = on;
+		if (on && m->reverse_seamless == 1)
+			m->reverse_seamless = 0;
+		break;
+	case UI_SWITCH_REVERSE_SEAMLESS:
+		m->reverse_seamless = on;
+		if (on && m->seamless == 1)
+			m->seamless = 0;
+		break;
 	case UI_SWITCH_NET: m->net = on; break;
 	case UI_SWITCH_MODEM: m->modem = on; break;
 	case UI_SWITCH_SOUND: m->sound = on; break;
@@ -112,7 +123,8 @@ static void switch_set(struct settings_machine *m, enum ui_launch_switch which, 
 static bool switch_on(const struct settings_machine *m, enum ui_launch_switch which)
 {
 	int8_t v = switch_get(m, which);
-	return v < 0 ? (which != UI_SWITCH_INTEGER_SCALE && which != UI_SWITCH_SEAMLESS) : v != 0;
+	return v < 0 ? (which != UI_SWITCH_INTEGER_SCALE && which != UI_SWITCH_SEAMLESS &&
+			which != UI_SWITCH_REVERSE_SEAMLESS) : v != 0;
 }
 
 bool launcher_switch(const struct launcher *l, enum ui_launch_switch which)
@@ -193,8 +205,15 @@ void launcher_describe(struct launcher *l, struct ui_launcher *out)
 	const struct settings_machine *m = &l->file->machine;
 	memset(out, 0, sizeof *out);
 	out->drives = m->drives;
-	for (unsigned k = 0; k < m->drives; k++)
-		show_item(&out->drive[k], m->drive[k].cdrom, m->drive[k].path, false);
+	for (unsigned k = 0; k < m->drives; k++) {
+		struct ui_launch_item *it = &out->drive[k];
+		struct stat st;
+		show_item(it, m->drive[k].cdrom, m->drive[k].path, false);
+		if (!it->cdrom && !it->missing && !stat(m->drive[k].path, &st) && S_ISREG(st.st_mode))
+			it->size = (uint64_t)st.st_size;
+		for (unsigned j = 0; l->running && j < l->running->drives; j++)
+			it->busy |= !strcmp(l->running->drive[j].path, m->drive[k].path);
+	}
 	out->drives_full = m->drives + (m->share[0] ? 1 : 0) >= UI_LAUNCH_DRIVES;
 	out->floppies = m->floppies;
 	for (unsigned k = 0; k < m->floppies; k++)
@@ -405,14 +424,19 @@ static int make_folders(const char *dir)
 	}
 }
 
-/* A new disk image `mb` MB in size at `chosen`, or where Blue keeps them if there's none; added as a drive */
-static const char *new_disk(struct launcher *l, int mb, const char *chosen)
+/*
+ * A new disk image `mb` MB in size (HFS+ with `extended`, else HFS) at `chosen`, or where Blue keeps them if
+ * there's none; added as a drive
+ */
+static const char *new_disk(struct launcher *l, int mb, bool extended, const char *chosen)
 {
 	static char message[SETTINGS_PATH + 200];
 	struct settings_machine *m = &l->file->machine;
 	char path[SETTINGS_PATH];
-	if (mb < 1)
+	if (mb < 1 || (uint64_t)mb << 20 > DISK_MAX_SIZE)
 		return NULL;
+	if (extended && (uint64_t)mb << 20 < HFSPLUS_MIN_SIZE)
+		return "A Mac OS Extended disk is 8 MB or more.";
 	if (!has_room(m))
 		return why_not(m, NO_ROOM);
 	if (chosen) {
@@ -441,7 +465,7 @@ static const char *new_disk(struct launcher *l, int mb, const char *chosen)
 				break;
 		}
 	}
-	if (disk_create(path, (uint64_t)mb << 20, "Macintosh HD")) {
+	if (disk_create(path, (uint64_t)mb << 20, "Macintosh HD", extended)) {
 		snprintf(message, sizeof message, "Blue couldn't make the disk image %s (the terminal says why).", path);
 		return message;
 	}
@@ -449,6 +473,30 @@ static const char *new_disk(struct launcher *l, int mb, const char *chosen)
 	l->check_due = true;
 	const char *msg = why_not(m, result);
 	return msg ? msg : whole(m);
+}
+
+/* Drive `index`'s disk image made `mb` MB, and its volume with it (disk_grow()) */
+static const char *resize_disk(struct launcher *l, int index, int mb)
+{
+	static char message[SETTINGS_PATH + 600];
+	const struct settings_machine *m = &l->file->machine;
+	char name[256], why[400];
+	if (index < 0 || (unsigned)index >= m->drives || m->drive[index].cdrom || mb < 1)
+		return NULL;
+	const char *path = m->drive[index].path;
+	name_of(path, name, sizeof name);
+	for (unsigned k = 0; l->running && k < l->running->drives; k++)
+		if (!strcmp(l->running->drive[k].path, path)) {
+			snprintf(message, sizeof message, "%s can't be made bigger while the Mac has it: shut down, and "
+				 "resize it before Blue starts the Mac again.", name);
+			return message;
+		}
+	if (disk_grow(path, (uint64_t)mb << 20, false, why, sizeof why)) {
+		snprintf(message, sizeof message, "%s can't be made bigger: %s.", name, why);
+		return message;
+	}
+	l->check_due = true;
+	return NULL;
 }
 
 /* A path as typed, as a whole one: ~ is the home folder, and another that doesn't start with a slash is from where Blue is */
@@ -933,7 +981,10 @@ const char *launcher_do(struct launcher *l, enum ui_launch_what what, int index,
 		}
 		break;
 	case UI_LAUNCH_NEW_DISK:
-		msg = new_disk(l, value, path);
+		msg = new_disk(l, value, index == 1, path);
+		break;
+	case UI_LAUNCH_RESIZE:
+		msg = resize_disk(l, index, value);
 		break;
 	case UI_LAUNCH_MACHINE_SWITCH:
 	case UI_LAUNCH_MACHINE_NEW:

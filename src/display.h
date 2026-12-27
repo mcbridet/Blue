@@ -19,6 +19,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "hostwin.h"
 #include "seamless.h"
 #include "ui.h"
 #include "video.h"
@@ -290,6 +291,11 @@ void display_prompt_alt(struct display *d, const char *label);
 /* Seamless mode: whether it's chosen, active on the window now, showing the Mac's desktop, and why it can't be */
 void display_seamless_state(struct display *d, bool wanted, bool active, bool show_desktop, const char *why_not);
 bool display_seamless_supported(const struct display *d);
+
+/* Reverse seamless mode: host windows inside Mac OS with Platinum decorations */
+void display_reverse_seamless_state(struct display *d, bool wanted, bool active, const char *why_not);
+bool display_reverse_seamless_supported(const struct display *d, char *why_not, size_t why_len);
+void display_host_geometry(struct display *d, struct hostwin_geom *out);
 
 /*
  * The status bar (with the menu's SDL only), below the screen: shown or

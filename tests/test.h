@@ -47,6 +47,7 @@ void test_dmg(void);
 void test_drivers(void);
 void test_net(void);
 void test_hfs(void);
+void test_hfsplus(void);
 void test_hfsread(void);
 void test_floppy(void);
 void test_drives(void);
@@ -90,5 +91,6 @@ void test_ui(void);
 void test_launcher(void);
 void test_browser(void);
 void test_seamless(void);
+void test_hostwin(void);
 
 #endif

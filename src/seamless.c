@@ -14,12 +14,14 @@
 /* WindowRecord and LayerRecord offsets */
 #define W_VISIBLE 110u
 #define W_STRUC 114u
+#define W_CONT 118u
 #define W_DEFPROC 126u
 #define W_DATA 130u                     /* parent LayerPeek in a LayerRecord */
 #define W_NEXT 144u
 #define W_SIZE 156u
 #define L_SUBWINDOWS 164u
 #define L_SIZE 168u
+#define GROW_BOX_SIZE 15
 
 #define MAX_WINDOWS 128
 #define MAX_LAYER_DEPTH 16
@@ -36,6 +38,7 @@ void seamless_free(struct seamless *s)
 {
 	free(s->mask);
 	free(s->prev);
+	free(s->occ);
 	free(s->drag_ref);
 	memset(s, 0, sizeof *s);
 }
@@ -380,6 +383,246 @@ void seamless_update(struct seamless *s, struct mem *m, const uint8_t *fb, uint8
 		} else {
 			memset(s->mask, 0, total_words * sizeof *s->mask);
 		}
+	}
+
+	bool force = all_changed || !s->was_masked;
+	for (unsigned y = 0; y < height; y++) {
+		if (force || memcmp(s->mask + (size_t)y * row_words, s->prev + (size_t)y * row_words,
+				    row_words * sizeof *s->mask) != 0)
+			row_changed[y] = 1;
+	}
+	s->was_masked = true;
+
+	struct seamless_rect rects[SEAMLESS_MAX_RECTS];
+	unsigned nrects = build_rects(s->mask, width, height, row_words, rects);
+	if (nrects != s->nrects || memcmp(rects, s->rects, nrects * sizeof *rects) != 0) {
+		memcpy(s->rects, rects, nrects * sizeof *rects);
+		s->nrects = nrects;
+		s->generation++;
+	}
+}
+
+/* Clears bits [x0, x1) in `row` wherever `occ` is 0 (clipped to [0, width)) */
+static void clear_span_unoccluded(uint64_t *row, const uint64_t *occ, int x0, int x1, int width)
+{
+	if (x0 < 0)
+		x0 = 0;
+	if (x1 > width)
+		x1 = width;
+	if (x0 >= x1)
+		return;
+	unsigned w0 = (unsigned)x0 >> 6, w1 = (unsigned)(x1 - 1) >> 6;
+	uint64_t m0 = ~0ull << (x0 & 63);
+	uint64_t m1 = ~0ull >> (63 - ((x1 - 1) & 63));
+	if (w0 == w1) {
+		row[w0] &= ~((m0 & m1) & ~occ[w0]);
+		return;
+	}
+	row[w0] &= ~(m0 & ~occ[w0]);
+	for (unsigned w = w0 + 1; w < w1; w++)
+		row[w] &= occ[w];
+	row[w1] &= ~(m1 & ~occ[w1]);
+}
+
+struct rev_win {
+	struct region struc;
+	struct region cont;
+	bool has_cont;
+};
+
+static bool is_proxy_window(uint32_t node, const uint32_t *proxy_wins, unsigned nproxy)
+{
+	for (unsigned k = 0; k < nproxy; k++)
+		if (proxy_wins[k] == node)
+			return true;
+	return false;
+}
+
+/* Walks the Layer Manager front-to-back, collecting strucRgn for all windows and contRgn for proxy windows. */
+static bool collect_windows_reverse(struct mem *m, const uint32_t *proxy_wins, unsigned nproxy,
+				    struct rev_win *out, unsigned *out_count)
+{
+	*out_count = 0;
+	if (!mem_ok(m, LM_CUR_LAYER, 4, MEM_R))
+		return false;
+	uint32_t root = mem_r32(m, LM_CUR_LAYER);
+	if (root < 0x1000u || !mem_ok(m, root, L_SIZE, MEM_R))
+		return false;
+	uint32_t layer_def = mem_r32(m, root + W_DEFPROC);
+	if (!layer_def)
+		return false;
+	for (unsigned hop = 0; hop < MAX_LAYER_DEPTH; hop++) {
+		uint32_t parent = mem_r32(m, root + W_DATA);
+		if (!parent)
+			break;
+		if (hop + 1 == MAX_LAYER_DEPTH || parent < 0x1000u || !mem_ok(m, parent, L_SIZE, MEM_R) ||
+		    mem_r32(m, parent + W_DEFPROC) != layer_def)
+			return false;
+		root = parent;
+	}
+
+	uint32_t stack[MAX_LAYER_DEPTH * 2];
+	unsigned sp = 0, visited = 0, nwin = 0;
+	stack[sp++] = root;
+	while (sp > 0) {
+		uint32_t node = stack[--sp];
+		if (!node)
+			continue;
+		if (++visited > MAX_NODES || node < 0x1000u || !mem_ok(m, node, W_SIZE, MEM_R))
+			return false;
+		uint32_t next = mem_r32(m, node + W_NEXT);
+		if (next && sp < sizeof stack / sizeof stack[0])
+			stack[sp++] = next;
+		if (mem_r32(m, node + W_DEFPROC) == layer_def) {
+			if (!mem_ok(m, node, L_SIZE, MEM_R))
+				return false;
+			if (mem_r8(m, node + W_VISIBLE)) {
+				uint32_t sub = mem_r32(m, node + L_SUBWINDOWS);
+				if (sub && sp < sizeof stack / sizeof stack[0])
+					stack[sp++] = sub;
+			}
+			continue;
+		}
+		if (!mem_r8(m, node + W_VISIBLE))
+			continue;
+		struct region struc;
+		if (!region_open(&struc, m, mem_r32(m, node + W_STRUC)))
+			return false;
+		if (struc.left >= struc.right || struc.top >= struc.bottom || nwin >= MAX_WINDOWS)
+			continue;
+		struct rev_win rw = { .struc = struc, .has_cont = false };
+		if (is_proxy_window(node, proxy_wins, nproxy)) {
+			struct region cont;
+			if (!region_open(&cont, m, mem_r32(m, node + W_CONT)))
+				return false;
+			if (cont.left < cont.right && cont.top < cont.bottom) {
+				rw.cont = cont;
+				rw.has_cont = true;
+			}
+		}
+		out[nwin++] = rw;
+	}
+	*out_count = nwin;
+	return true;
+}
+
+void seamless_update_reverse(struct seamless *s, struct mem *m, const uint8_t *fb, uint8_t *row_changed,
+			     bool all_changed, unsigned width, unsigned height, unsigned bpp, size_t rb,
+			     bool mouse_down, const uint32_t *proxy_wins, unsigned nproxy)
+{
+	if (!width || !height)
+		return;
+	size_t row_words = (width + 63u) >> 6, total_words = row_words * height;
+	bool resized = width != s->width || height != s->height || bpp != s->bpp || rb != s->rb;
+	if (total_words > s->mask_cap) {
+		uint64_t *a = calloc(total_words, sizeof *a), *b = calloc(total_words, sizeof *b);
+		if (!a || !b) {
+			free(a);
+			free(b);
+			return;
+		}
+		free(s->mask);
+		free(s->prev);
+		s->mask = a;
+		s->prev = b;
+		s->mask_cap = total_words;
+		resized = true;
+	}
+	if (row_words > s->occ_cap) {
+		uint64_t *o = calloc(row_words, sizeof *o);
+		if (!o)
+			return;
+		free(s->occ);
+		s->occ = o;
+		s->occ_cap = row_words;
+	}
+	if (resized) {
+		s->width = width;
+		s->height = height;
+		s->bpp = bpp;
+		s->row_words = row_words;
+		s->rb = rb;
+		s->has_valid = false;
+		s->was_masked = false;
+		s->drag_valid = false;
+		s->drag_linger = 0;
+	}
+
+	size_t fb_bytes = rb * height;
+	if (mouse_down && !s->drag_down && fb) {
+		if (fb_bytes > s->drag_cap) {
+			uint8_t *buf = malloc(fb_bytes);
+			if (buf) {
+				free(s->drag_ref);
+				s->drag_ref = buf;
+				s->drag_cap = fb_bytes;
+			}
+		}
+		if (s->drag_cap >= fb_bytes) {
+			memcpy(s->drag_ref, fb, fb_bytes);
+			s->drag_valid = true;
+		}
+	}
+	if (mouse_down)
+		s->drag_linger = DRAG_LINGER_FRAMES;
+	else if (s->drag_linger > 0)
+		s->drag_linger--;
+	else
+		s->drag_valid = false;
+	s->drag_down = mouse_down;
+
+	uint64_t *tmp = s->prev;
+	s->prev = s->mask;
+	s->mask = tmp;
+
+	struct rev_win wins[MAX_WINDOWS];
+	unsigned nwins = 0;
+	if (collect_windows_reverse(m, proxy_wins, nproxy, wins, &nwins)) {
+		s->windows = nwins;
+		memset(s->mask, 0, total_words * sizeof *s->mask);
+		int mbar = seamless_mbar_height(m);
+		int menus[8][4];
+		unsigned nmenus = collect_menus(m, menus, 8);
+		bool diff_drag = (mouse_down || s->drag_linger > 0) && s->drag_valid && fb;
+
+		for (unsigned y = 0; y < height; y++) {
+			uint64_t *row = s->mask + (size_t)y * row_words;
+			set_span(row, 0, (int)width, (int)width);
+			if ((int)y < mbar)
+				continue;
+			memset(s->occ, 0, row_words * sizeof *s->occ);
+			for (unsigned k = 0; k < nmenus; k++)
+				if ((int)y >= menus[k][1] && (int)y < menus[k][3])
+					set_span(s->occ, menus[k][0], menus[k][2], (int)width);
+
+			for (unsigned k = 0; k < nwins; k++) {
+				if (wins[k].has_cont) {
+					int spans[2 * REGION_MAX_SPANS];
+					unsigned n = region_row(&wins[k].cont, (int)y, spans, REGION_MAX_SPANS);
+					bool in_grow_y = (int)y >= wins[k].cont.bottom - GROW_BOX_SIZE;
+					int grow_left = wins[k].cont.right - GROW_BOX_SIZE;
+					for (unsigned i = 0; i < n; i++) {
+						int x0 = spans[2 * i], x1 = spans[2 * i + 1];
+						if (in_grow_y && x1 > grow_left)
+							x1 = grow_left;
+						clear_span_unoccluded(row, s->occ, x0, x1, (int)width);
+					}
+				}
+				int spans[2 * REGION_MAX_SPANS];
+				unsigned n = region_row(&wins[k].struc, (int)y, spans, REGION_MAX_SPANS);
+				for (unsigned i = 0; i < n; i++)
+					set_span(s->occ, spans[2 * i], spans[2 * i + 1], (int)width);
+			}
+			if (diff_drag)
+				diff_drag_row(row, fb + (size_t)y * rb, s->drag_ref + (size_t)y * rb, width, bpp, rb);
+		}
+		s->has_valid = true;
+	} else if (s->has_valid) {
+		memcpy(s->mask, s->prev, total_words * sizeof *s->mask);
+	} else {
+		memset(s->mask, 0, total_words * sizeof *s->mask);
+		for (unsigned y = 0; y < height; y++)
+			set_span(s->mask + (size_t)y * row_words, 0, (int)width, (int)width);
 	}
 
 	bool force = all_changed || !s->was_masked;

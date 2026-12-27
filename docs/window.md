@@ -93,6 +93,23 @@ status bar are in the window's own units (points), whatever the scale.
   its box in the clickable region without dimming the desktop behind it. Full-screen
   3D contexts, hidden menu bars and mouse capture suspend seamless mode until
   they finish.
+- **Reverse seamless mode** (`--reverse-seamless`, `[display] reverse-seamless = on`,
+  or the checkbox in F12 and Settings, mutually exclusive with seamless mode)
+  turns Mac OS into the desktop for host applications: Blue keeps its borderless
+  work-area window above normal host windows (`NSFloatingWindowLevel` on macOS,
+  `_NET_WM_STATE_ABOVE` on Linux X11), enumerates normal host windows except
+  Blue (`src/hostwin_mac.m` via CoreGraphics and Accessibility `AXUIElement`,
+  `src/hostwin_linux.c` via X11 EWMH and `_MOTIF_WM_HINTS`), and launches the
+  guest proxy application **Blue Host Windows** (`src/hostwin.c`, in Extensions)
+  which creates a Platinum Mac OS window for each tracked host window.
+  `seamless_update_reverse()` keeps the Mac OS desktop, menu bar, real Mac OS
+  windows, open menus, Platinum title bars and the 15x15 bottom-right grow box
+  opaque and clickable, punching transparent click-through cutouts only through
+  each proxy window's unoccluded `contRgn` so the live host window shows through
+  and receives native input directly. Dragging, resizing, zooming or closing a
+  Platinum frame moves, resizes or closes the host window (macOS needs
+  Accessibility permission for Blue in System Settings > Privacy & Security >
+  Accessibility; Linux requires X11).
 - Without it, the window shows the screen at the scale: it opens at the
   screen's size times the scale, within the display (smaller, keeping its
   shape, if that doesn't fit), and a new scale resizes it. Resized by hand,
@@ -358,7 +375,7 @@ would start.
 ### Testing it
 
 `build/blue-tests ui` draws the menu, a prompt and the launcher (each page,
-a missing image, no room, no way to start, the New Disk box, the Files page, the
+a missing image, no room, no way to start, the New Disk and Resize Disk boxes, the Files page, the
 Devices page and its box, the machine menu and its boxes, About, a prompt over it) and the file browser, with
 SDL's software renderer into a surface, with no window or display,
 and clicks and types at them: the places are from the pictures, which
@@ -641,4 +658,12 @@ The host side also has PNG screenshots (`src/png.c`), NVRAM kept
 in a file, real-time guest time (the window's, or `--headless --realtime`), and
 `blue disk create`, which lays out an empty HFS volume (`src/hfs.c`, which
 also lays out the shared folder's, with B-trees of any size) the
-way Disk Initialization does (`hfsck` from hfsutils accepts it).
+way Disk Initialization does (`hfsck` from hfsutils accepts it), or an
+HFS+ one (`src/hfsplus.c`: 4 KB allocation blocks and B-tree nodes, the
+allocation file, then the extents and catalog B-trees, as Mac OS's own; macOS's
+`fsck_hfs` accepts it, and Mac OS 8.5 and 9.2.2 mount it). `blue disk resize`
+and the launcher's Resize... grow an HFS+ volume with its image
+(`disk_grow()` in `src/disk.c`, `hfsplus_grow()`): the allocation file
+covers the new blocks (taking an extent of them if it must be longer), the
+alternate volume header moves to the new end, and an Apple partition map's
+last HFS partition takes the room. Both stop at 128 GB (`DISK_MAX_SIZE`).

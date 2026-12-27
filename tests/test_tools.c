@@ -514,7 +514,8 @@ static void helper_load(struct helper *h, unsigned version)
 	memset(mem_ptr(&mem, TOC), 0, 0x1000);
 	for (unsigned k = 0; k < NDRV_MAX_IMPORTS && (k == 0 || h->layout.import[k]); k++)
 		mem_w32(&mem, TOC + h->layout.import[k], IMPORT(k));
-	uint32_t data = TOC + (version == 4 ? h->layout.extra : version == 3 ? h->v3_extra : h->v2_extra);
+	uint32_t data = TOC + (version == 5 ? h->layout.extra : version == 4 ? h->v4_extra :
+			       version == 3 ? h->v3_extra : h->v2_extra);
 	if (version > 1) {                                      /* 'syHp', its version */
 		mem_w32(&mem, data, FOURCC('s', 'y', 'H', 'p'));
 		mem_w32(&mem, data + 4, version);
@@ -535,7 +536,7 @@ static void test_helper(void)
 {
 	struct helper h;
 	struct clip clip = { 0 };
-	helper_load(&h, 4);
+	helper_load(&h, 5);
 	video_init(&video, &mem, FB, FB_SIZE, 16600000);
 	const uint32_t event = TOC + h.layout.extra + 8;
 	struct ndrv_call c;
@@ -619,7 +620,7 @@ static void test_helper_clipboard(void)
 {
 	struct helper h;
 	struct clip clip = { .enabled = true };
-	helper_load(&h, 4);
+	helper_load(&h, 5);
 	video_init(&video, &mem, FB, FB_SIZE, 16600000);
 	const uint32_t event = TOC + h.layout.extra + 8;
 	struct ndrv_call c;
@@ -872,7 +873,7 @@ static void test_helper_wheel(void)
 {
 	struct helper h;
 	struct clip clip = { 0 };
-	helper_load(&h, 4);
+	helper_load(&h, 5);
 	wheel.enabled = true;
 	video_init(&video, &mem, FB, FB_SIZE, 16600000);
 	struct ndrv_call c;
@@ -1034,7 +1035,7 @@ static void test_helper_seamless(void)
 {
 	struct helper h;
 	struct clip clip = { 0 };
-	helper_load(&h, 4);
+	helper_load(&h, 5);
 	h.seamless_enabled = true;
 	h.seamless = true;
 	video_init(&video, &mem, FB, FB_SIZE, 16600000);

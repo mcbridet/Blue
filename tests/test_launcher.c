@@ -7,6 +7,7 @@
 #include <arpa/inet.h>
 #include <dlfcn.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <netinet/in.h>
 #include <limits.h>
 #include <pthread.h>
@@ -223,7 +224,7 @@ static void test_drop(struct launcher *l)
 	char settings[600], floppy[700];
 	snprintf(settings, sizeof settings, "%s/Drop/settings.ini", dir);
 	snprintf(floppy, sizeof floppy, "%s/Floppy.img", dir);
-	CHECK_EQ(disk_create(floppy, 1440u << 10, "Floppy"), 0);
+	CHECK_EQ(disk_create(floppy, 1440u << 10, "Floppy", false), 0);
 	touch(path_in("Mac OS 9.iso"));
 	touch(path_in("Disk.img"));
 	CHECK(launcher_init(l, settings, check, NULL));
@@ -257,13 +258,31 @@ static void test_new_disk(struct launcher *l)
 	/* a place chosen: there, over what was there (the chooser asked) */
 	snprintf(chosen, sizeof chosen, "%s/Chosen.img", dir);
 	touch(chosen);
-	CHECK(launcher_do(l, UI_LAUNCH_NEW_DISK, 0, 1024, chosen) == NULL);
+	CHECK(launcher_do(l, UI_LAUNCH_NEW_DISK, 1, 1024, chosen) == NULL);
 	CHECK(m->drives == 3 && !strcmp(m->drive[2].path, chosen));
 	CHECK(stat(chosen, &st) == 0 && st.st_size == 1024 << 20);
+	uint8_t vh[2];
+	int fd = open(chosen, O_RDONLY);
+	CHECK(fd >= 0 && pread(fd, vh, 2, 1024) == 2 && vh[0] == 'H' && vh[1] == '+');    /* (index 1: HFS+) */
+	if (fd >= 0)
+		close(fd);
+	/* made bigger: HFS+ only, and only bigger */
+	const char *msg;
+	CHECK(launcher_do(l, UI_LAUNCH_RESIZE, 2, 2048, NULL) == NULL);
+	struct ui_launcher shown;
+	launcher_describe(l, &shown);
+	CHECK(shown.drive[2].size == 2048ull << 20 && !shown.drive[2].busy);
+	msg = launcher_do(l, UI_LAUNCH_RESIZE, 2, 1024, NULL);
+	CHECK(msg && strstr(msg, "Chosen.img can't be made bigger: disks only get bigger"));
+	msg = launcher_do(l, UI_LAUNCH_RESIZE, 0, 1024, NULL);
+	CHECK(msg && strstr(msg, "Mac OS Standard (HFS)"));
+	CHECK(stat(m->drive[0].path, &st) == 0 && st.st_size == 500 << 20);
+	msg = launcher_do(l, UI_LAUNCH_NEW_DISK, 1, 4, NULL);
+	CHECK(msg && strstr(msg, "8 MB or more") && m->drives == 3);
 	/* no room: said, and nothing made */
 	CHECK(launcher_do(l, UI_LAUNCH_ADD_EMPTY_CDROM, 0, 0, NULL) == NULL);
 	snprintf(chosen, sizeof chosen, "%s/Nope.img", dir);
-	const char *msg = launcher_do(l, UI_LAUNCH_NEW_DISK, 0, 500, chosen);
+	msg = launcher_do(l, UI_LAUNCH_NEW_DISK, 0, 500, chosen);
 	CHECK(msg && strstr(msg, "four drives"));
 	CHECK(access(chosen, F_OK) != 0);
 	/* where it can't be made: said, and not added */
@@ -490,7 +509,7 @@ static void test_recent(struct launcher *l)
 	snprintf(floppy, sizeof floppy, "%s/Recent/Floppy.img", dir);
 	mkdir(path_in("Recent"), 0755);
 	mkdir(path_in("Recent/Shared"), 0755);
-	CHECK_EQ(disk_create(floppy, 1440u << 10, "Floppy"), 0);
+	CHECK_EQ(disk_create(floppy, 1440u << 10, "Floppy", false), 0);
 	touch(path_in("Recent/one.img"));
 	touch(path_in("Recent/two.img"));
 	touch(path_in("Recent/Mac.iso"));

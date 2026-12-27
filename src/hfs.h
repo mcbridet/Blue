@@ -96,8 +96,18 @@ size_t hfs_from_utf8(const char *s, uint8_t *out, size_t max);
 /* Mac OS Roman in UTF-8 (precomposed), NUL-terminated as far as `len` allows. Returns its length. */
 size_t hfs_to_utf8(const uint8_t *s, size_t n, char *out, size_t len);
 
+/*
+ * Mac OS Roman in UTF-16, decomposed as HFS+ names are (TN1150: a letter
+ * with a mark is the letter, then the combining mark). Writes at most `max`
+ * units, and returns how many there were in all.
+ */
+size_t hfs_to_unicode(const uint8_t *s, size_t n, uint16_t *out, size_t max);
+
 /* Seconds since 1904-01-01 in local time, as Mac OS counts dates ($SOURCE_DATE_EPOCH if set). */
 uint32_t hfs_mac_time_now(void);
+
+/* The time now, in Unix time ($SOURCE_DATE_EPOCH if set) */
+int64_t hfs_unix_now(void);
 
 /* A Unix time as Mac OS counts it (local time, from 1904), and back */
 uint32_t hfs_mac_time(int64_t unix_time);
