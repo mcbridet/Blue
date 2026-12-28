@@ -15,7 +15,10 @@
  * Our lanLib is generated like the drivers (ndrv.h): its routines are host
  * calls. Frames go to and come from libslirp (loaded at run time), which
  * gives the guest NAT, DHCP and DNS on 10.0.2.0/24, and ports of the host's
- * forwarded to it, so that it can serve (net_forwards_set()). Received frames wait in
+ * forwarded to it, so that it can serve (net_forwards_set()); or, on Linux
+ * with BLUE_NET_BRIDGE (and the rights for a packet socket: root, or
+ * CAP_NET_RAW), straight to and from a wired interface, where the guest is
+ * a computer of the network's own (bridged). Received frames wait in
  * a queue; each pulses the receive DMA channel's interrupt, whose handler in
  * lanLib (or else a timer) hands them to the driver's receive routine.
  */
@@ -67,8 +70,18 @@ struct net {
 	/* frames for the guest */
 	struct net_frame queue[NET_QUEUE];
 	unsigned head, count;
-	/* the host side (libslirp), if any */
+	/* the host side (libslirp, or the interface bridged to), if any */
 	struct net_backend *backend;
+	char bridged[16];               /* the interface bridged to, else "" */
+	/*
+	 * BLUE_NET_BRIDGE=auto with a wired interface whose link isn't up yet (as just after the computer
+	 * starts): which it is, and until when (clock_ns()'s) the first frames Mac OS sends wait for it,
+	 * dropped; then it's bridged, or else behind NAT, and `started` is called
+	 */
+	char pending[16];
+	int64_t pending_until_ns;
+	void (*started)(struct net *n, void *ctx);
+	void *started_ctx;
 	unsigned long sent, received, dropped;
 	uint64_t bytes_sent, bytes_received;    /* (frames' bytes, without the frame check sequence) */
 };
@@ -79,7 +92,16 @@ void net_free(struct net *n);
 /* lanLib's code fragment; returns its size (0 if `size` is too small) */
 size_t net_build_lanlib(struct net *n, uint8_t *out, size_t size);
 
-/* Connects the guest to the host's network; false (with a message) if libslirp can't be loaded */
+/*
+ * Connects the guest to the host's network; false (with a message) if libslirp can't be loaded. With
+ * BLUE_NET_BRIDGE (Linux), bridged to that interface instead, or with "auto" to the first wired one with
+ * a cable in, if it has a cable in and Blue can (else behind libslirp, saying why not): the guest's
+ * address (`mac`) is then made from the interface's, so that it's the same each time on that computer,
+ * and the network's DHCP server knows it again. With "auto" and a wired interface whose link isn't up
+ * yet, which it brings up if it's down, it's decided as Mac OS first sends a frame, up to
+ * NET_LINK_WAIT_NS after this: `pending` says so, and `started` is called then.
+ */
+#define NET_LINK_WAIT_NS 10000000000ll
 bool net_start(struct net *n);
 
 /* Whether libslirp can be loaded (what net_start() needs); else why not */

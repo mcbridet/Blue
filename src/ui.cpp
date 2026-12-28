@@ -1978,6 +1978,8 @@ static void launch_settings(struct ui *u, const struct ui_state *s, const struct
 	launch_switch(u, l, UI_SWITCH_NVRAM, "Keep Mac OS's settings between runs",
 		      "The Mac's NVRAM: its startup disk, the time zone, sound volume and the like, in a file of its own. "
 		      "Without, the Mac starts each time with blank settings");
+	launch_switch(u, l, UI_SWITCH_SKIP_LAUNCHER, "Start this Mac as Blue opens",
+		      "Without the launcher first: its settings are in Blue's menu as the Mac runs");
 }
 
 /* ---- text fields, and the file browser ------------------------------------------------- */
@@ -2363,7 +2365,7 @@ static void launch_new_disk(struct ui *u, const struct keys *keys)
 	text_wrapped(why, 400 - label);
 	ImGui::PopStyleColor();
 	ImGui::Dummy(ImVec2(0, 8));
-	const bool ok = mb > 0 && (u->new_standard || mb >= 8);
+	const bool ok = mb > 0 && (u->new_standard || mb >= 20);
 	const float width = 86, gap = 12;
 	ImGui::SetCursorPosX(ImGui::GetCursorPosX() + 400 - 2 * width - gap);
 	if (button("Cancel", width))
@@ -2376,7 +2378,7 @@ static void launch_new_disk(struct ui *u, const struct keys *keys)
 	}
 	ImGui::EndDisabled();
 	if (!ok)
-		tip(mb > 0 ? "A Mac OS Extended disk is 8 MB or more" : "Type a size in gigabytes, up to 128");
+		tip(mb > 0 ? "A Mac OS Extended disk is 20 MB or more" : "Type a size in gigabytes, up to 128");
 	ImGui::SetItemDefaultFocus();
 	end_box();
 }

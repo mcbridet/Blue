@@ -1,0 +1,23 @@
+# Blue's kernel for the Raspberry Pi 5 and 500 (on bcm2712_defconfig, 4K pages and board/common/linux.fragment)
+
+# The Pi's GPU and display (Mesa's v3d and vc4) and its Wi-Fi
+CONFIG_DRM_V3D=m
+CONFIG_DRM_VC4=m
+CONFIG_DRM_VC4_HDMI_CEC=y
+CONFIG_SND_SOC=m
+CONFIG_BRCMFMAC=m
+CONFIG_BRCMFMAC_SDIO=y
+
+# QEMU's virt machine, to try the image in (os/run-qemu.sh): its PCI, disks, screen, keyboard and network
+CONFIG_PCI=y
+CONFIG_PCI_HOST_GENERIC=y
+CONFIG_VIRTIO_MENU=y
+CONFIG_VIRTIO_PCI=y
+CONFIG_VIRTIO_BLK=y
+CONFIG_VIRTIO_NET=m
+CONFIG_VIRTIO_INPUT=m
+CONFIG_DRM_VIRTIO_GPU=m
+CONFIG_SERIAL_AMBA_PL011=y
+CONFIG_SERIAL_AMBA_PL011_CONSOLE=y
+CONFIG_RTC_DRV_PL031=y
+CONFIG_SND_VIRTIO=m

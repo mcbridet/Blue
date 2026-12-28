@@ -1,6 +1,7 @@
 #include "audio.h"
 
 #include <dlfcn.h>
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -40,6 +41,7 @@ struct sdl_audio {
 
 #define FRAME_BYTES 4u
 #define CHUNK_FRAMES 256u               /* frames gathered before they're queued */
+#define PACED_FRAMES (CHUNK_FRAMES + CHUNK_FRAMES / 128 + 2)    /* ... and at most, as they're paced */
 #define TARGET_MS 60u                   /* queue kept at least this full ... */
 #define MAX_MS 250u                     /* ... and at most this */
 
@@ -68,7 +70,11 @@ struct audio {
 	uint8_t chunk[CHUNK_FRAMES * FRAME_BYTES];
 	unsigned frames;                /* in chunk */
 	struct audio_pace pace;
-	uint8_t paced[(CHUNK_FRAMES + CHUNK_FRAMES / 128 + 2) * FRAME_BYTES];
+	uint8_t paced[PACED_FRAMES * FRAME_BYTES];
+	unsigned crossover_hz;          /* two 2-way speakers, split here (BLUE_AUDIO_CROSSOVER), or 0 */
+	unsigned out_bytes;             /* a frame queued: 4 bytes, or 8 for those 4 channels */
+	struct audio_crossover crossover;
+	uint8_t split[PACED_FRAMES * 8];
 	unsigned long dropped, padded;
 	struct audio_stats stats;
 };
@@ -110,6 +116,14 @@ struct audio *audio_open(void)
 		fprintf(stderr, "audio: %s; running without sound\n", a->sdl.GetError());
 		goto fail;
 	}
+	a->out_bytes = FRAME_BYTES;
+	const char *hz = getenv("BLUE_AUDIO_CROSSOVER");
+	if (hz && atoi(hz) > 0) {
+		a->crossover_hz = (unsigned)atoi(hz);
+		a->out_bytes = 8;
+		printf("audio: two 2-way speakers, on 4 channels (treble and bass, left then right), split at %u Hz\n",
+		       a->crossover_hz);
+	}
 	return a;
 fail:
 	if (a->sdl.lib)
@@ -137,12 +151,15 @@ static bool device_at(struct audio *a, unsigned rate)
 	if (a->dev)
 		a->sdl.CloseAudioDevice(a->dev);
 	a->rate = rate;
-	SDL_AudioSpec want = { .freq = (int)rate, .format = AUDIO_S16MSB, .channels = 2, .samples = 1024 }, have;
+	SDL_AudioSpec want = { .freq = (int)rate, .format = AUDIO_S16MSB, .channels = a->crossover_hz ? 4 : 2,
+			       .samples = 1024 }, have;
 	a->dev = a->sdl.OpenAudioDevice(NULL, 0, &want, &have, 0);
 	if (!a->dev) {
 		fprintf(stderr, "audio: %s\n", a->sdl.GetError());
 		return false;
 	}
+	if (a->crossover_hz)
+		audio_crossover_start(&a->crossover, a->crossover_hz, rate);
 	a->sdl.PauseAudioDevice(a->dev, 0);
 	a->device_frames = have.samples ? have.samples : want.samples;
 	audio_pace_start(&a->pace, rate * TARGET_MS / 1000 + a->device_frames / 2);
@@ -185,11 +202,48 @@ unsigned audio_pace(struct audio_pace *p, unsigned queued, unsigned rate, const 
 	return n;
 }
 
+/* One of a band's two biquads (transposed direct form II) */
+static double biquad(const double b[3], const double a[2], double z[2], double x)
+{
+	double y = b[0] * x + z[0];
+	z[0] = b[1] * x - a[0] * y + z[1];
+	z[1] = b[2] * x - a[1] * y;
+	return y;
+}
+
+void audio_crossover_start(struct audio_crossover *x, unsigned hz, unsigned rate)
+{
+	memset(x, 0, sizeof *x);
+	/* (Butterworth: Q 1/sqrt(2); two in a row are Linkwitz-Riley's 4th order) */
+	double w = 2 * M_PI * hz / rate, c = cos(w), alpha = sin(w) / (2 * M_SQRT1_2), a0 = 1 + alpha;
+	x->low[0] = x->low[2] = (1 - c) / 2 / a0;
+	x->low[1] = (1 - c) / a0;
+	x->high[0] = x->high[2] = (1 + c) / 2 / a0;
+	x->high[1] = -(1 + c) / a0;
+	x->a[0] = -2 * c / a0;
+	x->a[1] = (1 - alpha) / a0;
+}
+
+void audio_crossover(struct audio_crossover *x, const uint8_t *in, unsigned count, uint8_t *out)
+{
+	for (unsigned k = 0; k < count; k++)
+		for (unsigned c = 0; c < 2; c++) {
+			double s = (int16_t)be16(in + k * FRAME_BYTES + 2 * c);
+			for (unsigned band = 0; band < 2; band++) {
+				const double *b = band ? x->low : x->high;
+				double y = biquad(b, x->a, x->z[c][band][1], biquad(b, x->a, x->z[c][band][0], s));
+				long v = lround(y);
+				v = v > 32767 ? 32767 : v < -32768 ? -32768 : v;
+				put_be16(out + k * 8 + 4 * c + 2 * band, (uint16_t)(int16_t)v);
+			}
+		}
+}
+
 static void flush(struct audio *a)
 {
 	if (!a->frames)
 		return;
-	uint32_t queued = a->sdl.GetQueuedAudioSize(a->dev) / FRAME_BYTES;
+	uint32_t queued = a->sdl.GetQueuedAudioSize(a->dev) / a->out_bytes;
 	uint32_t target = a->rate * TARGET_MS / 1000, max = a->rate * MAX_MS / 1000;
 	struct audio_stats *s = &a->stats;
 	if (!s->flushes || queued < s->queued_min)
@@ -198,9 +252,9 @@ static void flush(struct audio *a)
 		s->queued_max = queued;
 	if (queued == 0) {
 		/* (re)starting, or the guest fell behind: start again with some slack */
-		static const uint8_t silence[CHUNK_FRAMES * FRAME_BYTES];
+		static const uint8_t silence[CHUNK_FRAMES * 8];
 		for (; queued < target; queued += CHUNK_FRAMES)
-			a->sdl.QueueAudio(a->dev, silence, sizeof silence);
+			a->sdl.QueueAudio(a->dev, silence, CHUNK_FRAMES * a->out_bytes);
 		a->padded += queued;
 		s->pads++;
 		audio_pace_start(&a->pace, target + a->device_frames / 2);
@@ -209,6 +263,9 @@ static void flush(struct audio *a)
 	if (queued + n > max) {
 		a->dropped += a->frames;        /* far ahead of the device (not running in real time) */
 		s->drops++;
+	} else if (a->crossover_hz) {
+		audio_crossover(&a->crossover, a->paced, n, a->split);
+		a->sdl.QueueAudio(a->dev, a->split, n * 8);
 	} else {
 		a->sdl.QueueAudio(a->dev, a->paced, n * FRAME_BYTES);
 	}

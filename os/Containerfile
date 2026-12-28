@@ -1,0 +1,10 @@
+# What Blue's bootable images are built in (os/build.sh): Buildroot's own needs, on Debian
+FROM docker.io/library/debian:trixie-slim
+
+RUN apt-get update -q && DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends \
+	bash bc binutils bison build-essential bzip2 ca-certificates cpio curl file findutils flex g++ gcc git \
+	gzip libelf-dev libncurses-dev libssl-dev make patch perl python3 rsync sed tar unzip wget xz-utils zstd \
+	&& rm -rf /var/lib/apt/lists/*
+
+ENV LANG=C.UTF-8 FORCE_UNSAFE_CONFIGURE=1
+WORKDIR /work

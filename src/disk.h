@@ -68,6 +68,7 @@ struct disk {
 	uint16_t ref_num;
 	unsigned long calls, reads, writes;
 	uint64_t bytes_read, bytes_written;
+	uint64_t io_ns;                 /* the time the Mac waited for those reads and writes */
 	bool log;
 	/*
 	 * For ROM files with parcels: the DriverGestalt answers that tie the
@@ -135,10 +136,13 @@ bool disk_bootable(const struct disk *d, unsigned part);
  * in Mac OS 9's day.
  */
 #define DISK_MAX_SIZE (1ull << 37)
+#define DISK_MIN_HFSPLUS (20u << 20)    /* an HFS+ disk: its volume (8 MB on) and its wrapper (8 MB) */
 
 /*
  * Creates a (sparse) image of `size` bytes holding an empty volume: HFS+
- * (Mac OS Extended) with `extended`, else HFS. Returns 0 on success.
+ * (Mac OS Extended, DISK_MIN_HFSPLUS on) with `extended`, in an HFS
+ * wrapper as Mac OS 9 makes them (hfs.h: Mac OS 9 starts up only from
+ * those), else HFS. Returns 0 on success.
  */
 int disk_create(const char *path, uint64_t size, const char *volume_name, bool extended);
 
@@ -150,6 +154,24 @@ int disk_create(const char *path, uint64_t size, const char *volume_name, bool e
  * -1 with why not in `why` (a clause: "it's ...", "its volume ...").
  */
 int disk_grow(const char *path, uint64_t size, bool check_only, char *why, size_t len);
+
+/*
+ * Puts the Mac OS Extended (HFS+) volume filling the disk image at `path`
+ * in an HFS wrapper, so that Mac OS 9 starts up from it (hfs.h): the image
+ * is made again, the volume HFS_WRAPPER_OFFSET into it, and a little
+ * bigger for that; its boot blocks go to the wrapper's. Returns 0, or -1
+ * with why not in `why` (as disk_grow()'s).
+ */
+int disk_wrap(const char *path, char *why, size_t len);
+
+/*
+ * Brings the HFS wrapper of the disk (or partition) of `size` bytes at
+ * `base` in `fd` up to date, if it's Blue's (hfs.h): named as its HFS+
+ * volume is, with the System file its System Folder calls for (Mac OS
+ * having installed or changed that). Returns 1 if it changed it, 0 if
+ * not, -1 if it can't.
+ */
+int disk_wrapper_refresh(int fd, uint64_t base, uint64_t size);
 
 size_t disk_build_ndrv(struct disk *d, uint8_t *out, size_t size, uint32_t hostcall);
 

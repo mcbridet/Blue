@@ -6,6 +6,7 @@
 #include <unistd.h>
 
 #include "be.h"
+#include "rsrc.h"
 
 #define SECTOR 512u
 #define NODE 512u
@@ -25,8 +26,12 @@ enum {
 	MDB_VBM_ST = 14, MDB_ALLOC_PTR = 16, MDB_NM_AL_BLKS = 18, MDB_AL_BLK_SIZ = 20,
 	MDB_CLP_SIZ = 24, MDB_AL_BL_ST = 28, MDB_NXT_CNID = 30, MDB_FREE_BKS = 34, MDB_VN = 36,
 	MDB_XT_CLP_SIZ = 74, MDB_CT_CLP_SIZ = 78, MDB_NM_RT_DIRS = 82, MDB_FIL_CNT = 84, MDB_DIR_CNT = 88,
+	MDB_FNDR_INFO = 92, MDB_EMBED_SIG = 124, MDB_EMBED_EXTENT = 126,
 	MDB_XT_FL_SIZ = 130, MDB_XT_EXT_REC = 134, MDB_CT_FL_SIZ = 146, MDB_CT_EXT_REC = 150,
 };
+#define SPARED_BLOCKS 0x0200u           /* MDB attributes: it has bad blocks (in the extents file) */
+#define SOFTWARE_LOCK 0x8000u
+#define BAD_BLOCK_FILE 5u
 
 /* B-tree nodes */
 #define NODE_INDEX 0x00u
@@ -798,4 +803,212 @@ int hfs_format(int fd, uint64_t size, const char *name, uint32_t now, const stru
 out:
 	free(e);
 	return err ? -1 : 0;
+}
+
+/* ---- the HFS wrapper ---------------------------------------------------------- */
+
+/*
+ * Its layout: allocation blocks of a whole number of 4 KB (so that the HFS+
+ * volume's stay aligned), enough of them that 65535 cover the disk; block 0
+ * the extents file, 1 the catalog, then HFS_WRAPPER_ROOM for the System
+ * file, just before the HFS+ volume; the bitmap (sector 3 on) before them,
+ * and the alternate MDB at the end. False if it doesn't fit.
+ */
+struct wrapper {
+	uint32_t block_size, first_sector, blocks;
+	uint32_t room;                  /* blocks for the System file (from block 2) */
+};
+
+static bool wrapper_layout(uint64_t size, uint64_t offset, struct wrapper *w)
+{
+	size &= ~(uint64_t)(SECTOR - 1);
+	uint64_t bs = (size + MAX_ALLOC_BLOCKS - 1) / MAX_ALLOC_BLOCKS;
+	bs = bs < 4096 ? 4096 : (bs + 4095) / 4096 * 4096;
+	uint64_t room = (HFS_WRAPPER_ROOM + bs - 1) / bs, before = (2 + room) * bs;
+	if (offset % 4096 || offset < before || size < offset + 2 * SECTOR)
+		return false;
+	uint64_t first = offset - before, blocks = (size - 2 * SECTOR - first) / bs;
+	if (blocks > MAX_ALLOC_BLOCKS)
+		blocks = MAX_ALLOC_BLOCKS;
+	if (first / SECTOR > 0xFFFF || first / SECTOR < 3 + (blocks + 4095) / 4096 || blocks <= 2 + room)
+		return false;
+	*w = (struct wrapper){ (uint32_t)bs, (uint32_t)(first / SECTOR), (uint32_t)blocks, (uint32_t)room };
+	return true;
+}
+
+uint64_t hfs_wrapper_fit(uint64_t size, uint64_t offset)
+{
+	struct wrapper w;
+	return wrapper_layout(size, offset, &w) ? (uint64_t)(w.blocks - 2 - w.room) * w.block_size : 0;
+}
+
+bool hfs_wrapper_ours(const uint8_t *mdb, uint64_t size, uint64_t *offset)
+{
+	uint32_t bs = be32(mdb + MDB_AL_BLK_SIZ);
+	uint64_t at = (uint64_t)be16(mdb + MDB_AL_BL_ST) * SECTOR + (uint64_t)be16(mdb + MDB_EMBED_EXTENT) * bs;
+	struct wrapper w;
+	if (be16(mdb + MDB_SIG) != 0x4244 || be16(mdb + MDB_EMBED_SIG) != 0x482B || be16(mdb + MDB_NM_FLS) > 2 ||
+	    be16(mdb + MDB_NM_RT_DIRS) || be32(mdb + MDB_DIR_CNT) || !wrapper_layout(size, at, &w) ||
+	    w.block_size != bs || w.first_sector != be16(mdb + MDB_AL_BL_ST) || w.blocks != be16(mdb + MDB_NM_AL_BLKS) ||
+	    be16(mdb + MDB_EMBED_EXTENT) != 2 + w.room || be16(mdb + MDB_EMBED_EXTENT + 2) != w.blocks - 2 - w.room)
+		return false;
+	*offset = at;
+	return true;
+}
+
+/* Resources of the System file it takes for the wrapper's, in order, and their attributes (as Mac OS has them) */
+static const struct {
+	uint32_t type;
+	int16_t from, id;
+	uint8_t attributes;
+} wrapper_resources[] = {
+	{ 0x4B434852, 0, 0, 0x60 },             /* 'KCHR' */
+	{ 0x626F6F74, 22460, 2, 0x50 },         /* 'boot': what mounts the HFS+ volume */
+	{ 0x69746C62, 0, 0, 0x60 },             /* 'itlb' */
+	{ 0x69746C63, 0, 0, 0x60 },             /* 'itlc' */
+	{ 0x76657273, 1, 1, 0xE0 },             /* 'vers' */
+};
+#define WRAPPER_RESOURCES (sizeof wrapper_resources / sizeof wrapper_resources[0])
+
+bool hfs_wrapper_wants(uint32_t type, int16_t id)
+{
+	if (type == 0x626F6F74 && id == 1)      /* 'boot' 1: the boot blocks */
+		return true;
+	for (unsigned k = 0; k < WRAPPER_RESOURCES; k++)
+		if (wrapper_resources[k].type == type && wrapper_resources[k].from == id)
+			return true;
+	return false;
+}
+
+size_t hfs_wrapper_system(const uint8_t *system, size_t len, uint8_t *out, size_t size, uint8_t *boot_blocks)
+{
+	struct rsrc r[WRAPPER_RESOURCES], boot;
+	uint8_t itlb[64];
+	unsigned index = 0;
+	while (!rsrc_find(system, len, 0x626F6F74, index, &boot) && boot.id != 1)
+		index++;
+	if (boot.id != 1 || rsrc_find(system, len, 0x626F6F74, index, &boot) || boot.len != 1024 ||
+	    be16(boot.data) != 0x4C4B)
+		return 0;
+	memcpy(boot_blocks, boot.data, 1024);
+	for (unsigned k = 0; k < WRAPPER_RESOURCES; k++) {
+		unsigned index = 0;
+		while (!rsrc_find(system, len, wrapper_resources[k].type, index, &r[k]) && r[k].id != wrapper_resources[k].from)
+			index++;
+		if (r[k].id != wrapper_resources[k].from || rsrc_find(system, len, r[k].type, index, &r[k]))
+			return 0;
+		r[k].id = wrapper_resources[k].id;
+		if (r[k].type == 0x69746C62) {          /* the script bundle: no number, date or font resources here */
+			if (r[k].len < 38 || r[k].len > sizeof itlb)
+				return 0;
+			memcpy(itlb, r[k].data, r[k].len);
+			put_be16(itlb, 0x3FFF);
+			put_be16(itlb + 2, 0x3FFF);
+			put_be16(itlb + 36, 0x3FFF);
+			r[k].data = itlb;
+		}
+	}
+	size_t n = rsrc_build(r, WRAPPER_RESOURCES, out, size);
+	for (unsigned k = 0; n && k < WRAPPER_RESOURCES; k++)
+		rsrc_set_attributes(out, k, wrapper_resources[k].attributes);
+	return n;
+}
+
+int hfs_wrapper_write(int fd, uint64_t base, uint64_t size, uint64_t offset, const uint8_t *name, uint32_t created,
+		      uint32_t now, const uint8_t *system, size_t system_len)
+{
+	struct wrapper w;
+	if (!wrapper_layout(size, offset, &w) || !name[0] || name[0] > HFS_MAX_NAME || memchr(name + 1, ':', name[0]) ||
+	    system_len > HFS_WRAPPER_ROOM)
+		return -1;
+	size &= ~(uint64_t)(SECTOR - 1);
+	uint32_t bs = w.block_size, nodes = bs / NODE, files = system_len ? 2 : 0;
+	uint8_t *bitmap = calloc(1, (size_t)(w.first_sector - 3) * SECTOR), *ext = calloc(1, bs),
+		*cat = calloc(1, bs), *room = calloc(w.room, bs);
+	/* the root, and with a System file the Finder (empty) that Mac OS looks for beside it */
+	struct hfs_entry e[3] = {
+		{ .folder = true, .created = created, .modified = now, .id = ROOT_DIR_ID },
+		{ .name = "\6System", .created = now, .modified = now, .rsrc_len = (uint32_t)system_len, .id = 16,
+		  .rsrc_start = 2 },
+		{ .name = "\6Finder", .created = now, .modified = now, .id = 17 },
+	};
+	memcpy(e[0].name, name, 1u + name[0]);
+	memcpy(e[1].finder, "zsysMACS\x40\x00", 10);   /* invisible */
+	memcpy(e[2].finder, "FNDRMACS\x40\x00", 10);
+	struct record r[4];
+	unsigned nrec = 0, valence[3] = { files, 0, 0 };
+	struct shape s = { 0 };
+	int rc = -1;
+	if (!bitmap || !ext || !cat || !room)
+		goto out;
+	uint32_t used = blocks_for(system_len, bs);
+	for (uint32_t k = 0; k < w.blocks; k++)
+		if (k < 2 + used || k >= 2 + w.room)
+			bitmap[k / 8] |= (uint8_t)(0x80u >> (k % 8));
+	if (system_len)
+		memcpy(room, system, system_len);
+
+	/* the extents file: the bad blocks, the HFS+ volume's */
+	header_node(ext, 1, 1, 1, 1, 1, EXTENTS_KEY_MAX, nodes, 2 + map_nodes_for(nodes));
+	uint8_t *leaf = ext + NODE;
+	descriptor(leaf, 0, 0, NODE_LEAF, 1, 1);
+	leaf[14] = EXTENTS_KEY_MAX;                     /* the key: data fork, the file, its first block (0) */
+	put_be32(leaf + 16, BAD_BLOCK_FILE);
+	put_be16(leaf + 22, (uint16_t)(2 + w.room));    /* the extents */
+	put_be16(leaf + 24, (uint16_t)(w.blocks - 2 - w.room));
+	static const uint16_t leaf_offsets[2] = { 14, 14 + 8 + 12 };
+	node_offsets(leaf, leaf_offsets, 1);
+
+	/* the catalog */
+	add_record(r, &nrec, ROOT_PAR_ID, e[0].name, 0, CAT_FOLDER);
+	add_record(r, &nrec, ROOT_DIR_ID, no_name, 0, CAT_THREAD);
+	for (unsigned k = 1; k <= files; k++)
+		add_record(r, &nrec, ROOT_DIR_ID, e[k].name, k, CAT_FILE);
+	qsort(r, nrec, sizeof *r, record_order);
+	if (catalog_shape(&s, r, nrec))
+		goto out;
+	header_node(cat, 1 + s.levels, s.nodes, nrec, 1, s.leaves, CATALOG_KEY_MAX, nodes,
+		    1 + s.nodes + map_nodes_for(nodes));
+	write_catalog(cat, &s, r, e, valence, bs);
+
+	uint8_t mdb[SECTOR] = { 0 };
+	put_be16(mdb + MDB_SIG, 0x4244);                /* 'BD' */
+	put_be32(mdb + MDB_CR_DATE, created);
+	put_be32(mdb + MDB_LS_MOD, now);
+	put_be16(mdb + MDB_ATRB, HFS_UNMOUNTED | SPARED_BLOCKS | SOFTWARE_LOCK);
+	put_be16(mdb + MDB_NM_FLS, (uint16_t)files);
+	put_be16(mdb + MDB_VBM_ST, 3);
+	put_be16(mdb + MDB_NM_AL_BLKS, (uint16_t)w.blocks);
+	put_be32(mdb + MDB_AL_BLK_SIZ, bs);
+	put_be32(mdb + MDB_CLP_SIZ, bs);
+	put_be16(mdb + MDB_AL_BL_ST, (uint16_t)w.first_sector);
+	put_be32(mdb + MDB_NXT_CNID, HFS_FIRST_ID + files);
+	put_be16(mdb + MDB_FREE_BKS, (uint16_t)(w.room - used));
+	memcpy(mdb + MDB_VN, name, 1u + name[0]);
+	put_be32(mdb + MDB_XT_CLP_SIZ, bs);
+	put_be32(mdb + MDB_CT_CLP_SIZ, bs);
+	put_be32(mdb + MDB_FIL_CNT, files);
+	if (files)
+		put_be32(mdb + MDB_FNDR_INFO, ROOT_DIR_ID);     /* blessed: the folder with the System file */
+	put_be16(mdb + MDB_EMBED_SIG, 0x482B);          /* 'H+' */
+	put_be16(mdb + MDB_EMBED_EXTENT, (uint16_t)(2 + w.room));
+	put_be16(mdb + MDB_EMBED_EXTENT + 2, (uint16_t)(w.blocks - 2 - w.room));
+	put_be32(mdb + MDB_XT_FL_SIZ, bs);
+	put_be16(mdb + MDB_XT_EXT_REC + 2, 1);          /* block 0 */
+	put_be32(mdb + MDB_CT_FL_SIZ, bs);
+	put_be16(mdb + MDB_CT_EXT_REC, 1);              /* block 1 */
+	put_be16(mdb + MDB_CT_EXT_REC + 2, 1);
+	uint64_t first = base + (uint64_t)w.first_sector * SECTOR;
+	rc = write_at(fd, mdb, SECTOR, base + 2 * SECTOR) ||
+	     write_at(fd, bitmap, (size_t)(w.first_sector - 3) * SECTOR, base + 3 * SECTOR) ||
+	     write_at(fd, ext, bs, first) || write_at(fd, cat, bs, first + bs) ||
+	     write_at(fd, room, (size_t)w.room * bs, first + 2 * (uint64_t)bs) ||
+	     write_at(fd, mdb, SECTOR, base + size - 2 * SECTOR) ? -1 : 0;
+out:
+	shape_free(&s);
+	free(bitmap);
+	free(ext);
+	free(cat);
+	free(room);
+	return rc;
 }

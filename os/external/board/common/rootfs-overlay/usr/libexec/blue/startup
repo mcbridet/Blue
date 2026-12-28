@@ -1,0 +1,39 @@
+#!/bin/sh
+# The system's start, the quickest way to Blue: the file systems the system keeps in memory, the startup screen,
+# the BLUE drive, then the devices (udev loads their drivers), the startup screen again (on the GPU driver's screen,
+# which has taken over), and the network and a report of what was found (blue/system.txt) in the background. Then
+# inittab starts Blue.
+
+mount -t proc proc /proc
+mount -t sysfs sysfs /sys
+mount -t devtmpfs devtmpfs /dev 2> /dev/null
+mkdir -p /dev/pts /dev/shm
+mount -t devpts devpts /dev/pts
+mount -t tmpfs -o nosuid,nodev,mode=1777 tmpfs /dev/shm
+mount -t tmpfs -o nosuid,nodev,mode=0755 tmpfs /run
+mount -t tmpfs -o nosuid,nodev,mode=1777 tmpfs /tmp
+mount -t tmpfs -o mode=0755 tmpfs /mnt
+mkdir -p /run/blue
+# (what's written to the drives goes to them within 2 seconds, not 30: computers like this are turned off at the plug)
+sysctl -q -w vm.dirty_expire_centisecs=200 vm.dirty_writeback_centisecs=100
+
+blue-splash 2> /dev/null
+hostname blue
+/usr/libexec/blue/data
+
+/sbin/udevd --daemon
+udevadm trigger --type=subsystems --action=add
+udevadm trigger --type=devices --action=add
+udevadm settle --timeout=8
+blue-splash 2> /dev/null
+
+hwclock -s -u 2> /dev/null
+# (the processors at their full speed when there's work: the Mac's emulation is all there is to run)
+for g in /sys/devices/system/cpu/cpu[0-9]*/cpufreq/scaling_governor; do
+	[ -w "$g" ] && echo performance > "$g"
+done
+/usr/libexec/blue/sound
+/usr/libexec/blue/network > /dev/null 2>&1 &
+# (once the drivers have their firmware and the screens are set up: blue/system.txt on BLUE)
+(sleep 20 && /usr/libexec/blue/report) > /dev/null 2>&1 &
+exit 0

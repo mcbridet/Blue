@@ -17,7 +17,7 @@
 
 static const char text[] =
 	"# someone's comment\n"
-	"[Launcher]\n"
+	"[Viewer]\n"
 	"  window = 800x600   # (Blue doesn't know it)\n"
 	"\n"
 	"[controller]\n"
@@ -65,7 +65,7 @@ static void test_parse(void)
 	size_t len = settings_format(s, NULL, 0);
 	char *out = malloc(len + 1);
 	CHECK_EQ(settings_format(s, out, len + 1), len);
-	CHECK(strstr(out, "[Launcher]\n  window = 800x600   # (Blue doesn't know it)\n") != NULL);
+	CHECK(strstr(out, "[Viewer]\n  window = 800x600   # (Blue doesn't know it)\n") != NULL);
 	CHECK(strstr(out, "\n[controller]\n") && strstr(out, "\nb = Command-Q\n") &&
 	      strstr(out, "\nleftstickmode = Mouse\n") && strstr(out, "\nrightstickleft = Left Arrow\n"));
 	CHECK(strstr(out, "\n[controller 030000005e040000e002000003090000]\nname = Xbox Wireless Controller\n"));
@@ -99,6 +99,20 @@ static void test_parse(void)
 	CHECK(again->mic_off && strstr(warn, "[sound]"));
 	settings_parse(again, "[Sound]\nmicrophone = on\n", warn, sizeof warn);
 	CHECK(!again->mic_off);
+
+	/* starting the Mac without the launcher: off unless the file says on */
+	CHECK(!again->skip_launcher);
+	settings_parse(again, "[Launcher]\nSkip = on\n", warn, sizeof warn);
+	CHECK(again->skip_launcher && !warn[0]);
+	size_t slen = settings_format(again, NULL, 0);
+	char *skip = malloc(slen + 1);
+	settings_format(again, skip, slen + 1);
+	CHECK(strstr(skip, "\n[launcher]\n") != NULL && strstr(skip, "\nskip = on\n") != NULL);
+	free(skip);
+	settings_parse(again, "[launcher]\nskip = sometimes\n", warn, sizeof warn);
+	CHECK(again->skip_launcher && strstr(warn, "[launcher]"));     /* (as it was) */
+	settings_parse(again, "[launcher]\nskip = off\n", warn, sizeof warn);
+	CHECK(!again->skip_launcher && !warn[0]);
 
 	/* the right button as a Control-click: on unless the file says off (and kept, written, read again) */
 	CHECK(!again->right_click_off);
@@ -360,12 +374,12 @@ static void test_machine(void)
 
 	/* what Blue's older versions and this one's other sections don't know is kept beside them */
 	settings_init(again);
-	settings_parse(again, "[Launcher]\nwindow = big\n[drives]\ndisk = /a.img\n", warn, sizeof warn);
+	settings_parse(again, "[Viewer]\nwindow = big\n[drives]\ndisk = /a.img\n", warn, sizeof warn);
 	CHECK(!warn[0] && again->machine.drives == 1);
 	len = settings_format(again, NULL, 0);
 	out = malloc(len + 1);
 	settings_format(again, out, len + 1);
-	CHECK(strstr(out, "[Launcher]\nwindow = big\n") && strstr(out, "\ndisk = /a.img\n"));
+	CHECK(strstr(out, "[Viewer]\nwindow = big\n") && strstr(out, "\ndisk = /a.img\n"));
 	free(out);
 
 	/* what it can't make sense of: said (the first), and left out */

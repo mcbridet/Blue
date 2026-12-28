@@ -139,7 +139,9 @@ static int usage(void)
 		"      --input <file>           scripted input, lines of \"<insn count> <command>\":\n"
 		"                               move X Y, click X Y, dblclick X Y, down, up,\n"
 		"                               motion DX DY (the mouse moved, as games read it),\n"
-		"                               key HEX [down|up], resize W H, screenshot FILE,\n"
+		"                               key HEX [down|up] (48, 49, 4A: volume up, down,\n"
+		"                               mute), eject (the eject key), resize W H,\n"
+		"                               screenshot FILE,\n"
 		"                               floppy insert FILE, floppy eject, cdrom insert FILE,\n"
 		"                               cdrom eject, modem ring|pickup|hangup, modem recv TEXT\n"
 		"                               (the modem's far end), usb connect FILE (the USB test\n"
@@ -196,15 +198,20 @@ static int usage(void)
 		"                               --cdrom-drive replace all its drives)\n"
 		"      --screenshot <file.png>  save the screen when the run ends\n"
 		"      --dump-ram <file>        save guest RAM when the run ends\n"
-		"      --log-hostcalls          log driver requests handled natively\n"
+		"      --log-hostcalls          log driver requests handled natively\n");
+	fprintf(stderr,
 		"  disk toc <image>             list a CD image's tracks (a .cue, .nrg, .mds, .ccd or\n"
 		"                               .chd's, or one data track) as its CD-ROM drive gives\n"
 		"                               them\n"
 		"  disk create [--hfs+] <file> <size> [name]\n"
 		"                               make a disk image holding an empty HFS volume, or\n"
-		"                               HFS+ (Mac OS Extended, 8M or more) with --hfs+ (size\n"
-		"                               in bytes, or with K, M or G; 1M to 128G, or a\n"
-		"                               floppy's: 400K, 720K, 800K or 1440K)\n"
+		"                               HFS+ (Mac OS Extended, 20M or more, in an HFS wrapper\n"
+		"                               as Mac OS 9 makes them) with --hfs+ (size in bytes,\n"
+		"                               or with K, M or G; 1M to 128G, or a floppy's: 400K,\n"
+		"                               720K, 800K or 1440K)\n"
+		"  disk wrap <file>             put a disk image's HFS+ volume in an HFS wrapper, so\n"
+		"                               that Mac OS 9 starts up from it (the image is made\n"
+		"                               again, 4M bigger)\n"
 		"  disk resize <file> <size>    make a disk image bigger, up to 128G, and its HFS+\n"
 		"                               volume with it (the volume fills the image, or the\n"
 		"                               last partition of its Apple partition map)\n"
@@ -908,26 +915,31 @@ struct launch {
 static int launch_body(void *arg)
 {
 	struct launch *a = arg;
-	struct display *d = display_open("Blue", LAUNCHER_WIDTH, LAUNCHER_HEIGHT, false, DISPLAY_SCALE_OWN);
-	if (!d) {
-		fprintf(stderr, "launcher: no window (%s)\n", display_failure());
-		return -1;
-	}
-	if (!display_has_menu(d)) {
-		fprintf(stderr, "launcher: it needs SDL 2.0.18 or later to draw with\n");
-		display_close(d);
-		return -1;
-	}
 	if (!launcher_init(&a->launcher, a->settings, machinecfg_check, NULL)) {
 		fprintf(stderr, "launcher: no memory\n");
-		display_close(d);
 		return -1;
 	}
-	enum launcher_result result = launcher_run(&a->launcher, d, LAUNCHER_WIDTH, LAUNCHER_HEIGHT);
-	display_close(d);
-	if (result == LAUNCHER_QUIT) {
-		launcher_free(&a->launcher);
-		return 0;
+	if (launcher_skip(&a->launcher)) {
+		printf("launcher: skipped ([launcher] skip): starting the Mac\n");
+	} else {
+		struct display *d = display_open("Blue", LAUNCHER_WIDTH, LAUNCHER_HEIGHT, false, DISPLAY_SCALE_OWN);
+		if (!d) {
+			fprintf(stderr, "launcher: no window (%s)\n", display_failure());
+			launcher_free(&a->launcher);
+			return -1;
+		}
+		if (!display_has_menu(d)) {
+			fprintf(stderr, "launcher: it needs SDL 2.0.18 or later to draw with\n");
+			display_close(d);
+			launcher_free(&a->launcher);
+			return -1;
+		}
+		enum launcher_result result = launcher_run(&a->launcher, d, LAUNCHER_WIDTH, LAUNCHER_HEIGHT);
+		display_close(d);
+		if (result == LAUNCHER_QUIT) {
+			launcher_free(&a->launcher);
+			return 0;
+		}
 	}
 	struct nk_boot_options opt = {
 		.ram_size = 128u << 20,
@@ -1025,6 +1037,14 @@ static int cmd_disk(int argc, char **argv)
 {
 	if (argc == 2 && strcmp(argv[0], "toc") == 0)
 		return cmd_toc(argv[1]);
+	if (argc == 2 && strcmp(argv[0], "wrap") == 0) {
+		char why[400];
+		if (disk_wrap(argv[1], why, sizeof why)) {
+			fprintf(stderr, "%s: can't wrap it: %s\n", argv[1], why);
+			return 1;
+		}
+		return 0;
+	}
 	if (argc == 3 && strcmp(argv[0], "resize") == 0) {
 		uint64_t size = size_arg(argv[2]);
 		char why[400];
@@ -1048,8 +1068,8 @@ static int cmd_disk(int argc, char **argv)
 		return usage();
 	uint64_t size = size_arg(argv[2]);
 	bool floppy = !extended && floppy_raw_size(size) && size <= 1440u << 10;
-	if (size > DISK_MAX_SIZE || (size < (extended ? HFSPLUS_MIN_SIZE : 1u << 20) && !floppy)) {
-		fprintf(stderr, extended ? "an HFS+ disk's size must be 8M to 128G\n" :
+	if (size > DISK_MAX_SIZE || (size < (extended ? DISK_MIN_HFSPLUS : 1u << 20) && !floppy)) {
+		fprintf(stderr, extended ? "an HFS+ disk's size must be 20M to 128G\n" :
 					   "disk size must be 1M to 128G, or a floppy's (400K, 720K, 800K, 1440K)\n");
 		return 2;
 	}

@@ -78,6 +78,47 @@ int hfs_build(struct hfs_layout *l, struct hfs_entry *entries, unsigned n, uint6
 void hfs_layout_free(struct hfs_layout *l);
 
 /*
+ * The HFS wrapper Mac OS 8.1 to 9 put around an HFS+ volume (Technical Note
+ * TN1150), which they need to start up from it: an HFS volume,
+ * software-locked, whose allocation blocks after its own files, recorded
+ * as its bad blocks, are the HFS+ volume (embedded in it) to Mac OS, and
+ * to a Mac OS without HFS+ a locked, full volume. Its own files are a
+ * System file, whose 'boot' resource the Start Manager runs to mount the
+ * HFS+ volume (that, and a few resources it uses, from the startup System
+ * file's: hfs_wrapper_system()), and an empty Finder; or none, when the
+ * HFS+ volume has no System Folder.
+ *
+ * On a disk of `size` bytes with the HFS+ volume `offset` bytes in,
+ * hfs_wrapper_fit() says how big the HFS+ volume is (whole allocation
+ * blocks of the wrapper's, up to the alternate MDB at the end), or 0 if it
+ * doesn't fit. HFS_WRAPPER_OFFSET leaves room for the wrapper of a disk of
+ * any size up to 128 GB, so that it can be laid out again, the volume
+ * staying where it is, as the disk grows. hfs_wrapper_write() writes it at
+ * `base` in `fd` (the disk's start, or its partition's), but not the boot
+ * blocks: named `name` (a Pascal string), made at `created`, changed at
+ * `now` (Mac OS times), with the System file's resource fork (at most
+ * HFS_WRAPPER_ROOM bytes) if `system_len`. 0 on success.
+ * hfs_wrapper_ours() says whether the wrapper whose MDB is `mdb`, of a
+ * disk (or partition) of `size` bytes, is one hfs_wrapper_write() made,
+ * and where its HFS+ volume is.
+ */
+#define HFS_WRAPPER_OFFSET 0x800000u    /* 8 MB */
+#define HFS_WRAPPER_ROOM 0x10000u
+uint64_t hfs_wrapper_fit(uint64_t size, uint64_t offset);
+int hfs_wrapper_write(int fd, uint64_t base, uint64_t size, uint64_t offset, const uint8_t *name, uint32_t created,
+		      uint32_t now, const uint8_t *system, size_t system_len);
+bool hfs_wrapper_ours(const uint8_t *mdb, uint64_t size, uint64_t *offset);
+
+/*
+ * The wrapper's System file's resource fork, made from the startup System
+ * file's (`system`): its size, or 0. And the boot blocks (1024 bytes),
+ * which Mac OS makes from it too. Of that, it needs only the resource map
+ * and the data of the resources hfs_wrapper_wants().
+ */
+size_t hfs_wrapper_system(const uint8_t *system, size_t len, uint8_t *out, size_t size, uint8_t *boot_blocks);
+bool hfs_wrapper_wants(uint32_t type, int16_t id);
+
+/*
  * The catalog's order of names (Pascal strings' characters): Mac OS's
  * RelString without regard to case, but with regard to diacritical marks.
  */

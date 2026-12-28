@@ -97,9 +97,40 @@ static void test_adb_held(void)
 	CHECK(!adb_key_held(&b, 0x37));
 }
 
+/* The sound keys: not the keyboard's, the Adjustable Keyboard's other device's (address 7, handler 2) */
+static void test_adb_sound_keys(void)
+{
+	struct adb_bus b;
+	uint8_t r[8];
+	adb_init(&b);
+	CHECK_EQ(adb_command(&b, 0x7F, NULL, 0, r), 2);         /* Talk R3 */
+	CHECK(r[0] == 0x67 && r[1] == 2);
+	CHECK_EQ(adb_command(&b, 0x7C, NULL, 0, r), -1);        /* nothing pressed: no answer */
+	adb_key(&b, ADB_KEY_VOLUME_UP, true);
+	adb_key(&b, ADB_KEY_VOLUME_UP, false);
+	adb_key(&b, ADB_KEY_MUTE, true);
+	CHECK_EQ(b.key_count, 0);
+	CHECK_EQ(adb_pending(&b, 1u << 2 | 1u << 3), -1);       /* (Mac OS polls it only if it found it) */
+	CHECK_EQ(adb_pending(&b, 1u << 2 | 1u << 3 | 1u << 7), 7);
+	CHECK_EQ(adb_command(&b, 0x7C, NULL, 0, r), 2);
+	CHECK(r[0] == 0x03 && r[1] == 0x83);
+	CHECK_EQ(adb_command(&b, 0x7C, NULL, 0, r), 2);
+	CHECK(r[0] == 0x01 && r[1] == 0xFF);
+	adb_key(&b, ADB_KEY_VOLUME_DOWN, true);
+	adb_key(&b, 0x00, true);                /* (A, the keyboard's) */
+	CHECK_EQ(adb_command(&b, 0x2C, NULL, 0, r), 2);
+	CHECK(r[0] == 0x00 && r[1] == 0xFF);
+	CHECK_EQ(adb_command(&b, 0x7C, NULL, 0, r), 2);
+	CHECK(r[0] == 0x02 && r[1] == 0xFF);
+	adb_key(&b, ADB_KEY_MUTE, false);
+	CHECK_EQ(adb_command(&b, 0x71, NULL, 0, r), 0);         /* (Flush) */
+	CHECK_EQ(adb_command(&b, 0x7C, NULL, 0, r), -1);
+}
+
 void test_cuda(void)
 {
 	test_adb_held();
+	test_adb_sound_keys();
 	via_init(&via);
 	cuda_init(&cuda, &via);
 	wr(DDRB, CUDA_TIP | CUDA_TACK);

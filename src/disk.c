@@ -2,16 +2,19 @@
 
 #include <errno.h>
 #include <fcntl.h>
+#include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <time.h>
 #include <unistd.h>
 
 #include "be.h"
 #include "dmg.h"
 #include "hfs.h"
 #include "hfsplus.h"
+#include "hfsread.h"
 #include "ndrv.h"
 #include "share.h"
 
@@ -167,6 +170,7 @@ static void read_partition_map(struct disk *d)
 }
 
 static int cd_image(const char *path, struct disk *img, char *why, size_t len);
+static void read_ahead(int fd, uint64_t size, const char *path);
 static void take_image(struct disk *d, struct disk *img);
 
 int disk_open(struct disk *d, struct mem *mem, const char *path, bool read_only, bool cdrom)
@@ -181,6 +185,7 @@ int disk_open(struct disk *d, struct mem *mem, const char *path, bool read_only,
 		}
 		d->fd = -1;
 		take_image(d, &img);
+		read_ahead(d->fd, d->size, path);
 		d->partitions = img.partitions;
 		memcpy(d->part, img.part, sizeof d->part);
 		d->mem = mem;
@@ -237,6 +242,11 @@ int disk_open(struct disk *d, struct mem *mem, const char *path, bool read_only,
 	read_partition_map(d);
 	if (!d->partitions)
 		add_partition(d, 0, d->size, "", 0);
+	for (unsigned p = 0; p < d->partitions && !d->read_only; p++)
+		if (disk_wrapper_refresh(d->fd, d->part[p].offset, d->part[p].size) > 0)
+			printf("disk: %s: its HFS wrapper brought up to date (the System file Mac OS 9 starts up "
+			       "with)\n", path);
+	read_ahead(d->fd, (uint64_t)st.st_size, path);
 	return 0;
 }
 
@@ -291,6 +301,118 @@ void disk_close(struct disk *d)
 	d->cd = NULL;
 }
 
+static int root_name(void *ctx, const struct hfsread_file *f)
+{
+	if (f->id != 2)
+		return 0;
+	snprintf(ctx, HFSREAD_NAME_MAX, "%s", f->name);
+	return 1;
+}
+
+/* Of the System file's resource fork (`fork`, zeroed), what hfs_wrapper_system() needs: 0, or -1 */
+static int read_system(const struct hfsread_volume *v, const struct hfsread_fork *rsrc, uint8_t *fork)
+{
+	uint64_t size = rsrc->size;
+	if (hfsread_read(v, rsrc, 0, fork, 16))
+		return -1;
+	uint32_t data_off = be32(fork), map_off = be32(fork + 4), data_len = be32(fork + 8), map_len = be32(fork + 12);
+	if (data_off > size || data_len > size - data_off || map_off > size || map_len > size - map_off || map_len < 30 ||
+	    hfsread_read(v, rsrc, map_off, fork + map_off, map_len))
+		return -1;
+	const uint8_t *map = fork + map_off;
+	uint32_t types = be16(map + 24);
+	unsigned ntypes = (be16(map + types) + 1u) & 0xFFFFu;
+	for (unsigned t = 0; t < ntypes && types + 2 + 8 * (t + 1) <= map_len; t++) {
+		const uint8_t *e = map + types + 2 + 8 * t;
+		unsigned count = be16(e + 4) + 1u;
+		for (unsigned k = 0; k < count; k++) {
+			uint32_t ref = types + be16(e + 6) + 12 * k;
+			if (ref + 12 > map_len)
+				return -1;
+			if (!hfs_wrapper_wants(be32(e), (int16_t)be16(map + ref)))
+				continue;
+			uint32_t at = be32(map + ref + 4) & 0xFFFFFF;
+			if (at > data_len || data_len - at < 4 ||
+			    hfsread_read(v, rsrc, data_off + at, fork + data_off + at, 4))
+				return -1;
+			uint32_t len = be32(fork + data_off + at);
+			if (len > data_len - at - 4 || hfsread_read(v, rsrc, data_off + at + 4, fork + data_off + at + 4, len))
+				return -1;
+		}
+	}
+	return 0;
+}
+
+/*
+ * Writes the HFS wrapper (Blue's: hfs.h) of the HFS+ volume `at` bytes into
+ * the disk or partition of `size` bytes at `base`: named as the volume is,
+ * with the System file its blessed System Folder's calls for. Unless
+ * `force`, only if that's not what the wrapper whose MDB is `mdb` has.
+ * Returns 1 if it wrote it, 0 if not, -1 if it can't.
+ */
+static int wrapper_update(int fd, uint64_t base, uint64_t size, uint64_t at, const uint8_t *mdb, bool force,
+			  int64_t now)
+{
+	uint64_t volume = hfs_wrapper_fit(size, at);
+	struct hfsread_volume v;
+	char name[HFSREAD_NAME_MAX] = "";
+	uint8_t pname[1 + HFS_MAX_NAME + 1];
+	if (!volume || hfsread_open(&v, fd, base + at, volume))
+		return -1;
+	hfsread_walk(&v, root_name, name);
+	size_t n = hfs_from_utf8(name, pname + 1, HFS_MAX_NAME + 1);
+	if (!n || n > HFS_MAX_NAME)
+		return -1;
+	pname[0] = (uint8_t)n;
+
+	static uint8_t stub[HFS_WRAPPER_ROOM], now_there[HFS_WRAPPER_ROOM];
+	uint8_t boot[1024], boot_there[1024];
+	size_t len = 0;
+	struct hfsread_file f;
+	if (v.blessed && hfsread_lookup(&v, v.blessed, "System", &f) == 1 && !f.folder && f.rsrc.size >= 16 &&
+	    f.rsrc.size <= 64u << 20) {
+		uint8_t *fork = calloc(1, (size_t)f.rsrc.size);
+		if (fork && !read_system(&v, &f.rsrc, fork))
+			len = hfs_wrapper_system(fork, (size_t)f.rsrc.size, stub, sizeof stub, boot);
+		free(fork);
+	}
+	/* boot blocks, if there are none (Mac OS's, from the System file, as it writes them) */
+	if (len && (pread(fd, boot_there, 2, (off_t)base) != 2 || be16(boot_there) != 0x4C4B) &&
+	    pwrite(fd, boot, sizeof boot, (off_t)base) != (ssize_t)sizeof boot)
+		return -1;
+	if (!force && mdb && be16(mdb + 12) == (len ? 2 : 0) && !memcmp(mdb + 36, pname, 1u + n)) {
+		uint64_t room = base + (uint64_t)be16(mdb + 28) * 512 + 2ull * be32(mdb + 20);
+		if (!len || (pread(fd, now_there, len, (off_t)room) == (ssize_t)len && !memcmp(now_there, stub, len)))
+			return 0;
+	}
+	uint32_t created = mdb ? be32(mdb + 2) : hfs_mac_time(now);
+	return hfs_wrapper_write(fd, base, size, at, pname, created, hfs_mac_time(now), stub, len) ? -1 : 1;
+}
+
+int disk_wrapper_refresh(int fd, uint64_t base, uint64_t size)
+{
+	uint8_t mdb[512];
+	uint64_t at;
+	if (pread(fd, mdb, sizeof mdb, (off_t)(base + 1024)) != (ssize_t)sizeof mdb || !hfs_wrapper_ours(mdb, size, &at))
+		return 0;
+	return wrapper_update(fd, base, size, at, mdb, false, hfs_unix_now());
+}
+
+/* An HFS+ volume in an HFS wrapper, as Mac OS 9 makes them, and starts up from (hfs.h) */
+static int format_wrapped(int fd, uint64_t size, const char *name)
+{
+	uint8_t pname[1 + HFS_MAX_NAME + 1];
+	size_t n = hfs_from_utf8(name, pname + 1, HFS_MAX_NAME + 1);
+	uint64_t volume = hfs_wrapper_fit(size, HFS_WRAPPER_OFFSET);
+	if (!n || n > HFS_MAX_NAME || !volume)
+		return -1;
+	pname[0] = (uint8_t)n;
+	int64_t now = hfs_unix_now();
+	return hfsplus_format(fd, HFS_WRAPPER_OFFSET, volume, name, now) ||
+	       hfs_wrapper_write(fd, 0, size, HFS_WRAPPER_OFFSET, pname, hfs_mac_time(now), hfs_mac_time(now), NULL, 0) ?
+		       -1 : 0;
+}
+
 int disk_create(const char *path, uint64_t size, const char *volume_name, bool extended)
 {
 	int fd = open(path, O_WRONLY | O_CREAT | O_EXCL, 0644);
@@ -302,7 +424,7 @@ int disk_create(const char *path, uint64_t size, const char *volume_name, bool e
 	int err = ftruncate(fd, (off_t)size);
 	if (err)
 		fprintf(stderr, "%s: %s\n", path, strerror(errno));
-	else if (extended && (err = hfsplus_format(fd, size, volume_name, hfs_unix_now())))
+	else if (extended && (err = format_wrapped(fd, size, volume_name)))
 		fprintf(stderr, "%s: cannot make an HFS+ volume of this size and name\n", path);
 	else if (!extended && (err = hfs_format(fd, size, volume_name, hfs_mac_time_now(), NULL, 0)))
 		fprintf(stderr, "%s: cannot make an HFS volume of this size and name\n", path);
@@ -419,19 +541,41 @@ int disk_grow(const char *path, uint64_t size, bool check_only, char *why, size_
 		free(map);
 		return grow_fail(fd, why, len, "it can't be read");
 	}
+	/*
+	 * An HFS+ volume in Blue's HFS wrapper (hfs.h) grows, and the wrapper is laid out again for the new
+	 * size, the volume staying where it is
+	 */
+	uint64_t at = 0, hp_old = vol_old, hp_new = vol_new;
+	uint8_t wrapper[512];
 	if (be16(b) == 0x4244) {                /* 'BD': HFS */
-		free(map);
-		return grow_fail(fd, why, len, be16(b + 0x7C) == 0x482B ?
-				 "its volume is Mac OS Extended inside an HFS wrapper (as Mac OS 9 makes them), "
-				 "whose allocation blocks can't grow in number" :
-				 "its volume is Mac OS Standard (HFS), which has as many allocation blocks as it ever can");
+		if (be16(b + 0x7C) != 0x482B) {
+			free(map);
+			return grow_fail(fd, why, len, "its volume is Mac OS Standard (HFS), which has as many allocation "
+					 "blocks as it ever can");
+		}
+		if (!hfs_wrapper_ours(b, vol_old, &at)) {
+			free(map);
+			return grow_fail(fd, why, len, "its volume is Mac OS Extended inside an HFS wrapper made by Mac OS "
+					 "(its Drive Setup), which Blue doesn't lay out again");
+		}
+		memcpy(wrapper, b, sizeof wrapper);
+		hp_old = hfs_wrapper_fit(vol_old, at);
+		hp_new = hfs_wrapper_fit(vol_new, at);
+		if (!hp_new) {
+			free(map);
+			return grow_fail(fd, why, len, "its volume's HFS wrapper has no room for that size");
+		}
+		if (pread(fd, b, sizeof b, (off_t)(offset + at + 1024)) != (ssize_t)sizeof b) {
+			free(map);
+			return grow_fail(fd, why, len, "it can't be read");
+		}
 	}
 	if (be16(b) != 0x482B && be16(b) != 0x4858) {
 		free(map);
 		return grow_fail(fd, why, len, "its volume isn't one Blue knows: only Mac OS Extended (HFS+) grows");
 	}
 	int64_t now = hfs_unix_now();
-	int bad = hfsplus_grow(fd, offset, vol_old, vol_new, true, now, why, len);
+	int bad = hfsplus_grow(fd, offset + at, hp_old, hp_new, true, now, why, len);
 	if (bad || check_only) {
 		free(map);
 		close(fd);
@@ -472,13 +616,122 @@ int disk_grow(const char *path, uint64_t size, bool check_only, char *why, size_
 		if (rc)
 			snprintf(why, len, "its partition map can't be written");
 	}
+	static const uint8_t zero[512];
+	if (!rc && at && pwrite(fd, zero, sizeof zero, (off_t)(offset + vol_old - 1024)) != (ssize_t)sizeof zero) {
+		snprintf(why, len, "it can't be written");      /* (the wrapper's old alternate MDB goes) */
+		rc = -1;
+	}
 	if (!rc)
-		rc = hfsplus_grow(fd, offset, vol_old, vol_new, false, now, why, len);
+		rc = hfsplus_grow(fd, offset + at, hp_old, hp_new, false, now, why, len);
+	if (!rc && at && wrapper_update(fd, offset, vol_new, at, wrapper, true, now) < 0) {
+		snprintf(why, len, "its volume's HFS wrapper can't be written");
+		rc = -1;
+	}
 	if (!rc && fsync(fd)) {
 		snprintf(why, len, "it can't be written: %s", strerror(errno));
 		rc = -1;
 	}
 	close(fd);
+	return rc;
+}
+
+/* Copies `len` bytes from `in` at `from` to `out` at `to`, leaving holes for zeros */
+static int copy_sparse(int in, uint64_t from, int out, uint64_t to, uint64_t len)
+{
+	enum { CHUNK = 1 << 20 };
+	static const uint8_t zero[64 * 1024];
+	uint8_t *buf = malloc(CHUNK);
+	int rc = buf ? 0 : -1;
+	for (uint64_t at = 0; !rc && at < len; at += CHUNK) {
+		size_t n = len - at < CHUNK ? (size_t)(len - at) : CHUNK;
+		if (pread(in, buf, n, (off_t)(from + at)) != (ssize_t)n) {
+			rc = -1;
+			break;
+		}
+		bool empty = true;
+		for (size_t k = 0; empty && k < n; k += sizeof zero)
+			empty = !memcmp(buf + k, zero, n - k < sizeof zero ? n - k : sizeof zero);
+		if (!empty && pwrite(out, buf, n, (off_t)(to + at)) != (ssize_t)n)
+			rc = -1;
+	}
+	free(buf);
+	return rc;
+}
+
+int disk_wrap(const char *path, char *why, size_t len)
+{
+	int fd = open(path, O_RDONLY);
+	if (fd < 0) {
+		snprintf(why, len, "it can't be opened: %s", strerror(errno));
+		return -1;
+	}
+	struct stat st;
+	uint8_t vh[512];
+	if (fstat(fd, &st) || st.st_size < 4096 || pread(fd, vh, sizeof vh, 1024) != (ssize_t)sizeof vh)
+		return grow_fail(fd, why, len, "it isn't a disk image Blue knows");
+	if (be16(vh) == 0x4244 && be16(vh + 0x7C) == 0x482B)
+		return grow_fail(fd, why, len, "its volume is in an HFS wrapper already");
+	if (be16(vh) != 0x482B)
+		return grow_fail(fd, why, len, "it isn't a disk image of one Mac OS Extended (HFS+) volume");
+	uint64_t old = (uint64_t)st.st_size & ~(uint64_t)511, size = old + HFS_WRAPPER_OFFSET;
+	uint32_t bs = be32(vh + 40);
+	while (size <= DISK_MAX_SIZE && hfs_wrapper_fit(size, HFS_WRAPPER_OFFSET) < old + bs)
+		size += 4096;
+	if (size > DISK_MAX_SIZE)
+		return grow_fail(fd, why, len, "it's too big to grow by its wrapper");
+	uint64_t volume = hfs_wrapper_fit(size, HFS_WRAPPER_OFFSET);
+
+	struct hfsread_volume v;
+	if (hfsread_open(&v, fd, 0, old))
+		return grow_fail(fd, why, len, "its volume is damaged");
+	if ((be32(vh + 4) & 0x0900) != 0x0100)  /* (unmounted cleanly, not inconsistent: as hfsplus_grow() wants) */
+		return grow_fail(fd, why, len, "its volume wasn't put away cleanly: start Mac OS with it, and shut "
+				 "down, first");
+
+	/* a new image beside it, which takes its place once it's all there */
+	char tmp[4096];
+	snprintf(tmp, sizeof tmp, "%s.wrapping", path);
+	int out = open(tmp, O_RDWR | O_CREAT | O_TRUNC, st.st_mode & 0777);
+	if (out < 0) {
+		snprintf(why, len, "%s can't be made: %s", tmp, strerror(errno));
+		close(fd);
+		return -1;
+	}
+	int rc = 0;
+	uint8_t boot[1024];
+	if (ftruncate(out, (off_t)size) || copy_sparse(fd, 0, out, HFS_WRAPPER_OFFSET, old) ||
+	    pread(fd, boot, sizeof boot, 0) != (ssize_t)sizeof boot) {
+		snprintf(why, len, "it can't be copied: %s", strerror(errno));
+		rc = -1;
+	}
+	close(fd);
+
+	/* the alternate volume header (missing on some), then the volume grown to fill its wrapper */
+	static const uint8_t zero[1024];
+	int64_t now = hfs_unix_now();
+	if (!rc && (pwrite(out, vh, sizeof vh, (off_t)(HFS_WRAPPER_OFFSET + old - 1024)) != (ssize_t)sizeof vh ||
+		    pwrite(out, boot, sizeof boot, 0) != (ssize_t)sizeof boot ||
+		    pwrite(out, zero, sizeof zero, HFS_WRAPPER_OFFSET) != (ssize_t)sizeof zero)) {
+		snprintf(why, len, "it can't be written: %s", strerror(errno));
+		rc = -1;
+	}
+	if (!rc)
+		rc = hfsplus_grow(out, HFS_WRAPPER_OFFSET, old, volume, false, now, why, len);
+	if (!rc && wrapper_update(out, 0, size, HFS_WRAPPER_OFFSET, NULL, true, now) < 0) {
+		snprintf(why, len, "its volume's HFS wrapper can't be written");
+		rc = -1;
+	}
+	if (!rc && fsync(out)) {
+		snprintf(why, len, "it can't be written: %s", strerror(errno));
+		rc = -1;
+	}
+	close(out);
+	if (!rc && rename(tmp, path)) {
+		snprintf(why, len, "it can't be replaced: %s", strerror(errno));
+		rc = -1;
+	}
+	if (rc)
+		unlink(tmp);
 	return rc;
 }
 
@@ -653,7 +906,11 @@ static int32_t transfer(struct disk *d, uint32_t pb, bool write)
 	uint64_t at = p->offset + pos;
 	if (!write)
 		mem_invalidate(m, buf, count);  /* reads may load code over translated code */
+	struct timespec t0, t1;
+	clock_gettime(CLOCK_MONOTONIC, &t0);
 	ssize_t n = write ? write_at(d, mem_ptr(m, buf), count, at) : read_at(d, mem_ptr(m, buf), count, at);
+	clock_gettime(CLOCK_MONOTONIC, &t1);
+	d->io_ns += (uint64_t)((t1.tv_sec - t0.tv_sec) * 1000000000LL + (t1.tv_nsec - t0.tv_nsec));
 	if (n != (ssize_t)count) {
 		fprintf(stderr, "%s: %s error at %llu\n", d->path, write ? "write" : "read", (unsigned long long)at);
 		return IO_ERR;
@@ -1109,6 +1366,7 @@ int disk_insert(struct disk *d, const char *path, char *why, size_t len)
 			return -1;
 		disk_eject(d);
 		take_image(d, &img);
+		read_ahead(d->fd, d->size, path);
 		d->media_parts = img.partitions < d->partitions ? img.partitions : d->partitions;
 		for (unsigned k = 0; k < d->partitions; k++) {
 			struct disk_partition *p = &d->part[k], *q = &img.part[k];
@@ -1176,6 +1434,192 @@ void disk_flush(struct disk *d)
 	d->dirty = false;
 	if (!d->read_only)
 		fsync(d->fd);
+}
+
+/*
+ * fsync() in the background: on a slow drive (a USB stick) it can take a
+ * second or more, which the Mac would spend stopped. One thread does them in
+ * turn, each on a copy of the file descriptor; a file already waiting its
+ * turn isn't queued again (its fsync, still to come, takes what's written
+ * since). Closing an image still waits for its own (disk_close()).
+ */
+#define SYNC_QUEUE 8
+
+static struct {
+	pthread_mutex_t lock;
+	pthread_cond_t wake;
+	bool started;
+	unsigned n;
+	struct {
+		int fd;
+		dev_t dev;
+		ino_t ino;
+	} queue[SYNC_QUEUE];
+} syncer = { PTHREAD_MUTEX_INITIALIZER, PTHREAD_COND_INITIALIZER, false, 0, { { 0 } } };
+
+static void *syncer_main(void *arg)
+{
+	(void)arg;
+	pthread_mutex_lock(&syncer.lock);
+	for (;;) {
+		while (!syncer.n)
+			pthread_cond_wait(&syncer.wake, &syncer.lock);
+		int fd = syncer.queue[0].fd;
+		memmove(syncer.queue, syncer.queue + 1, --syncer.n * sizeof *syncer.queue);
+		pthread_mutex_unlock(&syncer.lock);
+		fsync(fd);
+		close(fd);
+		pthread_mutex_lock(&syncer.lock);
+	}
+	return NULL;
+}
+
+/* Whether fd's fsync is queued (or was already): false, try again later */
+static bool sync_later(int fd)
+{
+	struct stat st;
+	if (fstat(fd, &st))
+		return false;
+	bool queued = false;
+	pthread_mutex_lock(&syncer.lock);
+	if (!syncer.started) {
+		pthread_t t;
+		syncer.started = pthread_create(&t, NULL, syncer_main, NULL) == 0;
+		if (syncer.started)
+			pthread_detach(t);
+	}
+	for (unsigned k = 0; k < syncer.n && !queued; k++)
+		queued = syncer.queue[k].dev == st.st_dev && syncer.queue[k].ino == st.st_ino;
+	if (!queued && syncer.started && syncer.n < SYNC_QUEUE) {
+		int copy = dup(fd);
+		if (copy >= 0) {
+			syncer.queue[syncer.n].fd = copy;
+			syncer.queue[syncer.n].dev = st.st_dev;
+			syncer.queue[syncer.n].ino = st.st_ino;
+			syncer.n++;
+			queued = true;
+			pthread_cond_signal(&syncer.wake);
+		}
+	}
+	pthread_mutex_unlock(&syncer.lock);
+	return queued;
+}
+
+/* A second after the Mac last wrote: what it wrote goes to the drive, in the background */
+static void flush_later(struct disk *d)
+{
+	if (d->image.kind == FLOPPY_DC42 || d->read_only) {
+		disk_flush(d);
+		return;
+	}
+	if (d->fd < 0 || sync_later(d->fd))
+		d->dirty = false;
+}
+
+/*
+ * BLUE_READ_AHEAD=1 (Blue's bootable images have it): a disk or CD image is
+ * read through once in the background as it's attached, when it fits in half
+ * the memory that's free, so that Mac OS's reads come from memory rather than
+ * a USB stick, slow at reading a little here and there. (Linux: elsewhere the
+ * memory free isn't known)
+ */
+#ifdef __linux__
+static uint64_t memory_available(void)
+{
+	FILE *f = fopen("/proc/meminfo", "r");
+	char line[128];
+	unsigned long long kb = 0;
+	while (f && fgets(line, sizeof line, f))
+		if (sscanf(line, "MemAvailable: %llu kB", &kb) == 1)
+			break;
+	if (f)
+		fclose(f);
+	return (uint64_t)kb * 1024;
+}
+
+struct read_ahead {
+	int fd;
+	uint64_t size;
+	char name[256];
+};
+
+static void *read_ahead_main(void *arg)
+{
+	struct read_ahead *r = arg;
+	enum { CHUNK = 4 << 20 };
+	char *buf = malloc(CHUNK);
+	struct timespec t0, t1;
+	clock_gettime(CLOCK_MONOTONIC, &t0);
+	uint64_t at = 0;
+	ssize_t n = 0;
+	while (buf && at < r->size && (n = pread(r->fd, buf, CHUNK, (off_t)at)) > 0)
+		at += (uint64_t)n;
+	clock_gettime(CLOCK_MONOTONIC, &t1);
+	double s = (double)(t1.tv_sec - t0.tv_sec) + (double)(t1.tv_nsec - t0.tv_nsec) * 1e-9;
+	printf("disk: %s read ahead: %llu MB in %.1f s\n", r->name, (unsigned long long)(at >> 20), s);
+	fflush(stdout);
+	free(buf);
+	close(r->fd);
+	free(r);
+	return NULL;
+}
+#endif
+
+static void read_ahead(int fd, uint64_t size, const char *path)
+{
+#ifdef __linux__
+	const char *on = getenv("BLUE_READ_AHEAD");
+	if (!on || !*on || !strcmp(on, "0") || fd < 0 || !size)
+		return;
+	/* (each file once: an image is opened again as the launcher looks at it, and as the Mac restarts) */
+	static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
+	static struct {
+		dev_t dev;
+		ino_t ino;
+	} done[16];
+	static unsigned ndone, next;
+	struct stat st;
+	bool seen = false;
+	if (fstat(fd, &st))
+		return;
+	pthread_mutex_lock(&lock);
+	for (unsigned k = 0; k < ndone && !seen; k++)
+		seen = done[k].dev == st.st_dev && done[k].ino == st.st_ino;
+	if (!seen) {
+		done[next].dev = st.st_dev;
+		done[next].ino = st.st_ino;
+		next = (next + 1) % 16;
+		ndone = ndone < 16 ? ndone + 1 : 16;
+	}
+	pthread_mutex_unlock(&lock);
+	if (seen)
+		return;
+	const char *slash = strrchr(path, '/');
+	uint64_t free_memory = memory_available();
+	if (size > free_memory / 2) {
+		printf("disk: %s isn't read ahead: %llu MB, with %llu MB of memory free\n", slash ? slash + 1 : path,
+		       (unsigned long long)(size >> 20), (unsigned long long)(free_memory >> 20));
+		return;
+	}
+	struct read_ahead *r = calloc(1, sizeof *r);
+	pthread_t t;
+	if (!r || (r->fd = dup(fd)) < 0) {
+		free(r);
+		return;
+	}
+	r->size = size;
+	snprintf(r->name, sizeof r->name, "%s", slash ? slash + 1 : path);
+	if (pthread_create(&t, NULL, read_ahead_main, r)) {
+		close(r->fd);
+		free(r);
+		return;
+	}
+	pthread_detach(t);
+#else
+	(void)fd;
+	(void)size;
+	(void)path;
+#endif
 }
 
 void disk_eject(struct disk *d)
@@ -1354,7 +1798,7 @@ static void media_poll(struct disk *d, struct ndrv_call *c, uint32_t timebase_hz
 			       d->part[0].drive_num, (int)app, (const char *)mem_ptr(d->mem, LM_CUR_AP_NAME + 1));
 	}
 	if (d->dirty && c->tb - d->written_tb >= timebase_hz)
-		disk_flush(d);
+		flush_later(d);
 }
 
 /*

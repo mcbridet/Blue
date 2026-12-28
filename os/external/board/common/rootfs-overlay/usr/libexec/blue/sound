@@ -1,0 +1,24 @@
+#!/bin/sh
+# Sound: the cards' output volumes all the way up and on, so that Mac OS's volume (the Sound control panel, the
+# control strip, the keyboard's keys) is the only one, as on a Mac. alsactl's defaults leave some at -20 dB or off.
+# Only the outputs: an input's playback volume (Mic, Line, CD) would play it through the speakers.
+
+alsactl init > /dev/null 2>&1
+for c in /proc/asound/card[0-9]*; do
+	[ -d "$c" ] || continue
+	n=${c##*card}
+	amixer -c "$n" scontrols | sed -n "s/^Simple mixer control '\(.*\)',\([0-9]*\)$/\1,\2/p" | while IFS= read -r ctl; do
+		case ${ctl%,*} in
+		Master | PCM | Front | Surround | Center | LFE | Side | Speaker* | 'Bass Speaker' | Headphone* | 'Line Out' | \
+			IEC958*) ;;
+		*) continue ;;
+		esac
+		caps=$(amixer -c "$n" sget "$ctl" | sed -n 's/^  Capabilities: //p')
+		case " $caps " in
+		*" pvolume "*) amixer -q -c "$n" sset "$ctl" 100% ;;
+		esac
+		case " $caps " in
+		*" pswitch "*) amixer -q -c "$n" sset "$ctl" unmute ;;
+		esac
+	done
+done

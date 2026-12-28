@@ -1,0 +1,54 @@
+#!/bin/sh
+# A drive plugged in, or there as the system started: mounted under /mnt by its name, where Blue's file browser
+# shows it, read-only if it's inside the computer (so that its own disks are left as they were). udev's (see
+# 90-blue-drives.rules), with the device's ID_FS_TYPE and ID_FS_LABEL:
+#
+#   drive add|remove NAME           (sdb1, mmcblk1p1 ...)
+
+name=$2
+record=/run/blue/drive-$name
+
+case $1 in
+add)
+	if [ -e "/sys/class/block/$name/partition" ]; then
+		disk=$(basename "$(dirname "$(readlink -f "/sys/class/block/$name")")")
+	else
+		disk=$name
+	fi
+	[ "$disk" = "$(cat /run/blue/boot-disk 2> /dev/null)" ] && exit 0
+	type=$ID_FS_TYPE
+	opts=noatime
+	case $type in
+	vfat) opts=$opts,utf8,shortname=mixed ;;
+	ntfs) type=ntfs3 ;;
+	exfat | ext2 | ext3 | ext4 | hfsplus | hfs | btrfs | xfs) ;;
+	iso9660 | udf) opts=$opts,ro ;;
+	*) exit 0 ;;
+	esac
+	case $disk in
+	mmcblk*) ;;
+	*) [ "$(cat "/sys/block/$disk/removable" 2> /dev/null)" = 1 ] || [ "$ID_BUS" = usb ] || opts=$opts,ro ;;
+	esac
+	label=$(echo "${ID_FS_LABEL:-$name}" | tr '/' '_')
+	dir=/mnt/$label
+	n=2
+	while [ -e "$dir" ]; do
+		dir="/mnt/$label $n"
+		n=$((n + 1))
+	done
+	mkdir -p "$dir"
+	if mount -t "$type" -o "$opts" "/dev/$name" "$dir" || mount -t "$type" -o "$opts,ro" "/dev/$name" "$dir"; then
+		echo "$dir" > "$record"
+	else
+		rmdir "$dir"
+	fi
+	;;
+remove)
+	[ -e "$record" ] || exit 0
+	dir=$(cat "$record")
+	umount -l "$dir"
+	rmdir "$dir"
+	rm -f "$record"
+	;;
+esac
+exit 0

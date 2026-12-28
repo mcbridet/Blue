@@ -1,0 +1,62 @@
+#!/bin/sh
+# The BLUE drive: the third partition of the disk the system started from, exFAT so that Macs and PCs can put CD
+# images on it too, mounted at /mnt/BLUE. Blue keeps its settings, disks and prints in its "blue" folder.
+#
+# The image has a small one, whatever the size of the stick it's written to, so at the first start it's grown to
+# fill the disk. exFAT can't be grown, so it's a new file system in the bigger partition: only while the drive is
+# still empty, as the image left it (or as a Mac or PC that looked at it did).
+
+exec >> /run/blue/data.log 2>&1
+
+# The disk the system started from: the root file system's (/run/blue/boot-disk, for the drives udev mounts)
+mm=$(awk '$5 == "/" { print $3; exit }' /proc/self/mountinfo)
+part=$(readlink -f "/sys/dev/block/$mm")
+disk=$(basename "$(dirname "$part")")
+echo "$disk" > /run/blue/boot-disk
+data=
+for p in "/sys/block/$disk/$disk"*; do
+	[ "$(cat "$p/partition" 2> /dev/null)" = 3 ] && data=$(basename "$p")
+done
+if [ -z "$data" ]; then
+	echo "data: no third partition on $disk"
+	exit 0
+fi
+dev=/dev/$data
+
+# Nothing in it but what a Mac, a PC or this leaves on a drive
+empty() {
+	mkdir -p /run/blue/probe
+	mount -t exfat -o ro "$dev" /run/blue/probe || return 1
+	n=$(ls -A /run/blue/probe | grep -v -x -e 'System Volume Information' -e '.Spotlight-V100' -e '.fseventsd' \
+		-e '.Trashes' -e '._.Trashes' -e '.TemporaryItems' -e '.DS_Store' -e '._.DS_Store' -e 'README.txt' | wc -l)
+	umount /run/blue/probe
+	[ "$n" = 0 ]
+}
+
+grow() {
+	echo "data: growing $dev to the end of $disk"
+	if sfdisk --dump "/dev/$disk" | grep -q '^label: gpt'; then
+		sfdisk --no-reread --no-tell-kernel --relocate gpt-bak-std "/dev/$disk" || return
+	fi
+	echo ", +" | sfdisk --no-reread --no-tell-kernel -N 3 "/dev/$disk" || return
+	partx -u --nr 3 "/dev/$disk" || return
+	mkfs.exfat -L BLUE "$dev"
+}
+
+disk_size=$(cat "/sys/block/$disk/size")
+end=$(($(cat "/sys/block/$disk/$data/start") + $(cat "/sys/block/$disk/$data/size")))
+# (256 MB or more to gain)
+if [ $((disk_size - end)) -ge 524288 ] && empty; then
+	grow
+fi
+
+fsck.exfat -p "$dev"
+mkdir -p /mnt/BLUE
+if ! mount -t exfat -o noatime,errors=remount-ro "$dev" /mnt/BLUE; then
+	rmdir /mnt/BLUE
+	exit 0
+fi
+mkdir -p /mnt/BLUE/blue
+[ -e /mnt/BLUE/README.txt ] || cp /usr/share/blue/README.txt /mnt/BLUE/
+sync
+exit 0

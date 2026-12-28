@@ -151,7 +151,7 @@ static bool bit(const uint8_t *map, uint32_t block)
 	return map[block / 8] & (0x80u >> (block % 8));
 }
 
-int hfsplus_format(int fd, uint64_t size, const char *name, int64_t unix_time)
+int hfsplus_format(int fd, uint64_t offset, uint64_t size, const char *name, int64_t unix_time)
 {
 	uint8_t roman[HFS_MAX_NAME + 1];
 	size_t n = hfs_from_utf8(name, roman, sizeof roman);
@@ -210,9 +210,10 @@ int hfsplus_format(int fd, uint64_t size, const char *name, int64_t unix_time)
 	put_fork(vh + VH_EXTENTS, ext_len, (uint32_t)ext_len, ext_start, ext_blocks);
 	put_fork(vh + VH_CATALOG, cat_len, (uint32_t)cat_len, cat_start, cat_blocks);
 
-	if (!write_at(fd, head, sizeof head, 0) && !write_at(fd, map, alloc_len, BLOCK) &&
-	    !write_at(fd, ext, ext_len, (uint64_t)ext_start * BLOCK) &&
-	    !write_at(fd, cat, cat_len, (uint64_t)cat_start * BLOCK) && !write_at(fd, vh, VH_SIZE, size - VH_OFFSET))
+	if (!write_at(fd, head, sizeof head, offset) && !write_at(fd, map, alloc_len, offset + BLOCK) &&
+	    !write_at(fd, ext, ext_len, offset + (uint64_t)ext_start * BLOCK) &&
+	    !write_at(fd, cat, cat_len, offset + (uint64_t)cat_start * BLOCK) &&
+	    !write_at(fd, vh, VH_SIZE, offset + size - VH_OFFSET))
 		rc = 0;
 out:
 	free(map);

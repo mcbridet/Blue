@@ -30,6 +30,8 @@ struct gpu_target;
  */
 struct gpu *gpu_open(bool allow_software);
 
+/* Whether gpu_open() must wait until the window has the screen: there's no window system (gl_no_window_system()) */
+bool gpu_after_window(void);
 /* Waits for that; false (with the reason in *why, if why isn't NULL) if the GPU can't be used */
 bool gpu_ready(struct gpu *g, const char **why);
 

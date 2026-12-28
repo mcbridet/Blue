@@ -6,6 +6,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 
 /*
  * Both platforms' code is built everywhere (it only uses what it loads), and
@@ -34,6 +35,18 @@ bool gl_software_renderer(const char *renderer)
 		if (strstr(renderer, software[k]))
 			return true;
 	return false;
+}
+
+bool gl_no_window_system(void)
+{
+#ifdef __APPLE__
+	return false;
+#else
+	const char *driver = getenv("SDL_VIDEODRIVER"), *x = getenv("DISPLAY"), *wayland = getenv("WAYLAND_DISPLAY");
+	if (driver && driver[0])
+		return strcasecmp(driver, "kmsdrm") == 0;
+	return !(x && x[0]) && !(wayland && wayland[0]);
+#endif
 }
 
 /* Loads GL_FUNCTIONS with `lookup` ("glEnable" and so on); false naming the first one missing */
@@ -426,14 +439,20 @@ static bool egl_open(struct gl *gl, bool allow_software, char *why, size_t why_s
 	 * Displays with no window system: Mesa's surfaceless one, each device
 	 * (NVIDIA's driver has those), then the default one. The client
 	 * extensions (NULL without EGL 1.5 or EGL_EXT_client_extensions) say
-	 * which platforms there are.
+	 * which platforms there are. Where there's no window system at all and
+	 * the window is the screen (SDL's KMS/DRM, as on Blue's bootable
+	 * images), only the surfaceless one, which opens render nodes alone: a
+	 * device's or the default display can open the GPU's primary node, and
+	 * with it the screen, before the window does (software OpenGL draws to
+	 * the screen through it), and then the window can't have the screen.
 	 */
 	const char *client = e->QueryString(NULL, EGL_EXTENSIONS);
 	*(void **)&e->GetPlatformDisplay = dlsym(lib, "eglGetPlatformDisplay");
 	if (has_extension(client, "EGL_EXT_platform_base"))
 		*(void **)&e->GetPlatformDisplayEXT = egl_proc(e, "eglGetPlatformDisplayEXT");
 	bool platforms = e->GetPlatformDisplay || e->GetPlatformDisplayEXT;
-	if (platforms && has_extension(client, "EGL_EXT_platform_device") &&
+	bool screen_only = gl_no_window_system();
+	if (!screen_only && platforms && has_extension(client, "EGL_EXT_platform_device") &&
 	    (has_extension(client, "EGL_EXT_device_enumeration") || has_extension(client, "EGL_EXT_device_base")))
 		*(void **)&e->QueryDevicesEXT = egl_proc(e, "eglQueryDevicesEXT");
 	enum { MAX_DEVICES = 8 };
@@ -446,10 +465,13 @@ static bool egl_open(struct gl *gl, bool allow_software, char *why, size_t why_s
 	if (e->QueryDevicesEXT && e->QueryDevicesEXT(MAX_DEVICES, devices, &devices_n))
 		for (EGLint k = 0; k < devices_n && k < MAX_DEVICES; k++)
 			displays[n++] = (struct egl_display){ EGL_PLATFORM_DEVICE_EXT, devices[k] };
-	displays[n++] = (struct egl_display){ 0, NULL };
+	if (!screen_only)
+		displays[n++] = (struct egl_display){ 0, NULL };
 
 	/* The first hardware renderer; else, if allowed, the first software one */
 	int reached = -1, software = -1;
+	if (!n)
+		say(why, why_size, "EGL has no surfaceless platform, which is all there is with no window system");
 	for (int k = 0; k < n; k++) {
 		char reason[160];
 		int got = egl_try(e, gl, &displays[k], client, reason, sizeof reason);

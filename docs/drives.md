@@ -50,7 +50,8 @@ The floppy drive (`--floppy`) and the CD-ROM drives (`--cdrom`) take disc
 images that come and go while Mac OS runs, mainly to install software that
 came on floppies or on several CDs. Mac OS ejects a disc as on any Mac: Put
 Away or dragging it to the Trash, Eject in the Finder's Special menu, an
-installer's own eject, an Initialize dialog's Eject. The drive is then
+installer's own eject, an Initialize dialog's Eject, a keyboard's eject key
+([window.md](window.md#keyboard-and-mouse)). The drive is then
 empty, and Blue says so (`cdrom: Mac OS ejected ut.iso`). To put an image
 in, drop it on the window: one of a floppy's size (2880K or less; a
 compressed image's unpacked) goes in the floppy drive, any other (and any
@@ -98,7 +99,7 @@ disks): in a window or real time only for a second empty CD-ROM drive, say,
 as there's one of each anyway. Input scripts have `floppy insert FILE` and
 `cdrom insert FILE` (the rest of the line), `floppy eject` and `cdrom
 eject` (the first CD-ROM drive whose disc Mac OS isn't using), which follow
-the same rules.
+the same rules, and `eject`, the eject key.
 
 CD-ROM drives answer as CD-ROM drives (see [CDs: audio and cue sheets](#cds-audio-and-cue-sheets)
 below), and the swappable ones say their disc is ejectable. As in an iMac,

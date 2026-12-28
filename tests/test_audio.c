@@ -2,8 +2,9 @@
  * The host sound queue's pace: frames resampled to play a little faster or
  * slower so that the queue stays near its goal when the device's clock
  * drifts from the guest's, or a stall left it fuller, without running dry
- * or overflowing (audio.c).
+ * or overflowing (audio.c); and the crossover for two 2-way speakers.
  */
+#include <math.h>
 #include <string.h>
 
 #include "../src/audio.h"
@@ -58,8 +59,44 @@ static void run(double drift, double seconds, double settle, unsigned queued, un
 	*end = p.level;
 }
 
+/*
+ * The crossover (two 2-way speakers): a second of a sine of `hz` on the left
+ * (the right silent) split at 2500 Hz; each of the 4 channels' level (RMS)
+ * over its last half.
+ */
+static void split_sine(double hz, double rms[4])
+{
+	static uint8_t sine[RATE * 4], split[RATE * 8];
+	for (unsigned k = 0; k < RATE; k++) {
+		put_be16(sine + 4 * k, (uint16_t)(int16_t)lround(10000 * sin(2 * M_PI * hz * k / RATE)));
+		put_be16(sine + 4 * k + 2, 0);
+	}
+	struct audio_crossover x;
+	audio_crossover_start(&x, 2500, RATE);
+	for (unsigned k = 0; k < RATE; k += CHUNK)          /* (as it's played: a chunk at a time) */
+		audio_crossover(&x, sine + 4 * k, RATE - k < CHUNK ? RATE - k : CHUNK, split + 8 * k);
+	for (unsigned c = 0; c < 4; c++) {
+		double sum = 0;
+		for (unsigned k = RATE / 2; k < RATE; k++) {
+			double v = (int16_t)be16(split + 8 * k + 2 * c);
+			sum += v * v;
+		}
+		rms[c] = sqrt(sum / (RATE / 2));
+	}
+}
+
 void test_audio(void)
 {
+	/* the crossover: bass to the woofer, treble to the tweeter, -6 dB each at the frequency, the left's to the left */
+	double rms[4], full = 10000 / sqrt(2);
+	split_sine(100, rms);
+	CHECK(rms[1] > full * 0.99 && rms[1] < full * 1.01 && rms[0] < full * 0.001);
+	CHECK(rms[2] == 0 && rms[3] == 0);
+	split_sine(10000, rms);
+	CHECK(rms[0] > full * 0.99 && rms[0] < full * 1.01 && rms[1] < full * 0.01);
+	split_sine(2500, rms);
+	CHECK(rms[0] > full * 0.49 && rms[0] < full * 0.51 && rms[1] > full * 0.49 && rms[1] < full * 0.51);
+
 	/* at its goal, frames pass unchanged, a frame late */
 	struct audio_pace p;
 	audio_pace_start(&p, GOAL);

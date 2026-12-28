@@ -1,0 +1,19 @@
+From: Blue <https://blue.tx.au/>
+Subject: [PATCH] kmsdrm: scan out XRGB8888, which every display takes
+
+The window's GBM surface was ARGB8888, which some displays' primary planes
+don't take (QEMU's virtio-gpu: "Invalid pixel format AR24"), so the first
+modeset failed and nothing was shown. The screen's alpha isn't used, and
+XRGB8888 is the format every KMS driver's primary plane has.
+
+--- a/src/video/kmsdrm/SDL_kmsdrmvideo.c
++++ b/src/video/kmsdrm/SDL_kmsdrmvideo.c
+@@ -1193,7 +1193,7 @@
+     SDL_VideoDisplay *display = SDL_GetDisplayForWindow(window);
+     SDL_DisplayData *dispdata = (SDL_DisplayData *)display->driverdata;
+ 
+-    uint32_t surface_fmt = GBM_FORMAT_ARGB8888;
++    uint32_t surface_fmt = GBM_FORMAT_XRGB8888;
+     uint32_t surface_flags = GBM_BO_USE_SCANOUT | GBM_BO_USE_RENDERING;
+ 
+     EGLContext egl_context;

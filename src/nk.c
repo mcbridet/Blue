@@ -40,6 +40,7 @@
 #include "ohci.h"
 #include "pci.h"
 #include "perf.h"
+#include "physmap.h"
 #include "ppc_fp.h"
 #include "printdialog.h"
 #include "printer.h"
@@ -146,6 +147,33 @@ enum {
 	KDP_PROC_INFO = 0xF60,
 	KDP_INFO_PTRS = 0xFC0,
 };
+
+/*
+ * The NanoKernel's vector tables in the Kernel Data Page: 48 handlers each
+ * (one per exception vector, 0x000-0x2F00), physical addresses, for the
+ * System context (the 68k emulator, other tasks), the alternate one (native
+ * code in the blue task) and memory retry. SPRG3 points at the one in use,
+ * SPRG0 at the Kernel Data Page itself (the first processor's EWA), whose
+ * page before it holds the rest of the EWA (EWA_*: offsets from its end).
+ * Blue's kernel has no handlers there: the tables hold addresses in that
+ * page (HW_STUB) that stand for its own, and code that puts its own
+ * handler in a table gets it called (see hw_vector()), as Virtual PC does.
+ */
+enum {
+	KDP_VEC_SYSTEM = 0x360,
+	KDP_VEC_ALTERNATE = 0x420,
+	KDP_VEC_MEMRETRY = 0x4E0,
+	KDP_VEC_COUNT = 48,
+	HW_STUB = 0x000,                /* the kernel's handlers: 0x100 a table, 4 a vector */
+	HW_MARKER = 0x300,              /* where LR points as a handler is called: the vector, as the NanoKernel's stubs have */
+	EWA_PA_IRP = 0xFE0,
+	EWA_PA_CONTEXT_BLOCK = 0xFEC,
+	EWA_FLAGS = 0xFF0,
+	EWA_ENABLES = 0xFF4,
+	EWA_PA_KDP = 0xFFC,
+};
+#define VEC_SYSTEM_CALL 0xCu
+#define HW_SUPERVISOR_MSR 0x1002u       /* ME RI: the NanoKernel's handlers run with translation off */
 
 /*
  * The NanoKernel version we report (NanoKernelInfo's). Mac OS 8.6 and later
@@ -674,6 +702,8 @@ struct machine {
 	bool share_swap;                /* the shared folder's disk comes and goes (see nk_boot()) */
 	struct putaway putaway;         /* ... Mac OS asked to put it away (see share_refresh()) */
 	bool share_refreshing;          /* ... for Refresh, which offers it again */
+	struct disk *ejecting;          /* ... or this drive's, for the eject key (eject_key()) */
+	char ejecting_name[256];
 	struct net net;                 /* Ethernet */
 	uint8_t lanlib[4096];
 	uint64_t net_poll_ns;           /* host time the host network was last serviced */
@@ -682,6 +712,7 @@ struct machine {
 	char usbhost_why[240];          /* ... why it can't be */
 	char forward_why[300];          /* why a port forwarded to the guest isn't in place ("": all are) */
 	char net_why[240];              /* why there's no network behind the guest's Ethernet ("": there is) */
+	const struct nk_boot_options *net_opt;  /* (for net_started(), which may come later: see net.h) */
 	struct usbhost_info usb_listed[UI_USB_DEVICES]; /* the host's devices, as the menu lists them */
 	unsigned usb_listed_count;
 	char usb_lost[OHCI_PORTS][16];  /* a device unplugged from the host, by VID:PID: it comes back if plugged in again */
@@ -739,6 +770,12 @@ struct machine {
 	bool mp_kernel;                 /* the ROM wants Multiprocessing Services from the kernel (see init_info_records()) */
 	struct mp mp;                   /* ... which are these */
 	struct priv priv;               /* the blue task's MSR, and supervisor mode by the skeleton key (see priv.h) */
+	struct physmap physmap;         /* pages the VM Manager calls pointed at other physical pages */
+	bool hw_mapped;                 /* the page before the Kernel Data Page is there (see hw_map()) */
+	bool hw_super;                  /* supervisor mode, in a handler of the guest's from a vector table */
+	bool hw_log;
+	uint32_t hw_sdr1, hw_bat[16], hw_sr[16];        /* the translation as it was when that handler was called */
+	unsigned long hw_calls, hw_passes;      /* handlers called, and calls passed back to the kernel's */
 };
 
 /*
@@ -761,11 +798,32 @@ static void kdp_pull(struct machine *m)
 	}
 }
 
+/* ... from either view: the InfoRecord page, or the Kernel Data Page written in supervisor mode */
+static void kdp_pull_from(struct machine *m, uint32_t view)
+{
+	if (memcmp(m->kdp, mem_ptr(&m->mem, view), MEM_PAGE_SIZE) != 0) {
+		memcpy(m->kdp, mem_ptr(&m->mem, view), MEM_PAGE_SIZE);
+		kdp_sync(m);
+	}
+}
+
 static void kdp_info_ptr(struct machine *m, uint32_t slot, uint32_t rec, uint16_t ver, uint16_t len)
 {
 	put_be32(m->kdp + slot, m->ci.la_info_record + rec);
 	put_be16(m->kdp + slot + 4, ver);
 	put_be16(m->kdp + slot + 6, len);
+}
+
+/* The page before the Kernel Data Page: the EWA's start, and the kernel's handlers (see KDP_VEC_SYSTEM) */
+static uint32_t hw_page(const struct machine *m)
+{
+	return m->ci.la_kernel_data - MEM_PAGE_SIZE;
+}
+
+/* The address standing for the kernel's handler of vector `vec` in table `table` (0 System, 1 alternate, 2 memory retry) */
+static uint32_t hw_stub(const struct machine *m, unsigned table, unsigned vec)
+{
+	return hw_page(m) + HW_STUB + table * 0x100 + vec * 4;
 }
 
 static void init_info_records(struct machine *m)
@@ -794,6 +852,9 @@ static void init_info_records(struct machine *m)
 	kdp_info_ptr(m, 0xFF0, KDP_SYS_INFO, m->mp_kernel ? 0x0107 : 0x0105, 0x140);
 	kdp_info_ptr(m, 0xFF8, proc_info, proc_info_version, proc_info_length);
 	put_be32(k + KDP_EMU_TRAP_TABLE, m->ci.la_emulator_code + m->ci.kernel_trap_table_offset);
+	for (unsigned t = 0; t < 3; t++)
+		for (unsigned v = 0; v < KDP_VEC_COUNT; v++)
+			put_be32(k + KDP_VEC_SYSTEM + t * KDP_VEC_COUNT * 4 + v * 4, hw_stub(m, t, v));
 
 	/*
 	 * ROM files from Mac OS 9.1 on start Multiprocessing Services
@@ -1506,6 +1567,30 @@ static unsigned system_version(const struct machine *m, const struct nk_boot_opt
 	return 0;
 }
 
+/* The guest's Ethernet has the host's network behind it: bridged, or behind NAT with the virtual printer */
+static void net_started(struct net *n, void *ctx)
+{
+	struct machine *m = ctx;
+	const struct nk_boot_options *opt = m->net_opt;
+	const uint8_t *a = n->mac;
+	if (n->bridged[0])
+		printf("net: Ethernet bridged to %s (Mac OS is %02x:%02x:%02x:%02x:%02x:%02x there; no virtual "
+		       "printer)\n", n->bridged, a[0], a[1], a[2], a[3], a[4], a[5]);
+	else if (n->backend)
+		printf("net: Ethernet behind NAT (DHCP 10.0.2.15, gateway 10.0.2.2, DNS 10.0.2.3)\n");
+	if (n->backend && !n->bridged[0] && !opt->no_printer) {
+		char folder[PRINTER_PATH], why[300];
+		printer_default_folder(folder, sizeof folder);
+		if (printer_start(&m->printer, n, folder, why, sizeof why))
+			printf("printer: a printer at " PRINTER_ADDRESS_TEXT " for Mac OS to print to over LPR (queue \"" PRINTER_QUEUE
+			       "\"); jobs are kept in %s\n", folder);
+		else
+			fprintf(stderr, "printer: %s\n", why);
+	}
+	if (opt->forwards)
+		forwards_set(m, opt->forward, opt->forwards);
+}
+
 static int setup_machine(struct machine *m, const struct nk_boot_options *opt)
 {
 	const struct nk_config *ci = &m->ci;
@@ -1687,25 +1772,18 @@ static int setup_machine(struct machine *m, const struct nk_boot_options *opt)
 	m->net.log = getenv("BLUE_LOG_NET") != NULL;
 	size_t lanlib_size = net_build_lanlib(&m->net, m->lanlib, sizeof m->lanlib);
 	const bool want_net = (opt->realtime && !opt->no_net) || getenv("BLUE_NET");
+	m->net_opt = opt;
+	m->net.started = net_started;
+	m->net.started_ctx = m;
 	if (want_net && net_start(&m->net)) {
-		printf("net: Ethernet behind NAT (DHCP 10.0.2.15, gateway 10.0.2.2, DNS 10.0.2.3)\n");
-		if (!opt->no_printer) {
-			char folder[PRINTER_PATH], why[300];
-			printer_default_folder(folder, sizeof folder);
-			if (printer_start(&m->printer, &m->net, folder, why, sizeof why))
-				printf("printer: a printer at " PRINTER_ADDRESS_TEXT " for Mac OS to print to over LPR (queue \"" PRINTER_QUEUE
-				       "\"); jobs are kept in %s\n", folder);
-			else
-				fprintf(stderr, "printer: %s\n", why);
-		}
+		if (!m->net.pending[0])
+			net_started(&m->net, m);
 	} else if (!want_net) {
 		snprintf(m->net_why, sizeof m->net_why, opt->no_net ? "The network is off for this Mac (Settings, or --no-net)." :
 			 "The network is there in real time only (the window's).");
 	} else if (net_available(m->net_why, sizeof m->net_why)) {
 		snprintf(m->net_why, sizeof m->net_why, "libslirp wouldn't start.");     /* (else it said why) */
 	}
-	if (opt->forwards)
-		forwards_set(m, opt->forward, opt->forwards);
 
 	/*
 	 * Mac OS 9.0's sound input component corrupts the system heap at
@@ -1748,7 +1826,7 @@ static int setup_machine(struct machine *m, const struct nk_boot_options *opt)
 		.escc = m->modem_on || m->serial_on,
 		.modem = m->modem_on,
 	};
-	memcpy(hw.mac, mac, 6);
+	memcpy(hw.mac, m->net.mac, 6);         /* (net_start() made it the interface's, bridged) */
 	for (unsigned k = 0; k < m->disks; k++) {
 		hw.disk_ndrv[k] = m->disk_ndrv[k];
 		hw.disk_ndrv_size[k] = disk_ndrv_size[k];
@@ -2752,6 +2830,66 @@ static bool share_refresh(struct machine *m, bool refresh, bool menu)
 	return true;
 }
 
+/*
+ * The keyboard's eject key, as on a Mac: Mac OS puts the disc away and
+ * ejects it (the first CD-ROM drive's with one in, else the floppy drive's).
+ * One Mac OS hasn't mounted is taken out.
+ */
+static void eject_key(struct machine *m)
+{
+	struct disk *d = NULL;
+	for (unsigned k = 0; k < m->drives.cds && !d; k++)
+		if (m->drives.cd[k]->media)
+			d = m->drives.cd[k];
+	if (!d && m->has_floppy && m->floppy.media)
+		d = &m->floppy;
+	if (!d) {
+		printf("eject: there's no disc or floppy disk in\n");
+		return;
+	}
+	if (!disk_in_use(d)) {
+		drive_eject(m, d);
+		return;
+	}
+	if (m->putaway.phase != PUTAWAY_OFF) {
+		printf("eject: Mac OS is putting a disk away already\n");
+		return;
+	}
+	uint16_t drive = d->part[0].drive_num;
+	for (unsigned k = 0; k < d->media_parts && k < DISK_MAX_PARTITIONS; k++)
+		if (d->part[k].mounted) {
+			drive = d->part[k].drive_num;
+			break;
+		}
+	putaway_ask(&m->putaway, drive, m->cpu.tb);
+	m->ejecting = d;
+	snprintf(m->ejecting_name, sizeof m->ejecting_name, "%.200s", file_name(d->media_path));
+	printf("eject: asking Mac OS to put %s away and eject it\n", m->ejecting_name);
+}
+
+static void eject_done(struct machine *m)
+{
+	struct putaway *p = &m->putaway;
+	const char *name = m->ejecting_name;
+	m->ejecting = NULL;
+	p->phase = PUTAWAY_OFF;
+	if (!p->ran)
+		snprintf(m->menu_status, sizeof m->menu_status, "Mac OS didn't put %.100s away: %.200s", name, p->why);
+	else if (!p->unmounted && p->error == PUTAWAY_FILES_OPEN)
+		snprintf(m->menu_status, sizeof m->menu_status, "Mac OS has files open on %.100s, so it can't eject it: "
+			 "close them (or quit the programs using them), then eject it", name);
+	else if (!p->unmounted)
+		snprintf(m->menu_status, sizeof m->menu_status, "Mac OS couldn't put %.100s away (error %d)", name,
+			 p->error);
+	else if (p->error)
+		snprintf(m->menu_status, sizeof m->menu_status, "Mac OS put %.100s away, but couldn't eject it (error %d)",
+			 name, p->error);
+	else
+		snprintf(m->menu_status, sizeof m->menu_status, "Mac OS ejected %.100s", name);
+	printf("eject: %s\n", m->menu_status);
+	fflush(stdout);
+}
+
 /* The put-away code has finished (or gave up waiting for Mac OS) */
 static void share_put_away_done(struct machine *m)
 {
@@ -2759,6 +2897,10 @@ static void share_put_away_done(struct machine *m)
 	const char *name = share_name(m->drives.folder);
 	char why[300];
 	bool menu = m->share_refreshing;
+	if (m->ejecting) {
+		eject_done(m);
+		return;
+	}
 	p->phase = PUTAWAY_OFF;
 	if (!p->ran)
 		share_news(m, menu, "Mac OS didn't put \"%s\" away: %s", name, p->why);
@@ -2776,7 +2918,7 @@ static void drives_state(struct machine *m)
 {
 	struct ui_drives dr;
 	drives_menu(&m->drives, m->floppy_queue, m->floppy_queued, &dr, m->menu_drives);
-	if (m->putaway.phase != PUTAWAY_OFF && dr.share[0])
+	if (m->putaway.phase != PUTAWAY_OFF && !m->ejecting && dr.share[0])
 		snprintf(dr.share_why_not, sizeof dr.share_why_not, "Mac OS is putting \"%s\" away", dr.share);
 	display_drives_state(m->display, dr.count || dr.share[0] ? &dr : NULL);
 }
@@ -3268,7 +3410,12 @@ static void settings_state(struct machine *m)
 	struct ui_launcher ui;
 	m->conf->armed = m->apply_on_off;
 	launcher_describe(m->conf, &ui);
-	if (m->net.backend) {
+	if (m->net.backend && m->net.bridged[0]) {
+		ui.net_problem = false;
+		snprintf(ui.net_info, sizeof ui.net_info, "Mac OS is on %s's network itself (bridged), with the address "
+			 "your network gives it. Since it started: %lu packets sent, %lu received.", m->net.bridged,
+			 m->net.sent, m->net.received);
+	} else if (m->net.backend) {
 		ui.net_problem = false;
 		snprintf(ui.net_info, sizeof ui.net_info, "Mac OS has " NET_GUEST_ADDRESS ", and sees your computer as "
 			 NET_GATEWAY_ADDRESS " (" NET_DNS_ADDRESS " answers DNS). Since it started: %lu packets sent, %lu received.",
@@ -4324,6 +4471,10 @@ static void display_input(struct machine *m, uint64_t now)
 		case DISPLAY_EVENT_FOCUS:
 			m->host_focused = ev.down;
 			break;
+		case DISPLAY_EVENT_EJECT:
+			if (!m->scripted)
+				eject_key(m);
+			break;
 		case DISPLAY_EVENT_RESIZE:      /* see follow_window(); scripted runs keep their screen */
 			if (ev.x > 0 && ev.y > 0 && !m->scripted) {
 				m->want_w = (unsigned)ev.x;
@@ -4621,6 +4772,8 @@ static void script_run(struct machine *m, struct script *s)
 				adb_key(&m->cuda.adb, (uint8_t)e->a, false);
 				fast_start_input(m, e->a & 0x7F, false);
 			}
+		} else if (strcmp(e->cmd, "eject") == 0) {     /* the eject key */
+			eject_key(m);
 		} else if (strcmp(e->cmd, "power") == 0) {     /* the power key, pressed and released */
 			adb_power_key(&m->cuda.adb, true);
 			adb_power_key(&m->cuda.adb, false);
@@ -5379,6 +5532,12 @@ static void log_trap(const struct machine *m, uint16_t trap, uint32_t pc)
 /* Logs the first few exceptions of each kind, then raises it. */
 static const char *exception(struct machine *m, unsigned code, uint32_t pc)
 {
+	if (m->hw_super) {
+		printf("exception %u in the guest's handler (supervisor mode) at pc 0x%08X (insn 0x%08X, addr 0x%08X, "
+		       "lr 0x%08X, MSR 0x%08X, SRR0 0x%08X) @%llu\n", code, m->cpu.pc, m->cpu.exit_insn, m->cpu.fault_addr,
+		       m->cpu.lr, m->priv.msr, m->priv.spr[SPR_SRR0], (unsigned long long)m->cpu.icount);
+		return "exception in supervisor mode, in a handler of the guest's (the processor's own exceptions aren't emulated)";
+	}
 	if (!blue_running(m)) {
 		printf("exception %u in task 0x%08X at pc 0x%08X (insn 0x%08X, addr 0x%08X, lr 0x%08X) @%llu\n",
 		       code, m->mp.current, m->cpu.pc, m->cpu.exit_insn, m->cpu.fault_addr, m->cpu.lr,
@@ -5446,6 +5605,8 @@ static bool is_mfmsr(uint32_t insn)
 	return (insn & 0xFC0007FEu) == 0x7C0000A6u;
 }
 
+static const char *hw_check(struct machine *m, uint32_t pc);
+
 /*
  * A privileged instruction: the blue task's mfmsr, and in supervisor mode
  * what the 750 has, are priv.c's; other tasks' mfmsr reads the user MSR.
@@ -5456,8 +5617,9 @@ static const char *privileged(struct machine *m)
 {
 	struct ppc_cpu *cpu = &m->cpu;
 	bool blue = blue_running(m);
+	uint32_t pc = cpu->pc;
 	if (blue && priv_insn(&m->priv, cpu))
-		return NULL;
+		return m->hw_super ? hw_check(m, pc) : NULL;
 	if (!blue && is_mfmsr(cpu->exit_insn)) {
 		cpu->gpr[(cpu->exit_insn >> 21) & 31] = USER_MSR;
 		cpu->pc += 4;
@@ -5541,15 +5703,74 @@ static void set_logical_ram(struct machine *m, uint32_t pages)
 }
 
 /*
+ * Physical memory, as the VM Manager calls see it (see physmap.h): RAM is
+ * where it's logical; the Kernel Data Page (and its InfoRecord alias) is
+ * the kernel's copy; other pages are what's mapped at that address, if
+ * anything.
+ */
+static bool kdp_phys(const struct machine *m, uint32_t phys)
+{
+	return phys == m->ci.la_kernel_data >> MEM_PAGE_SHIFT || phys == m->ci.la_info_record >> MEM_PAGE_SHIFT;
+}
+
+static void phys_read(void *ctx, uint32_t phys, uint8_t *page)
+{
+	struct machine *m = ctx;
+	uint32_t addr = phys << MEM_PAGE_SHIFT;
+	if (kdp_phys(m, phys))
+		memcpy(page, m->kdp, MEM_PAGE_SIZE);
+	else if (phys < m->ram_size >> MEM_PAGE_SHIFT || mem_ok(&m->mem, addr, MEM_PAGE_SIZE, MEM_R))
+		memcpy(page, mem_ptr(&m->mem, addr), MEM_PAGE_SIZE);
+	else
+		memset(page, 0, MEM_PAGE_SIZE);
+}
+
+static void phys_write(void *ctx, uint32_t phys, uint32_t offset, const uint8_t *data, uint32_t len)
+{
+	struct machine *m = ctx;
+	uint32_t addr = phys << MEM_PAGE_SHIFT | offset;
+	if (kdp_phys(m, phys)) {
+		if (m->hw_log && offset < KDP_VEC_MEMRETRY + KDP_VEC_COUNT * 4 && offset + len > KDP_VEC_SYSTEM)
+			printf("hw: vector table entry at KDP+0x%03X set to 0x%08X\n", offset & ~3u,
+			       len >= 4 && !(offset & 3) ? be32(data) : 0);
+		memcpy(m->kdp + offset, data, len);
+		kdp_sync(m);
+	} else if (phys < m->ram_size >> MEM_PAGE_SHIFT || mem_ok(&m->mem, addr, len, MEM_W)) {
+		mem_load(&m->mem, addr, data, len);
+	} else if (m->hw_log) {
+		printf("hw: %u bytes written to physical 0x%08X, where there's nothing\n", len, addr);
+	}
+}
+
+static const struct physmap_ops *phys_ops(struct machine *m)
+{
+	static struct physmap_ops ops = { phys_read, phys_write, NULL };
+	ops.ctx = m;
+	return &ops;
+}
+
+/* Points logical RAM page `page` at physical page `phys` (see physmap.h); other pages stay as they are */
+static void vm_map(struct machine *m, uint32_t page, uint32_t phys)
+{
+	if (page >= m->logical_pages)
+		return;
+	if (!physmap_map(&m->physmap, &m->mem, phys_ops(m), page, phys))
+		printf("vm: page 0x%05X can't be mapped to physical page 0x%05X: too many are\n", page, phys);
+}
+
+/*
  * KCall 3, the 68k VM Manager interface (FE0A trap): selector in r3, args in r4-r6,
  * result in r3. VM is always off here: every RAM page is resident and logical
- * addresses equal "physical" ones.
+ * addresses equal physical ones, but for pages pointed elsewhere for a while
+ * (MarkResident, SetPTEntryGivenPage: see physmap.h).
  */
 static const char *kcall_vm_dispatch(struct machine *m)
 {
 	struct ppc_cpu *cpu = &m->cpu;
 	uint32_t sel = cpu->gpr[3], page = cpu->gpr[4], arg2 = cpu->gpr[5];
 	uint32_t *r3 = &cpu->gpr[3];
+	if (m->hw_log && sel != 10 && sel != 17 && sel != 18 && sel != 22)
+		printf("vm: call %u (r4=0x%08X r5=0x%08X) @%llu\n", sel, page, arg2, (unsigned long long)cpu->icount);
 
 	switch (sel) {
 	case 0:                 /* VMInit: turning VM on is not supported */
@@ -5565,12 +5786,25 @@ static const char *kcall_vm_dispatch(struct machine *m)
 	case 6:                 /* ShouldClean */
 		*r3 = 0;
 		break;
-	case 7: case 8: case 9: case 23:        /* page-state changes only matter with VM on */
-	case 17: case 18: case 20: case 24:     /* cacheability and PTE changes */
+	case 7:                 /* MarkResident(page, physical page) */
+		vm_map(m, page, arg2);
+		*r3 = 0;
+		break;
+	case 8:                 /* MarkBacking(page, state): no longer resident (where it was pointed, if anywhere) */
+		if (page < m->logical_pages)
+			physmap_unmap(&m->physmap, &m->mem, phys_ops(m), page);
+		*r3 = 0;
+		break;
+	case 20:                /* SetPTEntryGivenPage(68k page descriptor, page) */
+		vm_map(m, arg2, page >> MEM_PAGE_SHIFT);
+		*r3 = 0;
+		break;
+	case 9: case 23:        /* page-state changes only matter with VM on */
+	case 17: case 18: case 24:      /* cacheability */
 		*r3 = 0;
 		break;
 	case 10:                /* GetPhysicalPage */
-		*r3 = page;
+		*r3 = physmap_phys(&m->physmap, page);
 		break;
 	case 11:                /* GetPhysicalAddress: unimplemented in the real kernel too */
 		*r3 = 0xFFFFFFFFu;
@@ -5590,7 +5824,7 @@ static const char *kcall_vm_dispatch(struct machine *m)
 		break;
 	}
 	case 19:                /* GetPTEntryGivenPage */
-		*r3 = page << MEM_PAGE_SHIFT | M68PD_INITED | M68PD_RESIDENT;
+		*r3 = physmap_phys(&m->physmap, page) << MEM_PAGE_SHIFT | M68PD_INITED | M68PD_RESIDENT;
 		break;
 	case 21:                /* PTest: why did this page fault? */
 		*r3 = (page >> MEM_PAGE_SHIFT) >= m->logical_pages ? 1u << 14 : 1u << 15;
@@ -6354,7 +6588,160 @@ static const char *kcall_mp_dispatch(struct machine *m, uint32_t next_pc)
  */
 #define NK2_FLAG_BLUE 0x00200000u
 
+/*
+ * The guest's handlers in the kernel's vector tables (see KDP_VEC_SYSTEM).
+ * Whether table `table` (0-2) has one of its own for vector `vec`:
+ */
+static bool hw_hooked(const struct machine *m, unsigned table, unsigned vec)
+{
+	return be32(m->kdp + KDP_VEC_SYSTEM + (table * KDP_VEC_COUNT + vec) * 4) != hw_stub(m, table, vec);
+}
+
+/* The page before the Kernel Data Page, once it's needed: the kernel's handlers' stand-ins, and the EWA's start */
+static bool hw_map(struct machine *m)
+{
+	if (m->hw_mapped)
+		return true;
+	uint32_t page = hw_page(m);
+	uint8_t flags = m->mem.pageflags[page >> MEM_PAGE_SHIFT];
+	static const uint8_t zero[MEM_PAGE_SIZE];
+	/* (free, or one of the zeros fill_page_holes() puts beside mapped pages) */
+	if ((flags & (MEM_W | MEM_X)) || ((flags & MEM_R) && memcmp(mem_ptr(&m->mem, page), zero, MEM_PAGE_SIZE))) {
+		if (m->hw_log)
+			printf("hw: 0x%08X is in use (flags 0x%02X)\n", page, flags);
+		return false;
+	}
+	mem_map(&m->mem, page, MEM_PAGE_SIZE, MEM_RWX);
+	uint8_t buf[MEM_PAGE_SIZE] = { 0 };     /* (the stand-ins are invalid instructions, 0: see hw_pass()) */
+	for (unsigned v = 0; v < KDP_VEC_COUNT; v++)
+		put_be32(buf + HW_MARKER + v * 4, v << 8);
+	put_be32(buf + EWA_PA_IRP, m->ci.la_info_record);
+	put_be32(buf + EWA_PA_KDP, m->ci.la_kernel_data);
+	mem_load(&m->mem, page, buf, MEM_PAGE_SIZE);
+	m->hw_mapped = true;
+	return true;
+}
+
+/*
+ * Calls the guest's handler for vector `vec` from table `table`, as the
+ * NanoKernel's exception stubs do: in supervisor mode with translation
+ * off, SRR0 the address to return to and SRR1 the MSR, SPRG1 r1, SPRG2 LR,
+ * SPRG0 the EWA and SPRG3 the table, r1 the handler and LR the vector
+ * number after the stub's blrl. (The handler runs in Blue's memory as it
+ * is: with logical addresses physical ones, its own code and data are where
+ * it thinks.)
+ */
+static const char *hw_vector(struct machine *m, unsigned table, unsigned vec, uint32_t srr0)
+{
+	struct ppc_cpu *cpu = &m->cpu;
+	struct priv *p = &m->priv;
+	if (!hw_map(m))
+		return "a handler in the kernel's vector table, but the page before the Kernel Data Page is in use";
+	uint32_t ewa = hw_page(m), handler = be32(m->kdp + KDP_VEC_SYSTEM + (table * KDP_VEC_COUNT + vec) * 4);
+	mem_w32(&m->mem, ewa + EWA_PA_CONTEXT_BLOCK, m->system ? m->system_cb : m->native_cb);
+	mem_w32(&m->mem, ewa + EWA_FLAGS, m->flags);
+	mem_w32(&m->mem, ewa + EWA_ENABLES, m->enables);
+	p->spr[SPR_SRR0] = srr0;
+	p->spr[SPR_SRR1] = p->msr;
+	p->spr[SPR_SPRG0] = m->ci.la_kernel_data;
+	p->spr[SPR_SPRG0 + 1] = cpu->gpr[1];
+	p->spr[SPR_SPRG0 + 2] = cpu->lr;
+	p->spr[SPR_SPRG0 + 3] = m->ci.la_kernel_data + KDP_VEC_SYSTEM + table * KDP_VEC_COUNT * 4;
+	if (!m->hw_super) {
+		m->hw_sdr1 = p->spr[SPR_SDR1];
+		memcpy(m->hw_bat, &p->spr[SPR_IBAT0U], sizeof m->hw_bat);
+		memcpy(m->hw_sr, p->sr, sizeof m->hw_sr);
+	}
+	p->msr = HW_SUPERVISOR_MSR;
+	m->hw_super = true;
+	m->hw_calls++;
+	if (m->hw_log && m->hw_calls <= 64)
+		printf("hw: vector 0x%X (table %u) -> handler 0x%08X from pc 0x%08X (r3=0x%08X r4=0x%08X r5=0x%08X) @%llu\n",
+		       vec << 8, table, handler, srr0 - 4, cpu->gpr[3], cpu->gpr[4], cpu->gpr[5],
+		       (unsigned long long)cpu->icount);
+	cpu->gpr[1] = handler;
+	cpu->lr = ewa + HW_MARKER + vec * 4;
+	cpu->pc = handler;
+	cpu->resv_valid = false;
+	return NULL;
+}
+
+static const char *kernel_system_call(struct machine *m);
+
+/*
+ * The guest's handler went on to the kernel's (the stand-in for it in the
+ * table it replaced): the kernel takes the exception back as it was, with
+ * r1, LR and the MSR from SPRG1, SPRG2 and SRR1, and handles it itself.
+ */
+static const char *hw_pass(struct machine *m)
+{
+	struct ppc_cpu *cpu = &m->cpu;
+	struct priv *p = &m->priv;
+	uint32_t off = cpu->pc - hw_page(m) - HW_STUB;
+	unsigned table = off / 0x100, vec = off % 0x100 / 4;
+	cpu->gpr[1] = p->spr[SPR_SPRG0 + 1];
+	cpu->lr = p->spr[SPR_SPRG0 + 2];
+	p->msr = p->spr[SPR_SRR1];
+	m->hw_super = false;
+	m->hw_passes++;
+	if (m->hw_log && m->hw_passes <= 64)
+		printf("hw: vector 0x%X (table %u) passed on to the kernel, for pc 0x%08X\n", vec << 8, table,
+		       p->spr[SPR_SRR0] - 4);
+	if (vec != VEC_SYSTEM_CALL)
+		return "an exception the guest's handler passed back to the kernel, which it doesn't take that way yet";
+	cpu->pc = p->spr[SPR_SRR0] - 4;
+	return kernel_system_call(m);
+}
+
+/* Whether the translation (SDR1, the BATs, the segment registers) is still what it was when a guest's handler was called */
+static bool hw_translation_kept(const struct machine *m)
+{
+	const struct priv *p = &m->priv;
+	return p->spr[SPR_SDR1] == m->hw_sdr1 && !memcmp(m->hw_bat, &p->spr[SPR_IBAT0U], sizeof m->hw_bat) &&
+	       !memcmp(m->hw_sr, p->sr, sizeof m->hw_sr);
+}
+
+/*
+ * After a privileged instruction in a guest's handler: back in user mode
+ * (rfi), or with translation on, it goes on only if the translation is still
+ * Mac OS's; other page tables need the processor's MMU, which Blue doesn't have.
+ */
+static const char *hw_check(struct machine *m, uint32_t pc)
+{
+	const struct priv *p = &m->priv;
+	bool user = !priv_supervisor(p);
+	if (!user && !(p->msr & (MSR_IR | MSR_DR)))
+		return NULL;
+	if (!hw_translation_kept(m)) {
+		printf("hw: at pc 0x%08X the guest's handler turned translation on (MSR 0x%08X, SRR0 0x%08X) with its own:"
+		       " SDR1 0x%08X (was 0x%08X)\n", pc, p->msr, p->spr[SPR_SRR0], p->spr[SPR_SDR1], m->hw_sdr1);
+		for (unsigned k = 0; k < 16; k++)
+			if (p->spr[SPR_IBAT0U + k] != m->hw_bat[k])
+				printf("hw:   %cBAT%u%c 0x%08X (was 0x%08X)\n", k < 8 ? 'I' : 'D', k % 8 / 2,
+				       k % 2 ? 'L' : 'U', p->spr[SPR_IBAT0U + k], m->hw_bat[k]);
+		for (unsigned k = 0; k < 16; k++)
+			if (p->sr[k] != m->hw_sr[k])
+				printf("hw:   SR%u 0x%08X (was 0x%08X)\n", k, p->sr[k], m->hw_sr[k]);
+		return "the guest switched to its own page tables, which need the PowerPC's MMU (not emulated)";
+	}
+	if (user) {
+		if (m->hw_log && m->hw_calls <= 64)
+			printf("hw: back in user mode at pc 0x%08X (MSR 0x%08X)\n", m->cpu.pc, p->msr);
+		m->hw_super = false;
+	}
+	return NULL;
+}
+
 static const char *system_call(struct machine *m)
+{
+	struct ppc_cpu *cpu = &m->cpu;
+	if (blue_running(m) && !m->system && hw_hooked(m, 1, VEC_SYSTEM_CALL))
+		return hw_vector(m, 1, VEC_SYSTEM_CALL, cpu->pc + 4);
+	return kernel_system_call(m);
+}
+
+/* The kernel's own `sc`: Multiprocessing Services, and the quick calls (r0 -1 and -2) */
+static const char *kernel_system_call(struct machine *m)
 {
 	struct ppc_cpu *cpu = &m->cpu;
 	int32_t n = (int32_t)cpu->gpr[0];
@@ -6537,7 +6924,7 @@ static void in_place(struct machine *m, bool on)
 	uint64_t until = m->dev_dirty ? UINT64_MAX : m->dev_next_tb;
 	if (m->mp_kernel && m->mp.next_tb < until)
 		until = m->mp.next_tb;
-	if (task && !m->dev_dirty) {
+	if (task && !m->dev_dirty && !(blue_running(m) && !m->system && hw_hooked(m, 1, VEC_SYSTEM_CALL))) {
 		cpu->sc_until = until;
 		cpu->sc_blue = blue_running(m) ? NK2_FLAG_BLUE : 0;
 		cpu->sc_word = task->task.label;
@@ -6558,6 +6945,8 @@ static int start_machine(struct machine *m, const struct nk_boot_options *opt)
 	char err[256];
 
 	m->logical_pages = m->ram_size >> MEM_PAGE_SHIFT;
+	m->hw_log = getenv("BLUE_LOG_HW") != NULL;
+	m->physmap.log = m->hw_log;
 	if (nk_config_parse(m->rom, &m->ci, err, sizeof err)) {
 		fprintf(stderr, "%s\n", err);
 		return -1;
@@ -7007,7 +7396,9 @@ int nk_boot(const struct rom *rom, const struct nk_boot_options *options)
 		return 1;
 	if (opt->modem_listen && !opt->realtime && !opt->no_modem)
 		printf("modem: --modem-listen is for real time (the window, or --headless --realtime): no calls come in\n");
-	m.gpu = open_gpu(opt);          /* (getting ready in the background) */
+	/* (getting ready in the background; with no window system, once the window has the screen: see gpu.h) */
+	bool gpu_late = opt->window && gpu_after_window();
+	m.gpu = gpu_late ? NULL : open_gpu(opt);
 	if (start_machine(&m, opt))
 		return 1;
 	bool trap_log_armed = false;
@@ -7050,6 +7441,11 @@ int nk_boot(const struct rom *rom, const struct nk_boot_options *options)
 			fprintf(stderr, "boot: no window can be opened (%s): run with --headless to start Mac OS "
 				"without one\n", display_failure());
 			return 1;
+		}
+		jit_claim_faults();     /* (SDL's KMS/DRM took SIGSEGV for itself: see jit.h) */
+		if (gpu_late) {
+			m.gpu = open_gpu(opt);
+			m.rave.gpu = m.opengl.gpu = m.gpu;
 		}
 		/* (the launcher's window had Command-Q and -H for Blue, as it has no Mac OS: here they're Mac OS's) */
 		display_shortcuts(m.display, false);
@@ -7250,7 +7646,8 @@ int nk_boot(const struct rom *rom, const struct nk_boot_options *options)
 			watch_protect(&m, opt->watch, false);
 		sync = cpu->icount >= next_sync;
 		bool info_write = e == PPC_EXIT_DSI && cpu->fault_write &&
-				  (cpu->fault_addr >> MEM_PAGE_SHIFT) == (m.ci.la_info_record >> MEM_PAGE_SHIFT);
+				  ((cpu->fault_addr >> MEM_PAGE_SHIFT) == (m.ci.la_info_record >> MEM_PAGE_SHIFT) ||
+				   (m.hw_super && (cpu->fault_addr >> MEM_PAGE_SHIFT) == (m.ci.la_kernel_data >> MEM_PAGE_SHIFT)));
 		bool quiet_write = e == PPC_EXIT_DSI && cpu->fault_write && !info_write &&
 				   (quiet_page(&m, cpu->fault_addr) || quiet_page(&m, cpu->fault_addr + 127));
 		bool debug_exit = e == PPC_EXIT_BREAK || (e == PPC_EXIT_BUDGET && !sync) ||
@@ -7328,7 +7725,10 @@ int nk_boot(const struct rom *rom, const struct nk_boot_options *options)
 			break;
 		}
 		case PPC_EXIT_ILLEGAL:
-			why = exception(&m, EC_INVALID_INSTR, cpu->pc);
+			if (m.hw_super && cpu->pc - hw_page(&m) - HW_STUB < 3 * 0x100)
+				why = hw_pass(&m);
+			else
+				why = exception(&m, EC_INVALID_INSTR, cpu->pc);
 			break;
 		case PPC_EXIT_ISI:
 			if (!blue_running(&m) && cpu->pc == m.mp.task_return) {
@@ -7344,11 +7744,12 @@ int nk_boot(const struct rom *rom, const struct nk_boot_options *options)
 			break;
 		case PPC_EXIT_DSI:
 			if (info_write) {
-				uint8_t *flags = &m.mem.pageflags[m.ci.la_info_record >> MEM_PAGE_SHIFT];
+				uint32_t view = cpu->fault_addr & ~(MEM_PAGE_SIZE - 1);
+				uint8_t *flags = &m.mem.pageflags[view >> MEM_PAGE_SHIFT];
 				*flags |= MEM_W;
 				enum ppc_exit e1 = ppc_interp(cpu, 1);
 				*flags &= (uint8_t)~MEM_W;
-				kdp_pull(&m);
+				kdp_pull_from(&m, view);
 				if (e1 != PPC_EXIT_BUDGET) {
 					why = "fault storing to the info records";
 					break;
@@ -7456,6 +7857,9 @@ int nk_boot(const struct rom *rom, const struct nk_boot_options *options)
 		printf("quiet writes: %u (stores to the ROM, dropped)\n", be32(m.kdp + KDP_NK_INFO + NKI_QUIET_WRITES));
 	if (m.priv.keys)
 		printf("skeleton key: used %u times, MSR now 0x%08X\n", m.priv.keys, m.priv.msr);
+	if (m.physmap.maps || m.hw_calls)
+		printf("vector tables: %lu calls to the guest's handlers, %lu passed back; pages mapped elsewhere: %lu, "
+		       "%lu bytes written there\n", m.hw_calls, m.hw_passes, m.physmap.maps, m.physmap.written);
 	printf("kernel calls:");
 	for (unsigned n = 0; n < 16; n++)
 		if (kcalls[n])
@@ -7464,19 +7868,21 @@ int nk_boot(const struct rom *rom, const struct nk_boot_options *options)
 	       m.dev_accesses, m.dev_inline, dev_stops);
 	printf("\ncuda packets: %lu, interrupt level %u, pending %08X %08X, via ifr %02X ier %02X",
 	       m.cuda.packets, m.ipl, m.pending[0], m.pending[1], m.via.ifr, m.via.ier);
-	printf("\nadb: %lu commands, autopoll %s (devices %04X, %u ms), keyboard @%u handler %u, mouse @%u handler %u",
+	printf("\nadb: %lu commands, autopoll %s (devices %04X, %u ms), keyboard @%u handler %u, mouse @%u handler %u, "
+	       "sound keys @%u handler %u",
 	       m.cuda.adb.commands, m.cuda.autopoll ? "on" : "off", m.cuda.autopoll_devices, m.cuda.autopoll_ms,
-	       m.cuda.adb.kbd.addr, m.cuda.adb.kbd.handler, m.cuda.adb.mouse.addr, m.cuda.adb.mouse.handler);
+	       m.cuda.adb.kbd.addr, m.cuda.adb.kbd.handler, m.cuda.adb.mouse.addr, m.cuda.adb.mouse.handler,
+	       m.cuda.adb.sound.addr, m.cuda.adb.sound.handler);
 	if (m.cuda.wake_taps)
 		printf("; %lu Option taps waking Mac OS from its doze for the mouse", m.cuda.wake_taps);
 	printf("\nvideo: %lu driver calls, %u opens, %ux%u %u-bit, %lu mode changes, %lu VBLs",
 	       m.video.calls, m.video.open_count, video_width(&m.video), video_height(&m.video),
 	       video_bpp(&m.video), m.video.mode_changes, m.video.vbls);
 	for (unsigned k = 0; k < m.disks; k++) {
-		printf("\ndisk %u: %lu driver calls, drive %u, %lu reads (%llu KB), %lu writes (%llu KB)", k,
-		       m.disk[k].calls, m.disk[k].part[0].drive_num, m.disk[k].reads,
+		printf("\ndisk %u: %lu driver calls, drive %u, %lu reads (%llu KB), %lu writes (%llu KB), %.1f s waiting "
+		       "for them", k, m.disk[k].calls, m.disk[k].part[0].drive_num, m.disk[k].reads,
 		       (unsigned long long)(m.disk[k].bytes_read >> 10), m.disk[k].writes,
-		       (unsigned long long)(m.disk[k].bytes_written >> 10));
+		       (unsigned long long)(m.disk[k].bytes_written >> 10), (double)m.disk[k].io_ns * 1e-9);
 		const struct cdrom *cd = m.disk[k].cd;
 		if (cd && cd->audio_calls)
 			printf("\ndisk %u: CD audio: %lu calls to play or read, %lu frames played (%.1f s)", k,
@@ -7511,9 +7917,13 @@ int nk_boot(const struct rom *rom, const struct nk_boot_options *options)
 		printf(" (%lu drawn with %s)", m.opengl.gpu_frames, gpu_renderer(m.gpu));
 	if (m.isp.calls)
 		printf("\nisp: %lu driver calls, %lu data pushed", m.isp.calls, m.isp.pushes);
-	if (m.sound.codec_writes)
-		printf("\nsound: %lu codec writes, %u Hz, %lu frames played, %lu recorded",
-		       m.sound.codec_writes, burgundy_rate(&m.sound), m.sound.frames_played, m.sound.frames_recorded);
+	if (m.sound.codec_writes) {
+		unsigned gl, gr;
+		burgundy_gain(&m.sound, &gl, &gr);
+		printf("\nsound: %lu codec writes, %u Hz, %lu frames played, %lu recorded, volume %.0f%% %.0f%%",
+		       m.sound.codec_writes, burgundy_rate(&m.sound), m.sound.frames_played, m.sound.frames_recorded,
+		       gl * 100.0 / 65536, gr * 100.0 / 65536);
+	}
 	if (m.sound.frames_through)
 		printf("\nsound: %lu frames with the CD's audio in them", m.sound.frames_through);
 	if (m.mic_file || m.mic->opens)

@@ -1,0 +1,3 @@
+# Drives plugged in, for Blue's file browser (/usr/libexec/blue/drive)
+ACTION=="add", SUBSYSTEM=="block", ENV{ID_FS_USAGE}=="filesystem", RUN+="/usr/libexec/blue/drive add %k"
+ACTION=="remove", SUBSYSTEM=="block", RUN+="/usr/libexec/blue/drive remove %k"

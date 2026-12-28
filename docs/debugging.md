@@ -336,8 +336,11 @@ and doesn't read it.
 | `BLUE_LIBUSB=FILE` | loads this libusb-1.0 rather than Blue's own or the system's (the tests' stand-in for it: `build/libusb-mock.so`); never in the USB helper running as root |
 | `BLUE_USB_MOUSE=1` | plugs Blue's [USB mouse](window.md#the-usb-mouse) in for a run that isn't in a window in real time (those have it) |
 | `BLUE_USB_HELPER_TEST=1` | (macOS) starts the USB helper as you, without asking for a password (it can then take only what you could: for the tests, with the stand-in's `BLUE_LIBUSB_MOCK_HELD`; see [above](#the-usb-test-disk)) |
+| `BLUE_AUDIO_CROSSOVER=HZ` | the sound goes out on 4 channels for two 2-way speakers, each driver on a channel of its own: the left's treble, the left's bass, the right's treble, the right's bass, split at HZ (4th-order Linkwitz-Riley); the bootable images set 2500 on an iMac14,4, whose speakers are wired so ([bootable.md](bootable.md#intel-macs)) |
+| `BLUE_READ_AHEAD=1` | (Linux) each disk or CD image is read through once in the background as it's attached, when it fits in half the memory free, so that Mac OS's reads come from memory (the bootable images set it, for a USB stick: [bootable.md](bootable.md)) |
 | `BLUE_LOG_MODEM=1` | the modem's commands, results and calls |
 | `BLUE_LOG_MP=1` | Multiprocessing Services' calls, task switches, timers and software interrupts |
+| `BLUE_LOG_HW=1` | the VM Manager's calls (but the frequent ones), pages pointed at other physical pages and what's written there, handlers the guest puts in the kernel's vector tables and their calls, and the translation it sets up in supervisor mode |
 | `BLUE_GHOSTSCRIPT=FILE` | the Ghostscript the virtual printer runs, rather than Blue's own or the host's (a stand-in for it, in the tests; `build/blue --version` says which it found, and `blue ps2pdf IN.ps OUT.pdf` makes a PDF with it) |
 | `BLUE_LOG_NET=1` | the Ethernet driver's calls, and when the virtual printer's job data starts to come (after half a second's silence) and what it answers |
 | `BLUE_LOG_PADS=1` | the game controllers' buttons and axes, and the mapping each went to; InputSprocket's calls to Blue Game Controllers, and each of a game's needs ([input.md](input.md#testing)) |
@@ -349,6 +352,7 @@ and doesn't read it.
 | `BLUE_LOG_USB=1` | USB's transfers and requests (`2`: the controller's register accesses too, not the frame number) |
 | `BLUE_LOG_WHEEL=1` | where each of the scroll wheel's turns went: the scroll bar clicked, the lines its action procedure scrolled, or why not ([guest-tools.md](guest-tools.md#the-scroll-wheel)) |
 | `BLUE_NET=1` | connects the Ethernet in instruction time too (then not reproducible) |
+| `BLUE_NET_BRIDGE=IFACE` | (Linux) the Ethernet bridged to that interface, or `auto`, the first wired one with a cable in (waiting a little for its link as the computer starts), instead of behind NAT; needs root or `CAP_NET_RAW` ([devices.md](devices.md#networking)) |
 | `BLUE_PERF=1` | the host processor's counters for the emulation thread, every second (Linux) |
 | `BLUE_RASTER_THREADS=N` | the software rasteriser's threads, counting the emulated processor's (3, or fewer processors if there are; 1 to 8) |
 | `BLUE_RAVE_FPS=1` | prints the 3D engine's frame rate every second |

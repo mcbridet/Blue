@@ -1699,6 +1699,11 @@ static bool usable(struct gpu *g)
 	return g->init_done && g->ready && !g->failed;
 }
 
+bool gpu_after_window(void)
+{
+	return gl_no_window_system();
+}
+
 struct gpu *gpu_open(bool allow_software)
 {
 	struct gpu *g = calloc(1, sizeof *g);

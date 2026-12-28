@@ -15,11 +15,12 @@
 #define HFSPLUS_MIN_SIZE (8u << 20)     /* the smallest volume hfsplus_format() makes */
 
 /*
- * Formats `size` bytes of the open file `fd` (from offset 0), at least
- * HFSPLUS_MIN_SIZE: an empty volume called `name` (UTF-8: 1-27 characters
- * of Mac OS Roman, no colons), made at `unix_time`. Returns 0 on success.
+ * Formats `size` bytes of the open file `fd` from `offset` (a wrapper's
+ * HFS+ volume: see hfs.h), at least HFSPLUS_MIN_SIZE: an empty volume
+ * called `name` (UTF-8: 1-27 characters of Mac OS Roman, no colons), made
+ * at `unix_time`. Returns 0 on success.
  */
-int hfsplus_format(int fd, uint64_t size, const char *name, int64_t unix_time);
+int hfsplus_format(int fd, uint64_t offset, uint64_t size, const char *name, int64_t unix_time);
 
 /*
  * Makes the HFS+ volume at `offset` in `fd`, `old_size` bytes (it ends

@@ -15,6 +15,7 @@
 
 static const uint8_t keyboard_handlers[] = { 1, 2, 3, 0 };      /* standard, extended, extended+right mods */
 static const uint8_t mouse_handlers[] = { 1, 2, 0 };            /* 100 and 200 cpi */
+static const uint8_t sound_handlers[] = { 2, 0 };
 
 static void reset_device(struct adb_device *d)
 {
@@ -27,6 +28,7 @@ void adb_init(struct adb_bus *b)
 	memset(b, 0, sizeof *b);
 	b->kbd = (struct adb_device){ 2, 2, 2, 2, keyboard_handlers };
 	b->mouse = (struct adb_device){ 3, 1, 3, 1, mouse_handlers };
+	b->sound = (struct adb_device){ 7, 2, 7, 2, sound_handlers };
 }
 
 static struct adb_device *device_at(struct adb_bus *b, unsigned addr)
@@ -35,6 +37,8 @@ static struct adb_device *device_at(struct adb_bus *b, unsigned addr)
 		return &b->kbd;
 	if (b->mouse.addr == addr)
 		return &b->mouse;
+	if (b->sound.addr == addr)
+		return &b->sound;
 	return NULL;
 }
 
@@ -51,22 +55,28 @@ static int clamp7(int v)
 	return v < -64 ? -64 : v > 63 ? 63 : v;
 }
 
+/* Two codes from a queue (0xFF the second if there's no other), or -1 if it's empty */
+static int two_codes(const uint8_t *queue, unsigned size, unsigned *head, unsigned *count, uint8_t reply[8])
+{
+	if (!*count)
+		return -1;
+	for (unsigned k = 0; k < 2; k++) {
+		reply[k] = 0xFF;
+		if (*count) {
+			reply[k] = queue[*head];
+			*head = (*head + 1) % size;
+			--*count;
+		}
+	}
+	return 2;
+}
+
 static int talk_register0(struct adb_bus *b, struct adb_device *d, uint8_t reply[8])
 {
-	if (d == &b->kbd) {
-		if (!b->key_count)
-			return -1;
-		reply[0] = b->keys[b->key_head];
-		b->key_head = (b->key_head + 1) % ADB_KEY_QUEUE;
-		b->key_count--;
-		reply[1] = 0xFF;
-		if (b->key_count) {
-			reply[1] = b->keys[b->key_head];
-			b->key_head = (b->key_head + 1) % ADB_KEY_QUEUE;
-			b->key_count--;
-		}
-		return 2;
-	}
+	if (d == &b->sound)
+		return two_codes(b->sound_keys, sizeof b->sound_keys, &b->sound_head, &b->sound_count, reply);
+	if (d == &b->kbd)
+		return two_codes(b->keys, ADB_KEY_QUEUE, &b->key_head, &b->key_count, reply);
 	if (!b->mouse_dx && !b->mouse_dy && !b->button_count)
 		return -1;
 	int dx = clamp7(b->mouse_dx), dy = clamp7(b->mouse_dy);
@@ -87,7 +97,8 @@ int adb_command(struct adb_bus *b, uint8_t cmd, const uint8_t *data, unsigned le
 	if ((cmd & 0x0F) == ADB_CMD_RESET) {
 		reset_device(&b->kbd);
 		reset_device(&b->mouse);
-		b->key_count = 0;
+		reset_device(&b->sound);
+		b->key_count = b->sound_count = 0;
 		b->mouse_dx = b->mouse_dy = 0;
 		return 0;
 	}
@@ -134,6 +145,8 @@ int adb_command(struct adb_bus *b, uint8_t cmd, const uint8_t *data, unsigned le
 	default:        /* flush */
 		if (d == &b->kbd)
 			b->key_count = 0;
+		if (d == &b->sound)
+			b->sound_count = 0;
 		return 0;
 	}
 }
@@ -144,6 +157,8 @@ int adb_pending(const struct adb_bus *b, uint16_t mask)
 		return b->kbd.addr;
 	if ((b->mouse_dx || b->mouse_dy || b->button_count) && (mask >> b->mouse.addr & 1))
 		return b->mouse.addr;
+	if (b->sound_count && (mask >> b->sound.addr & 1))
+		return b->sound.addr;
 	return -1;
 }
 
@@ -154,6 +169,13 @@ void adb_key(struct adb_bus *b, uint8_t code, bool down)
 		b->held[(code & 0x7F) >> 3] |= bit;
 	else
 		b->held[(code & 0x7F) >> 3] &= (uint8_t)~bit;
+	unsigned volume = (code & 0x7F) - ADB_KEY_VOLUME_UP;
+	if (volume < 3) {
+		if (b->sound_count < sizeof b->sound_keys)
+			b->sound_keys[(b->sound_head + b->sound_count++) % sizeof b->sound_keys] =
+				(uint8_t)((3 - volume) | (down ? 0 : 0x80));
+		return;
+	}
 	if (b->key_count >= ADB_KEY_QUEUE)
 		return;
 	b->keys[(b->key_head + b->key_count) % ADB_KEY_QUEUE] = (uint8_t)((code & 0x7F) | (down ? 0 : 0x80));

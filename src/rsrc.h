@@ -20,6 +20,9 @@ struct rsrc {
 /* Resources of one type must be adjacent. Returns the fork's size, or 0 if `size` is too small. */
 size_t rsrc_build(const struct rsrc *r, unsigned n, uint8_t *out, size_t size);
 
+/* Sets the attributes (resSysHeap 0x40, resPurgeable 0x20, resLocked 0x10, ...) of a built fork's k'th resource */
+void rsrc_set_attributes(uint8_t *fork, unsigned k, uint8_t attributes);
+
 /* The index'th resource of a type in a fork of `len` bytes (its data points into the fork): 0, or -1 if none */
 int rsrc_find(const uint8_t *fork, size_t len, uint32_t type, unsigned index, struct rsrc *out);
 

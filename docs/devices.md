@@ -368,7 +368,7 @@ open connections out; nothing outside can connect in unless a port is forwarded 
 (`--forward`, or the launcher's and Settings' Devices page: see
 [window.md](window.md#the-launcher), and `net_forwards_set()` in `net.c`, which asks
 libslirp's `slirp_add_hostfwd()` for it, the guest's side 10.0.2.15). Only IP gets through,
-so AppleTalk over Ethernet finds nobody (and makes startup wait, though
+so AppleTalk over Ethernet finds nobody (bridged, below, it doesn't) (and makes startup wait, though
 fast start mostly hides that; see [Mac OS 9](bring-up.md#mac-os-9)).
 
 A fresh Mac OS 8.5 has TCP/IP set up for Ethernet and DHCP but inactive:
@@ -386,6 +386,37 @@ back to the guest at the end of `net_poll()`. A guest forward is one byte stream
 that a connection opened or closed, and Blue can't close one, so a job counts as whole when its
 control file and every data file it names have come, in either order, and a stream quiet for 30
 seconds in the middle of one is taken as cut off. See [printing.md](printing.md).
+
+**Bridged (Linux).** With `BLUE_NET_BRIDGE=IFACE` (or `auto`: the first
+wired interface, a device's and not Wi-Fi, with a cable in), Blue sends the
+guest's frames straight out of that interface and gives it the
+interface's frames for it (its own address's, broadcast and multicast),
+through a packet socket (`AF_PACKET`, promiscuous), instead of libslirp:
+Mac OS is a computer of the network's own, with the address its DHCP
+server gives it, reachable from the network, and AppleTalk works (file
+sharing with real Macs, network games, AppleTalk printers). Its Ethernet
+address is the interface's made locally administered (bit 1 of the first
+byte; the last bit flipped if the interface's already was), so it's the
+same each time on a computer, and the DHCP server gives the same address
+again. It needs a cable in as the Mac starts (else it's libslirp, saying
+why), and the rights for a packet socket (root, or `CAP_NET_RAW`). With
+`auto`, a wired interface whose link isn't up yet, as just after the
+computer starts (a link takes a few seconds to come up), is brought up if
+it's down and waited for: it's decided as Mac OS first sends a frame,
+which waits for the link (dropped meanwhile) up to 10 seconds after the
+Mac started, then bridged, or else behind libslirp. The
+interface's GRO is turned off (`ETHTOOL_SGRO`), which would merge its
+frames into bigger ones than the guest's Ethernet takes. Mac OS's driver
+leaves an 802.3 frame's length 0 (AppleTalk's: AARP, DDP), for the
+hardware's layer to fill in, and lanLib does (a receiver takes 0 as no
+data). Two Macs bridged to one network find each other: the second's
+AARP probe for the first's node gets an answer, and it takes another.
+The host and the
+guest don't hear each other through it (a card doesn't loop frames back),
+port forwarding has nothing to do, and the virtual printer isn't there
+(it's libslirp's). Wi-Fi can't be bridged so (an access point only takes
+its client's own address). The bootable images set `auto`
+([bootable.md](bootable.md)).
 
 `BLUE_NET=1` connects the Ethernet in instruction-time runs too (the
 host network's timing then makes them unreproducible), and

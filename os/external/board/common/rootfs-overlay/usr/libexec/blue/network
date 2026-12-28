@@ -1,0 +1,16 @@
+#!/bin/sh
+# The network: Ethernet, and Wi-Fi with the networks in blue/wifi.conf on the BLUE drive (wpa_supplicant's
+# configuration), each given its address by DHCP (dhcpcd); then the clock set from the internet
+
+conf=/mnt/BLUE/blue/wifi.conf
+[ -d /mnt/BLUE/blue ] || conf=/run/blue/wifi.conf
+[ -e "$conf" ] || cp /usr/share/blue/wifi.conf "$conf"
+
+mkdir -p /run/wpa_supplicant
+for w in /sys/class/net/*/wireless; do
+	[ -e "$w" ] || continue
+	i=$(basename "$(dirname "$w")")
+	wpa_supplicant -B -i "$i" -c "$conf" -D nl80211
+done
+dhcpcd -b -q
+ntpd -p pool.ntp.org

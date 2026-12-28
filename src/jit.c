@@ -419,7 +419,15 @@ static void fault_handler(int sig, siginfo_t *si, void *ctx)
 		}
 	}
 	/* not ours */
+	static volatile sig_atomic_t passing_on;
 	const struct sigaction *old = sig == SIGBUS ? &old_bus : &old_segv;
+	if (passing_on) {       /* (back again from the one passed to: SDL's raises the signal anew. The default, then) */
+		struct sigaction dfl = { 0 };
+		dfl.sa_handler = SIG_DFL;
+		sigaction(sig, &dfl, NULL);
+		return;
+	}
+	passing_on = 1;
 	if ((old->sa_flags & SA_SIGINFO) && old->sa_sigaction) {
 		old->sa_sigaction(sig, si, ctx);
 	} else if (old->sa_handler != SIG_DFL && old->sa_handler != SIG_IGN) {
@@ -427,6 +435,7 @@ static void fault_handler(int sig, siginfo_t *si, void *ctx)
 	} else {
 		sigaction(sig, old, NULL);      /* the fault happens again, as if we weren't here */
 	}
+	passing_on = 0;
 }
 
 /* The protection for host page h of the view */
@@ -483,6 +492,47 @@ static void flags_changed(void *ctx, uint32_t page, uint32_t count)
 	}
 }
 
+/*
+ * Puts the handler first for `sig`, what was there going on behind it as
+ * *old. A library can put its own first later, which takes faults that are
+ * ours for its own: SDL's KMS/DRM puts one there (to give the console its
+ * keyboard back on a crash), and raises each fault afresh, which kills us.
+ */
+static bool claim(int sig, struct sigaction *old)
+{
+	struct sigaction cur, sa = { 0 };
+	if (sigaction(sig, NULL, &cur))
+		return false;
+	if ((cur.sa_flags & SA_SIGINFO) && cur.sa_sigaction == fault_handler)
+		return true;
+	struct sigaction was = *old;
+	*old = cur;                     /* (before ours is there: a fault meanwhile goes on to it) */
+	sa.sa_sigaction = fault_handler;
+	sa.sa_flags = SA_SIGINFO;
+	sigemptyset(&sa.sa_mask);
+	if (sigaction(sig, &sa, NULL)) {
+		*old = was;
+		return false;
+	}
+	return true;
+}
+
+static bool claim_faults(void)
+{
+	return claim(SIGSEGV, &old_segv) && claim(SIGBUS, &old_bus);
+}
+
+void jit_claim_faults(void)
+{
+	for (unsigned k = 0; k < MAX_JITS; k++)
+		if (live_jits[k]) {
+			if (!claim_faults())
+				fprintf(stderr, "jit: cannot take SIGSEGV and SIGBUS back (%s): a fault in guest memory ends Blue\n",
+					strerror(errno));
+			return;
+		}
+}
+
 static void fastmem_init(struct jit *j)
 {
 	const char *mode = getenv("BLUE_JIT_FASTMEM");
@@ -505,20 +555,11 @@ static void fastmem_init(struct jit *j)
 		free(prot);
 		return;
 	}
-	static bool installed;
-	if (!installed) {
-		struct sigaction sa = { 0 };
-		sa.sa_sigaction = fault_handler;
-		sa.sa_flags = SA_SIGINFO;
-		sigemptyset(&sa.sa_mask);
-		if (sigaction(SIGSEGV, &sa, &old_segv) || sigaction(SIGBUS, &sa, &old_bus)) {
-			sigaction(SIGSEGV, &old_segv, NULL);
-			mem_view_free(view);
-			munmap(sites, MAX_SITES * sizeof(struct jit_site));
-			free(prot);
-			return;
-		}
-		installed = true;
+	if (!claim_faults()) {
+		mem_view_free(view);
+		munmap(sites, MAX_SITES * sizeof(struct jit_site));
+		free(prot);
+		return;
 	}
 	live_jits[slot] = j;
 	j->view = view;
@@ -1004,6 +1045,10 @@ struct jit *jit_create(struct mem *mem)
 void jit_free(struct jit *j)
 {
 	(void)j;
+}
+
+void jit_claim_faults(void)
+{
 }
 
 enum ppc_exit jit_run(struct jit *j, struct ppc_cpu *c, uint64_t budget)

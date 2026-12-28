@@ -58,6 +58,13 @@ size_t rsrc_build(const struct rsrc *r, unsigned n, uint8_t *out, size_t size)
 	return map_off + map_len;
 }
 
+void rsrc_set_attributes(uint8_t *fork, unsigned k, uint8_t attributes)
+{
+	uint8_t *map = fork + be32(fork + 4);
+	unsigned ntypes = be16(map + MAP_HEADER) + 1u;
+	map[MAP_HEADER + 2 + 8 * ntypes + 12 * k + 4] = attributes;
+}
+
 int rsrc_find(const uint8_t *fork, size_t len, uint32_t type, unsigned index, struct rsrc *out)
 {
 	if (len < 16)

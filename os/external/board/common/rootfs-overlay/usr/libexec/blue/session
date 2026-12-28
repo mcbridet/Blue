@@ -1,0 +1,42 @@
+#!/bin/sh
+# Blue, full screen on the GPU (SDL's KMS/DRM video, ALSA's sound), with its settings, disks and prints on the BLUE
+# drive (/mnt/BLUE/blue), and its messages in blue/log.txt there. Quitting Blue turns the computer off; if it stops
+# any other way it's started again, at once up to 5 times a minute, then every 10 seconds.
+
+home=/mnt/BLUE
+mountpoint -q "$home" || home=/tmp
+export HOME="$home" XDG_CONFIG_HOME="$home" USER=root LOGNAME=root XDG_RUNTIME_DIR=/run/blue/runtime
+export SDL_VIDEODRIVER=kmsdrm SDL_AUDIODRIVER=alsa
+# (disk and CD images read into memory as they're attached, when they fit: a USB stick is slow at reading here and
+# there, as Mac OS does)
+export BLUE_READ_AHEAD=1
+# (Mac OS on the network itself, bridged, through the first Ethernet port with a cable in as it starts, its link
+# waited for a little just after the computer starts; else, Wi-Fi say, behind NAT)
+export BLUE_NET_BRIDGE=auto
+# (the iMac14,4's speakers: a tweeter and a woofer each side, a channel each, silent unless there are 4)
+case $(cat /sys/class/dmi/id/product_name 2> /dev/null) in
+iMac14,4) export BLUE_AUDIO_CROSSOVER=2500 ;;
+esac
+mkdir -p -m 0700 "$XDG_RUNTIME_DIR"
+mkdir -p "$home/blue"
+cd "$home" || exit 1
+log=$home/blue/log.txt
+: > "$log"
+
+starts=
+while :; do
+	/usr/bin/blue launch >> "$log" 2>&1
+	rc=$?
+	echo "session: Blue stopped ($rc)" >> "$log"
+	[ "$rc" = 0 ] && break
+	blue-splash 2> /dev/null
+	now=$(cut -d. -f1 /proc/uptime)
+	starts="$(for t in $starts; do [ $((now - t)) -lt 60 ] && echo "$t"; done) $now"
+	if [ "$(echo $starts | wc -w)" -gt 5 ]; then
+		sleep 10
+	else
+		sleep 1
+	fi
+done
+sync
+poweroff

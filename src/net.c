@@ -13,6 +13,17 @@
 #include <time.h>
 #include <unistd.h>
 
+#ifdef __linux__
+#include <dirent.h>
+#include <linux/ethtool.h>
+#include <linux/if_packet.h>
+#include <linux/sockios.h>
+#include <net/ethernet.h>
+#include <net/if.h>
+#include <sys/ioctl.h>
+#include <sys/stat.h>
+#endif
+
 #include "be.h"
 #include "hostlib.h"
 
@@ -117,6 +128,7 @@ void net_input(struct net *n, const uint8_t *data, size_t len)
 }
 
 static void backend_send(struct net_backend *b, const uint8_t *frame, size_t len);
+static void net_decide(struct net *n);
 
 /*
  * Receiving: lanLib's initialization installs an interrupt handler for the
@@ -292,8 +304,19 @@ void net_call(struct net *n, struct ndrv_call *c)
 			n->sent++;
 			n->bytes_sent += len;
 			n->traffic_tb = c->tb;
-			if (n->backend)
-				backend_send(n->backend, mem_ptr(m, a[0]), len);
+			if (n->pending[0])
+				net_decide(n);
+			if (n->backend) {
+				/*
+				 * (an 802.3 frame's length is left 0 by Mac OS's driver, for the hardware's layer to fill
+				 * in, as for AppleTalk's: receivers take 0 as no data)
+				 */
+				uint8_t frame[NET_FRAME_MAX];
+				memcpy(frame, mem_ptr(m, a[0]), len);
+				if (be16(frame + 12) == 0)
+					put_be16(frame + 12, (uint16_t)(len - 14));
+				backend_send(n->backend, frame, len);
+			}
 		}
 		ndrv_finish(c, 0);
 		return;
@@ -380,6 +403,7 @@ struct net_timer {
 
 struct net_backend {
 	struct net *net;
+	int packet_fd;                  /* bridged: the interface's packet socket (then there's no libslirp) */
 	void *lib, *slirp;
 	void *(*slirp_new)(const struct slirp_config *, const struct slirp_cb *, void *);
 	void (*slirp_input)(void *, const uint8_t *, int);
@@ -494,15 +518,221 @@ static int cb_get_revents(int idx, void *opaque)
 
 static void backend_send(struct net_backend *b, const uint8_t *frame, size_t len)
 {
-	b->slirp_input(b->slirp, frame, (int)len);
+	if (b->lib)
+		b->slirp_input(b->slirp, frame, (int)len);
+	else if (send(b->packet_fd, frame, len, 0) < 0)
+		b->net->dropped++;
 }
+
+/* ---- the host side: bridged to an interface (Linux) ---------------------------------------- */
+
+#ifdef __linux__
+/* Whether the interface has a cable in (its link is up) */
+static bool carrier(const char *ifname)
+{
+	char path[64], c = '0';
+	snprintf(path, sizeof path, "/sys/class/net/%s/carrier", ifname);
+	FILE *f = fopen(path, "r");
+	if (f) {
+		if (fread(&c, 1, 1, f) != 1)
+			c = '0';
+		fclose(f);
+	}
+	return c == '1';
+}
+
+/* The first wired interface (a device's, not Wi-Fi), with a cable in if `linked`, into `name`; false if none */
+static bool first_wired(char name[IF_NAMESIZE], bool linked)
+{
+	DIR *dir = opendir("/sys/class/net");
+	struct dirent *e;
+	bool found = false;
+	while (dir && !found && (e = readdir(dir))) {
+		char path[300];
+		struct stat st;
+		if (e->d_name[0] == '.' || strlen(e->d_name) >= IF_NAMESIZE)
+			continue;
+		snprintf(path, sizeof path, "/sys/class/net/%s/device", e->d_name);
+		bool device = stat(path, &st) == 0;
+		snprintf(path, sizeof path, "/sys/class/net/%s/wireless", e->d_name);
+		if (device && stat(path, &st) != 0 && (!linked || carrier(e->d_name))) {
+			snprintf(name, IF_NAMESIZE, "%s", e->d_name);
+			found = true;
+		}
+	}
+	if (dir)
+		closedir(dir);
+	return found;
+}
+
+/* The guest's address: the interface's, made locally administered (and not the interface's own) */
+static void guest_mac(struct net *n, const uint8_t *host)
+{
+	memcpy(n->mac, host, 6);
+	n->mac[0] = (uint8_t)((host[0] | 0x02) & ~0x01);
+	if (n->mac[0] == host[0])
+		n->mac[5] ^= 0x01;
+}
+
+/*
+ * A wired interface whose link isn't up (yet) for `auto` to wait for: brought up if it's down, so that
+ * its link comes up if a cable's in, and the guest's address made from its
+ */
+static bool bridge_pending(struct net *n)
+{
+	char ifname[IF_NAMESIZE];
+	if (!first_wired(ifname, false))
+		return false;
+	int fd = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0);
+	struct ifreq ifr = { 0 };
+	snprintf(ifr.ifr_name, sizeof ifr.ifr_name, "%s", ifname);
+	bool ok = fd >= 0 && !ioctl(fd, SIOCGIFHWADDR, &ifr);
+	if (ok)
+		guest_mac(n, (const uint8_t *)ifr.ifr_hwaddr.sa_data);
+	if (ok && !ioctl(fd, SIOCGIFFLAGS, &ifr) && !(ifr.ifr_flags & IFF_UP)) {
+		ifr.ifr_flags |= IFF_UP;
+		if (ioctl(fd, SIOCSIFFLAGS, &ifr))
+			fprintf(stderr, "net: %s is down, and can't be brought up (%s)\n", ifname, strerror(errno));
+	}
+	if (fd >= 0)
+		close(fd);
+	if (ok) {
+		snprintf(n->pending, sizeof n->pending, "%s", ifname);
+		n->pending_until_ns = clock_ns(NULL) + NET_LINK_WAIT_NS;
+	}
+	return ok;
+}
+
+static bool bridge_start(struct net *n, const char *want, char *why, size_t size)
+{
+	char ifname[IF_NAMESIZE];
+	if (strcmp(want, "auto") == 0) {
+		if (!first_wired(ifname, true)) {
+			snprintf(why, size, "no wired interface has a cable in");
+			return false;
+		}
+	} else if (strlen(want) >= IF_NAMESIZE) {
+		snprintf(why, size, "there's no interface %s", want);
+		return false;
+	} else {
+		snprintf(ifname, sizeof ifname, "%s", want);
+	}
+	unsigned index = if_nametoindex(ifname);
+	if (!index) {
+		snprintf(why, size, "there's no interface %s", ifname);
+		return false;
+	}
+	if (!carrier(ifname)) {
+		snprintf(why, size, "%s has no cable in (or isn't up)", ifname);
+		return false;
+	}
+	int fd = socket(AF_PACKET, SOCK_RAW | SOCK_NONBLOCK | SOCK_CLOEXEC, htons(ETH_P_ALL));
+	if (fd < 0) {
+		snprintf(why, size, "%s%s", strerror(errno), errno == EPERM ? " (it takes root, or CAP_NET_RAW)" : "");
+		return false;
+	}
+	struct sockaddr_ll at = { .sll_family = AF_PACKET, .sll_protocol = htons(ETH_P_ALL), .sll_ifindex = (int)index };
+	struct packet_mreq promisc = { .mr_ifindex = (int)index, .mr_type = PACKET_MR_PROMISC };
+	struct ifreq ifr = { 0 };
+	snprintf(ifr.ifr_name, sizeof ifr.ifr_name, "%s", ifname);
+	if (bind(fd, (struct sockaddr *)&at, sizeof at) ||
+	    setsockopt(fd, SOL_PACKET, PACKET_ADD_MEMBERSHIP, &promisc, sizeof promisc) ||
+	    ioctl(fd, SIOCGIFHWADDR, &ifr)) {
+		snprintf(why, size, "%s: %s", ifname, strerror(errno));
+		close(fd);
+		return false;
+	}
+	guest_mac(n, (const uint8_t *)ifr.ifr_hwaddr.sa_data);
+	/*
+	 * (the interface's frames merged into bigger ones as they come, GRO, would be more than the guest's
+	 * Ethernet takes: the guest gets them as they were)
+	 */
+	struct ethtool_value gro = { .cmd = ETHTOOL_SGRO, .data = 0 };
+	ifr.ifr_data = (void *)&gro;
+	if (ioctl(fd, SIOCETHTOOL, &ifr))
+		fprintf(stderr, "net: %s's GRO is still on (%s): bigger frames than Ethernet's won't reach Mac OS\n", ifname,
+			strerror(errno));
+	struct net_backend *b = calloc(1, sizeof *b);
+	if (!b) {
+		close(fd);
+		snprintf(why, size, "out of memory");
+		return false;
+	}
+	b->net = n;
+	b->packet_fd = fd;
+	n->backend = b;
+	snprintf(n->bridged, sizeof n->bridged, "%s", ifname);
+	return true;
+}
+
+/* The interface's frames for the guest: its own, broadcast and multicast (not the host's outgoing ones) */
+static void bridge_poll(struct net_backend *b, int timeout_ms)
+{
+	struct pollfd p = { .fd = b->packet_fd, .events = POLLIN };
+	if (poll(&p, 1, timeout_ms) <= 0)
+		return;
+	for (unsigned k = 0; k < NET_QUEUE; k++) {
+		uint8_t frame[NET_FRAME_MAX];
+		struct sockaddr_ll from;
+		socklen_t from_len = sizeof from;
+		ssize_t len = recvfrom(b->packet_fd, frame, sizeof frame, MSG_TRUNC, (struct sockaddr *)&from, &from_len);
+		if (len < 0)
+			return;
+		if (from.sll_pkttype == PACKET_OUTGOING || len < 14 || (!(frame[0] & 1) && memcmp(frame, b->net->mac, 6)))
+			continue;
+		net_input(b->net, frame, (size_t)len);  /* (dropped there if it was cut short: more than Ethernet's) */
+	}
+}
+#endif
 
 static struct in_addr ipv4(uint32_t a)
 {
 	return (struct in_addr){ htonl(a) };
 }
 
+static bool nat_start(struct net *n);
+
 bool net_start(struct net *n)
+{
+	const char *bridge = getenv("BLUE_NET_BRIDGE");
+	if (bridge && bridge[0]) {
+		char why[200];
+#ifdef __linux__
+		if (bridge_start(n, bridge, why, sizeof why))
+			return true;
+		if (!strcmp(bridge, "auto") && bridge_pending(n)) {
+			printf("net: %s's link isn't up yet: Ethernet is bridged to it if it is when Mac OS first sends "
+			       "(else behind NAT)\n", n->pending);
+			return true;
+		}
+#else
+		snprintf(why, sizeof why, "bridging is Linux's only");
+#endif
+		printf("net: not bridged (%s): behind NAT instead\n", why);
+	}
+	return nat_start(n);
+}
+
+/* As Mac OS sends a frame, with an interface pending: bridged to it if its link is up, else NAT once it's waited */
+static void net_decide(struct net *n)
+{
+#ifdef __linux__
+	char why[200];
+	if (carrier(n->pending) && bridge_start(n, n->pending, why, sizeof why)) {
+		n->pending[0] = '\0';
+	} else if (clock_ns(NULL) >= n->pending_until_ns) {
+		printf("net: not bridged (%s's link didn't come up): behind NAT instead\n", n->pending);
+		n->pending[0] = '\0';
+		nat_start(n);
+	}
+	if (!n->pending[0] && n->started)
+		n->started(n, n->started_ctx);
+#else
+	n->pending[0] = '\0';
+#endif
+}
+
+static bool nat_start(struct net *n)
 {
 	struct net_backend *b = calloc(1, sizeof *b);
 	if (!b)
@@ -618,6 +848,12 @@ unsigned net_forwards_set(struct net *n, const struct net_forward *f, unsigned c
 			snprintf(err, size, "The Mac has no network behind it (it needs libslirp, and real time).");
 		return 0;
 	}
+	if (!b->lib) {
+		if (err && size && count)
+			snprintf(err, size, "Mac OS is on %s's network itself (bridged): connect to its own address.",
+				 n->bridged);
+		return 0;
+	}
 	for (unsigned k = 0; k < b->forwards && b->slirp_remove_hostfwd; k++)
 		b->slirp_remove_hostfwd(b->slirp, b->forward[k].udp, ipv4(b->forward[k].address), b->forward[k].host_port);
 	b->forwards = 0;
@@ -665,6 +901,8 @@ bool net_service_add(struct net *n, const struct net_service *s, char *err, size
 	struct net_service_slot *slot = NULL;
 	if (!b)
 		why = "The Mac has no network behind it (it needs libslirp, and real time).";
+	else if (!b->lib)
+		why = "Mac OS is on the network itself (bridged), where Blue doesn't answer as a computer of its own.";
 	else if (!b->slirp_add_guestfwd || !b->slirp_socket_recv || !b->slirp_socket_can_recv)
 		why = "This libslirp can't give the guest a service of Blue's.";
 	else if (service_find(b, s->address, s->port))
@@ -736,6 +974,12 @@ void net_poll(struct net *n, int timeout_ms)
 	struct net_backend *b = n->backend;
 	if (!b)
 		return;
+#ifdef __linux__
+	if (!b->lib) {
+		bridge_poll(b, timeout_ms);
+		return;
+	}
+#endif
 	uint32_t timeout = timeout_ms < 0 ? UINT32_MAX : (uint32_t)timeout_ms;
 	b->nfds = 0;
 	b->pollfds_fill(b->slirp, &timeout, cb_add_poll, b);           /* (which may shorten it) */
@@ -762,9 +1006,14 @@ void net_free(struct net *n)
 {
 	struct net_backend *b = n->backend;
 	if (b) {
-		b->slirp_cleanup(b->slirp);
-		dlclose(b->lib);
+		if (b->lib) {
+			b->slirp_cleanup(b->slirp);
+			dlclose(b->lib);
+		} else {
+			close(b->packet_fd);
+		}
 		free(b);
 		n->backend = NULL;
+		n->bridged[0] = '\0';
 	}
 }

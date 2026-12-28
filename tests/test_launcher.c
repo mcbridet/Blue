@@ -21,6 +21,7 @@
 
 #include "../src/disk.h"
 #include "../src/display.h"
+#include "../src/hfs.h"
 #include "../src/hostlib.h"
 #include "../src/launcher.h"
 #include "../src/machinecfg.h"
@@ -184,6 +185,15 @@ static void test_machine(struct launcher *l)
 	CHECK(!l->file->mic_off && !l->file->right_click_off);
 	CHECK(file_says(settings, "microphone = on") && file_says(settings, "right-click = on"));
 
+	/* starting the Mac without the launcher: the file's, off unless turned on; then it's skipped if the Mac can start */
+	CHECK(!launcher_switch(l, UI_SWITCH_SKIP_LAUNCHER) && !launcher_skip(l));
+	CHECK(launcher_do(l, UI_LAUNCH_SWITCH, UI_SWITCH_SKIP_LAUNCHER, 1, NULL) == NULL);
+	launcher_describe(l, &ui);
+	CHECK(ui.on[UI_SWITCH_SKIP_LAUNCHER] && l->file->skip_launcher && file_says(settings, "skip = on"));
+	CHECK(launcher_skip(l) == l->can_start);
+	CHECK(launcher_do(l, UI_LAUNCH_SWITCH, UI_SWITCH_SKIP_LAUNCHER, 0, NULL) == NULL);
+	CHECK(!l->file->skip_launcher && !launcher_skip(l) && file_says(settings, "skip = off"));
+
 	/* kept: read from the file, it's the same machine */
 	struct settings *back = malloc(sizeof *back);
 	char err[600];
@@ -263,7 +273,8 @@ static void test_new_disk(struct launcher *l)
 	CHECK(stat(chosen, &st) == 0 && st.st_size == 1024 << 20);
 	uint8_t vh[2];
 	int fd = open(chosen, O_RDONLY);
-	CHECK(fd >= 0 && pread(fd, vh, 2, 1024) == 2 && vh[0] == 'H' && vh[1] == '+');    /* (index 1: HFS+) */
+	CHECK(fd >= 0 && pread(fd, vh, 2, 1024) == 2 && vh[0] == 'B' && vh[1] == 'D');    /* (index 1: HFS+, in a wrapper) */
+	CHECK(fd >= 0 && pread(fd, vh, 2, HFS_WRAPPER_OFFSET + 1024) == 2 && vh[0] == 'H' && vh[1] == '+');
 	if (fd >= 0)
 		close(fd);
 	/* made bigger: HFS+ only, and only bigger */
@@ -277,8 +288,8 @@ static void test_new_disk(struct launcher *l)
 	msg = launcher_do(l, UI_LAUNCH_RESIZE, 0, 1024, NULL);
 	CHECK(msg && strstr(msg, "Mac OS Standard (HFS)"));
 	CHECK(stat(m->drive[0].path, &st) == 0 && st.st_size == 500 << 20);
-	msg = launcher_do(l, UI_LAUNCH_NEW_DISK, 1, 4, NULL);
-	CHECK(msg && strstr(msg, "8 MB or more") && m->drives == 3);
+	msg = launcher_do(l, UI_LAUNCH_NEW_DISK, 1, 16, NULL);
+	CHECK(msg && strstr(msg, "20 MB or more") && m->drives == 3);
 	/* no room: said, and nothing made */
 	CHECK(launcher_do(l, UI_LAUNCH_ADD_EMPTY_CDROM, 0, 0, NULL) == NULL);
 	snprintf(chosen, sizeof chosen, "%s/Nope.img", dir);

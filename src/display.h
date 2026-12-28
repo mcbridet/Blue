@@ -61,6 +61,7 @@ enum display_event_type {
 	DISPLAY_EVENT_PAD_BUTTON,       /* pad, button (pad.h's, SDL's), down */
 	DISPLAY_EVENT_PAD_AXIS,         /* pad, button: the axis (pad.h's), value (-32768 to 32767; triggers 0 up) */
 	DISPLAY_EVENT_FOCUS,            /* down: whether the window now has the keyboard focus */
+	DISPLAY_EVENT_EJECT,            /* the keyboard's eject key was pressed */
 };
 
 struct display_event {

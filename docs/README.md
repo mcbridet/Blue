@@ -41,6 +41,9 @@ test and debug it.
 
 - [building.md](building.md): building, the tests, CI, packaging and
   releases.
+- [bootable.md](bootable.md): the bootable images, for a PC's USB stick and
+  a Raspberry Pi 5, that start straight into Blue: using, building and
+  trying them.
 - [debugging.md](debugging.md): instruction time, input scripts, tracing,
   the `BLUE_*` environment variables, and the tools.
 - [layout.md](layout.md): what's where in the source.

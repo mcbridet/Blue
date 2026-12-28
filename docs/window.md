@@ -145,6 +145,18 @@ windows of the time (the Finder's move the selection). Again not while a
 game has the mouse, where the arrows would move the player. F12 is Blue's
 own (the menu), and isn't passed on.
 
+A keyboard's volume keys (up, down and mute) are Mac OS's, as the Apple
+Adjustable Keyboard's were: that keyboard had them on an ADB device of
+their own (address 7, handler 2: 3 up, 2 down, 1 mute), which Mac OS has
+handled itself since System 7.1, changing its volume with a click to hear
+it by (`src/adb.c` has it, and `adb_key()` sends it ADB codes 0x48, 0x49 and
+0x4A, which later keyboards use for them). The eject key does what it does
+on a Mac: Mac OS puts the disc away and ejects it (the first CD-ROM drive's
+with one in, else the floppy disk), unless it has files open on it
+(`eject_key()` in `src/nk.c`, with the code that puts the shared folder's
+volume away: [drives.md](drives.md)); one it hasn't mounted is taken out.
+On macOS, macOS keeps these keys for itself.
+
 Every Command-key combination is Mac OS's, on macOS too. SDL makes a menu
 bar of its own when it starts (`CreateApplicationMenus()` in SDL 2.32.10's
 `SDL_cocoaevents.m`, and SDL3's under sdl2-compat; whenever it makes the
@@ -371,6 +383,13 @@ thread (`start_machine()`, which `boot` runs too), in the same
 down and started again in between (a window opened, closed and opened
 again three times over with macOS's own driver did it without trouble). What the machine is, is what `boot` with no options
 would start.
+
+**Start this Mac as Blue opens** (the Settings page; `[launcher] skip` in
+the settings file, the same for every machine) skips the launcher: `blue
+launch` starts the machine chosen at once (`launcher_skip()`), without
+opening the launcher's window, if it can start (the check Start makes);
+if it can't, the launcher opens as usual and says why. The switch is in
+Settings in a run too, to turn it off again.
 
 ### Testing it
 
@@ -661,9 +680,28 @@ also lays out the shared folder's, with B-trees of any size) the
 way Disk Initialization does (`hfsck` from hfsutils accepts it), or an
 HFS+ one (`src/hfsplus.c`: 4 KB allocation blocks and B-tree nodes, the
 allocation file, then the extents and catalog B-trees, as Mac OS's own; macOS's
-`fsck_hfs` accepts it, and Mac OS 8.5 and 9.2.2 mount it). `blue disk resize`
+`fsck_hfs` accepts it, and Mac OS 8.5 and 9.2.2 mount it), in an HFS
+wrapper. Mac OS 9 starts up only from an HFS+ volume in a wrapper (TN1150):
+an HFS volume, software-locked, whose bad blocks are the HFS+ volume, and
+whose System file's 'boot' resource 2 is what the Start Manager runs to
+mount it (with no wrapper, even Apple's own 9.2.2 volume shows the
+flashing question mark). Blue's wrapper (`hfs_wrapper_write()` in
+`src/hfs.c`) puts the HFS+ volume 8 MB in (`HFS_WRAPPER_OFFSET`, room for
+the wrapper of any disk up to 128 GB, so it's laid out again as the disk
+grows with the volume where it is), and its System file and boot blocks
+come from the startup System file's: Blue ships none of Apple's code. As a
+disk is attached, writable, `disk_wrapper_refresh()` brings its wrapper up
+to date (named as the volume is, with the System file the volume's blessed
+System Folder has, from its resource map and the resources it needs:
+`hfs_wrapper_system()`), so a disk Mac OS has just been installed on
+starts up after the installer's restart. `blue disk wrap` (`disk_wrap()`)
+puts an existing bare HFS+ disk in a wrapper: a new image with the volume
+8 MB further in (a sparse copy), grown to fill the wrapper, its boot blocks
+moved to the wrapper's. `blue disk resize`
 and the launcher's Resize... grow an HFS+ volume with its image
 (`disk_grow()` in `src/disk.c`, `hfsplus_grow()`): the allocation file
 covers the new blocks (taking an extent of them if it must be longer), the
-alternate volume header moves to the new end, and an Apple partition map's
-last HFS partition takes the room. Both stop at 128 GB (`DISK_MAX_SIZE`).
+alternate volume header moves to the new end, an Apple partition map's
+last HFS partition takes the room, and Blue's wrapper is laid out again
+around the volume (a wrapper Mac OS made, with files of its own, isn't).
+Both stop at 128 GB (`DISK_MAX_SIZE`).

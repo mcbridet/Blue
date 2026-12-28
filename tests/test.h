@@ -86,6 +86,7 @@ void test_mp(void);
 void test_nvram(void);
 void test_startup(void);
 void test_priv(void);
+void test_physmap(void);
 void test_welcome(void);
 void test_ui(void);
 void test_launcher(void);

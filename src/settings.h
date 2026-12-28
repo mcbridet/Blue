@@ -126,6 +126,7 @@ struct settings {
 	struct settings_pad pad[SETTINGS_PADS];
 	bool mic_off;                   /* sound input turned off: Mac OS records silence */
 	bool right_click_off;           /* [mouse] right-click off: the host's right button does nothing (else it's a Control-click) */
+	bool skip_launcher;             /* [launcher] skip on: `blue launch` starts the machine chosen at once, without the launcher */
 	struct settings_machine machine;        /* the one chosen: what `blue boot` starts, and the launcher changes */
 	unsigned spares;                        /* the others, kept as they are until one is chosen */
 	struct settings_machine spare[SETTINGS_MACHINES - 1];

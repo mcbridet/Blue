@@ -309,4 +309,13 @@ void gl_close(struct gl *gl);
 /* Whether a GL_RENDERER string names a software rasterizer (llvmpipe, Apple's...) */
 bool gl_software_renderer(const char *renderer);
 
+/*
+ * Whether there's no window system, so that a window is the whole screen
+ * (SDL's KMS/DRM, as on Blue's bootable images): SDL_VIDEODRIVER says so,
+ * or there's neither X11 nor Wayland. Then the window must have the screen
+ * before OpenGL is opened: software OpenGL opens the GPU's primary node,
+ * which takes the screen if no one has it.
+ */
+bool gl_no_window_system(void);
+
 #endif

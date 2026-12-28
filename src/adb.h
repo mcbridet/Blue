@@ -1,7 +1,9 @@
 /*
- * Apple Desktop Bus with a keyboard (address 2) and a mouse (address 3), as
- * the Cuda sees them. Input comes from the host; the Cuda turns pending data
- * into autopoll packets.
+ * Apple Desktop Bus with a keyboard (address 2), a mouse (address 3) and the
+ * Apple Adjustable Keyboard's sound keys (address 7: volume up and down and
+ * mute, which Mac OS has handled itself since System 7.1), as the Cuda sees
+ * them. Input comes from the host; the Cuda turns pending data into autopoll
+ * packets.
  */
 #ifndef BLUE_ADB_H
 #define BLUE_ADB_H
@@ -11,6 +13,10 @@
 
 #define ADB_KEY_QUEUE 64
 #define ADB_KEY_C 0x08u                 /* the C key's code: held as the Mac starts, it starts up from a CD */
+/* The sound keys, as Apple's later keyboards number them: adb_key() sends them to the sound keys' device */
+#define ADB_KEY_VOLUME_UP 0x48u
+#define ADB_KEY_VOLUME_DOWN 0x49u
+#define ADB_KEY_MUTE 0x4Au
 
 struct adb_device {
 	uint8_t addr, handler;
@@ -19,9 +25,11 @@ struct adb_device {
 };
 
 struct adb_bus {
-	struct adb_device kbd, mouse;
+	struct adb_device kbd, mouse, sound;
 	uint8_t keys[ADB_KEY_QUEUE];    /* ADB key codes, bit 7 set for key up */
 	unsigned key_head, key_count;
+	uint8_t sound_keys[16];         /* the sound keys' device's codes (3 up, 2 down, 1 mute), bit 7 for key up */
+	unsigned sound_head, sound_count;
 	uint8_t held[16];               /* the keys down now (bit n of the 128), whether or not the guest has been told */
 	int mouse_dx, mouse_dy;
 	bool buttons[8];                /* button state changes not yet reported */

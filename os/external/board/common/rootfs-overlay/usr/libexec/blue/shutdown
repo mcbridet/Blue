@@ -1,0 +1,17 @@
+#!/bin/sh
+# As the computer turns off or restarts: Blue (if it's still running) and the network stopped, and the drives put away
+# so that nothing written is lost
+
+killall -TERM blue 2> /dev/null
+for _ in 1 2 3 4 5 6 7 8 9 10; do
+	pidof blue > /dev/null || break
+	sleep 0.3
+done
+killall -TERM dhcpcd wpa_supplicant ntpd 2> /dev/null
+sync
+awk '$2 ~ "^/mnt/" { print $2 }' /proc/mounts | sort -r | while read -r m; do
+	m=$(printf '%b' "$m")           # (/proc/mounts's \040 for a space)
+	umount "$m" 2> /dev/null || mount -o remount,ro "$m" 2> /dev/null
+done
+sync
+exit 0

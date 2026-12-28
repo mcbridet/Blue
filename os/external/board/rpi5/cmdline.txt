@@ -1,0 +1,1 @@
+root=PARTUUID=424c5545-02 rootfstype=squashfs ro rootwait quiet loglevel=3 console=ttyAMA10,115200 consoleblank=0

@@ -222,6 +222,10 @@ it was, shown in red), and Start starts it. What you choose is kept in
 [Blue's settings file](#keeping-your-settings) as you choose it, so Blue
 opens with the same Mac next time, and `blue boot` with no options starts it
 too (see [Starting the same machine each time](#starting-the-same-machine-each-time)).
+With **Start this Mac as Blue opens** ticked on the Settings page, Blue
+starts that Mac straight away next time, without the launcher (unless it
+can't start, when the launcher opens and says why); untick it in Settings
+while the Mac runs.
 
 **About Blue...**, between Quit and Start, says which version this is.
 
@@ -978,10 +982,16 @@ for a disk the running Mac doesn't have), or type `blue disk resize hd.img
 sees the room the next time it starts. The volume fills the image, or the
 last partition of an Apple partition map (Apple_Free partitions after it
 go). Disks can't be made smaller. Blue says why it can't resize these: an
-HFS volume, an HFS+ volume inside an HFS wrapper (which is how Mac OS 9's
-Erase Disk and Drive Setup make them), a journaled one (Mac OS X's), one
-that wasn't put away cleanly, a compressed image, and one with a GUID
-partition table.
+HFS volume, an HFS+ volume inside an HFS wrapper Mac OS made (with its
+Erase Disk and Drive Setup), a journaled one (Mac OS X's), one that wasn't
+put away cleanly, a compressed image, and one with a GUID partition table.
+
+Mac OS 9 starts up only from an HFS+ volume inside an HFS wrapper, as its
+own Erase Disk makes them. Blue's new HFS+ disks have one, and Blue keeps
+it up to date as Mac OS is installed on them. A disk of a bare HFS+ volume
+(an earlier Blue's, or one made with macOS's Disk Utility) works, but
+Mac OS 9 won't start up from it: `blue disk wrap hd.img` puts it in a
+wrapper, everything on it kept.
 
 ### The shared folder
 

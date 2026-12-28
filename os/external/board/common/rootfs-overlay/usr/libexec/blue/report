@@ -1,0 +1,81 @@
+#!/bin/sh
+# What the system found on this computer, in blue/system.txt on the BLUE drive (each start writes it anew): the
+# computer, its screens, sound, keyboards and mice, network and drivers, and the kernel's messages. For finding out
+# why something on a computer the image hasn't been tried on doesn't work.
+
+out=/mnt/BLUE/blue/system.txt
+[ -d /mnt/BLUE/blue ] || out=/run/blue/system.txt
+exec > "$out.new" 2>&1
+
+show() {
+	for f; do
+		[ -r "$f" ] && echo "$(basename "$f"): $(cat "$f")"
+	done
+}
+
+echo "== Computer"
+uname -a
+show /sys/class/dmi/id/sys_vendor /sys/class/dmi/id/product_name /sys/class/dmi/id/board_name \
+	/sys/class/dmi/id/bios_version
+grep -m1 '^model name' /proc/cpuinfo
+grep '^MemTotal' /proc/meminfo
+[ -d /sys/firmware/efi ] && echo "EFI: $(cat /sys/firmware/efi/fw_platform_size 2> /dev/null)-bit"
+
+echo "== PCI devices (class vendor:device driver)"
+for d in /sys/bus/pci/devices/*; do
+	drv=$(basename "$(readlink "$d/driver" 2> /dev/null)" 2> /dev/null)
+	echo "$(basename "$d") $(cat "$d/class") $(cut -c3- "$d/vendor"):$(cut -c3- "$d/device") ${drv:--}"
+done
+
+echo "== USB devices"
+for d in /sys/bus/usb/devices/*; do
+	[ -r "$d/idVendor" ] || continue
+	echo "$(basename "$d") $(cat "$d/idVendor"):$(cat "$d/idProduct") $(cat "$d/manufacturer" 2> /dev/null)" \
+		"$(cat "$d/product" 2> /dev/null)"
+done
+
+echo "== Screens"
+for c in /sys/class/drm/card*-*; do
+	[ -r "$c/status" ] || continue
+	echo "$(basename "$c"): $(cat "$c/status") $(head -1 "$c/modes" 2> /dev/null)"
+done
+for f in /sys/class/graphics/fb*/name; do
+	show "$f"
+done
+
+echo "== Sound"
+cat /proc/asound/cards 2> /dev/null
+for c in /proc/asound/card[0-9]*; do
+	[ -d "$c" ] || continue
+	n=${c##*card}
+	echo "-- card $n's mixer"
+	amixer -c "$n"
+	echo "-- card $n's jacks (on: something is plugged in)"
+	amixer -c "$n" controls | grep "Jack'" | while IFS= read -r ctl; do
+		echo "$ctl: $(amixer -c "$n" cget "${ctl%%,*}" | sed -n 's/^  : values=//p')"
+	done
+done
+for c in /proc/asound/card*/codec#*; do
+	[ -r "$c" ] && echo "-- $c" && cat "$c"
+done
+echo "CPU speed: $(cat /sys/devices/system/cpu/cpu0/cpufreq/scaling_governor 2> /dev/null)," \
+	"$(cat /sys/devices/system/cpu/cpu0/cpufreq/scaling_cur_freq 2> /dev/null) kHz of" \
+	"$(cat /sys/devices/system/cpu/cpu0/cpufreq/cpuinfo_max_freq 2> /dev/null)"
+
+echo "== Keyboards and mice"
+grep -E '^N: Name' /proc/bus/input/devices
+
+echo "== Network"
+for i in /sys/class/net/*; do
+	drv=$(basename "$(readlink "$i/device/driver" 2> /dev/null)" 2> /dev/null)
+	echo "$(basename "$i") ${drv:--} $(cat "$i/operstate")$([ -e "$i/wireless" ] && echo " (Wi-Fi)")"
+done
+
+echo "== Drivers"
+cut -d' ' -f1 /proc/modules | sort | tr '\n' ' '
+echo
+
+echo "== Kernel messages"
+dmesg
+
+mv "$out.new" "$out"

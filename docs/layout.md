@@ -9,6 +9,7 @@ src/      be.h, lzss.c, rom.c + parcels.c, mem.c (flat 4 GB guest space, its pag
           runtime), jit_a64.c + a64.h and jit_x86.c + x86.h (its AArch64
           and x86-64 translators), nk.c (native kernel), clock.c (the guest's wall clock), mp.c (its Multiprocessing
           Services, NanoKernel 2's), priv.c (supervisor mode: the skeleton key),
+          physmap.c (pages the VM Manager calls point at other physical pages),
           bootinfo.c + devtree.c (Trampoline replacement, device tree),
           rtas.c (clock/NVRAM/power/PCI configuration), mmio.c, macio.c,
           dbdma.c, via.c, cuda.c, adb.c, scc.c (serial), serial.c (the Mac's serial port, on the host's), burgundy.c (sound), ohci.c (USB), usbmouse.c (the built-in USB mouse), pci.c

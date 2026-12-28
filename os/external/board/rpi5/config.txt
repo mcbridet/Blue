@@ -1,0 +1,10 @@
+# Blue's Raspberry Pi 5 and 500: the kernel, with no rainbow screen first, and the Pi's GPU (KMS) for the screen
+kernel=Image
+arm_64bit=1
+auto_initramfs=0
+disable_splash=1
+disable_overscan=1
+boot_delay=0
+dtoverlay=vc4-kms-v3d
+max_framebuffers=2
+dtparam=audio=on

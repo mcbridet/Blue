@@ -1,0 +1,5 @@
+config BR2_PACKAGE_BLUE_SPLASH
+	bool "blue-splash"
+	help
+	  Blue's startup screen: the startup grey with Blue's icon,
+	  drawn on the kernel's framebuffer as the system starts.

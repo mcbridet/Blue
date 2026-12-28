@@ -124,6 +124,12 @@ bool launcher_is_cd_image(const char *path);
 enum launcher_result { LAUNCHER_QUIT, LAUNCHER_START };
 
 /*
+ * Whether the machine chosen is to start without the launcher ([launcher] skip), and can: else the launcher
+ * runs, saying why it can't
+ */
+bool launcher_skip(struct launcher *l);
+
+/*
  * Runs the window (open, `width` x `height` units) until Start (the machine is then
  * `l->file.machine`, kept) or Quit (or the window's closed).
  */

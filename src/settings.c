@@ -218,7 +218,7 @@ static void keep(struct settings *s, size_t *kept, const char *raw, unsigned n, 
 }
 
 enum section { SEC_NONE, SEC_SOUND, SEC_MACHINE, SEC_DRIVES, SEC_DISPLAY, SEC_NETWORK, SEC_RECENT, SEC_USB, SEC_SERIAL,
-		SEC_MOUSE };
+		SEC_MOUSE, SEC_LAUNCHER };
 
 static const struct {
 	const char *name;
@@ -226,7 +226,7 @@ static const struct {
 } sections[] = {
 	{ "sound", SEC_SOUND }, { "machine", SEC_MACHINE }, { "drives", SEC_DRIVES }, { "display", SEC_DISPLAY },
 	{ "network", SEC_NETWORK }, { "recent", SEC_RECENT }, { "usb", SEC_USB }, { "serial", SEC_SERIAL },
-	{ "mouse", SEC_MOUSE },
+	{ "mouse", SEC_MOUSE }, { "launcher", SEC_LAUNCHER },
 };
 
 static const char *section_name(enum section sec)
@@ -653,6 +653,11 @@ static void section_line(struct settings *s, struct settings_machine *m, enum se
 			s->right_click_off = !on;
 		else
 			warn_in(warn, warn_size, n, sec, name, "on or off");
+	} else if (sec == SEC_LAUNCHER && !strcasecmp(name, "skip")) {
+		if (parse_switch(value, &on))
+			s->skip_launcher = on;
+		else
+			warn_in(warn, warn_size, n, sec, name, "on or off");
 	} else if (sec == SEC_SOUND && (!strcasecmp(name, "output") || !strcasecmp(name, "sound"))) {
 		flag = &m->sound;                       /* ("sound": its name in a machine's section of its own) */
 	} else if (sec == SEC_MACHINE && !strcasecmp(name, "ram")) {
@@ -1028,6 +1033,10 @@ size_t settings_format(const struct settings *s, char *out, size_t size)
 	    "# The right mouse button (or a trackpad's two-finger click) as a Control-click, for\n"
 	    "# contextual menus, or off: it's the Mac's second button, as a USB mouse's, for games\n"
 	    "right-click = %s\n", s->right_click_off ? "off" : "on");
+	PUT("\n[launcher]\n"
+	    "# Start the Mac chosen as soon as Blue opens, without the launcher (if it can start: else the launcher\n"
+	    "# says why), or off: the launcher first\n"
+	    "skip = %s\n", s->skip_launcher ? "on" : "off");
 	bool recent = false;
 	for (unsigned k = 0; k < SETTINGS_RECENTS; k++)
 		recent |= s->recents[k] != 0;

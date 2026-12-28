@@ -37,6 +37,13 @@ struct jit *jit_create(struct mem *mem);
 const char *jit_unavailable(void);
 void jit_free(struct jit *j);
 
+/*
+ * Puts the JIT's fault handler (SIGSEGV, SIGBUS) back in front, if a
+ * library has put its own there since: call it once the window is open
+ * (SDL's KMS/DRM does, and takes the faults guest memory accesses make).
+ */
+void jit_claim_faults(void);
+
 enum ppc_exit jit_run(struct jit *j, struct ppc_cpu *c, uint64_t budget);
 
 void jit_print_stats(const struct jit *j, FILE *f);

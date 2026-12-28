@@ -8,6 +8,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <sys/resource.h>
 #include <sys/stat.h>
 #include <time.h>
@@ -16,6 +17,7 @@
 #include <sys/event.h>
 #endif
 
+#include "adb.h"
 #include "browser.h"
 #include "chooser.h"
 #include "density.h"
@@ -123,6 +125,7 @@
 #define SDL_SCANCODE_RCTRL 228u
 #define SDL_SCANCODE_RALT 230u
 #define SDL_SCANCODE_RGUI 231u
+#define SDL_SCANCODE_EJECT 281u
 
 typedef union {
 	uint32_t type;
@@ -430,6 +433,7 @@ struct display {
 		int32_t id;
 	} virtual_pad[PAD_MAX];
 	bool fullscreen;
+	bool whole_screen;              /* (no window system, SDL's KMS/DRM: the window is the screen, at its own mode) */
 	bool seamless_supported, seamless_wayland;
 	bool seamless_wanted, seamless_active, seamless_show_desktop;
 	char seamless_why_not[160];
@@ -918,7 +922,7 @@ static void keep_on_display(struct display *d, int ww, int wh)
  */
 static void fit_window(struct display *d)
 {
-	if (any_seamless(d))
+	if (any_seamless(d) || d->whole_screen)
 		return;
 	int ww, wh, pw, ph, sw, sh;
 	window_size(d, &ww, &wh, &pw, &ph);
@@ -1374,7 +1378,7 @@ static void show_status_bar(struct display *d, bool on)
 	int ww, wh, pw, ph;
 	d->sdl.GetWindowSize(d->window, &ww, &wh);
 	d->status_bar = on;
-	if (d->sdl.GetWindowFlags(d->window) & (SDL_WINDOW_FULLSCREEN | SDL_WINDOW_MAXIMIZED)) {
+	if (d->whole_screen || (d->sdl.GetWindowFlags(d->window) & (SDL_WINDOW_FULLSCREEN | SDL_WINDOW_MAXIMIZED))) {
 		struct display_event ev = { .type = DISPLAY_EVENT_RESIZE };
 		window_size(d, &ww, &wh, &pw, &ph);
 		screen_for_window(d, wh, pw, ph, &ev.x, &ev.y);
@@ -1658,6 +1662,8 @@ static void chosen(struct display *d, enum ui_action action)
 	}
 	switch (action) {
 	case UI_FULLSCREEN:
+		if (d->whole_screen)
+			return;
 		d->fullscreen = !d->fullscreen;
 		d->sdl.SetWindowFullscreen(d->window, d->fullscreen ? SDL_WINDOW_FULLSCREEN_DESKTOP : 0);
 		d->stale = true;
@@ -1948,6 +1954,11 @@ static void handle(struct display *d, SDL_Event *e)
 				chosen(d, d->prompt_no[0] ? UI_PROMPT_NO : UI_PROMPT_YES);
 			return;
 		}
+		if (sc == SDL_SCANCODE_EJECT) {
+			if (down)
+				ev.type = DISPLAY_EVENT_EJECT;
+			break;
+		}
 		/* Control and Option (Ctrl and Alt) together: the release key (and keys to the guest too) */
 		if (sc == SDL_SCANCODE_LCTRL || sc == SDL_SCANCODE_RCTRL)
 			d->ctrl[sc == SDL_SCANCODE_RCTRL] = down;
@@ -2067,6 +2078,7 @@ struct taken {
 	bool frame;                     /* a frame ended (with changes or not) */
 	uint64_t ended_ns;              /* when the frame taken was handed over (0: none taken) */
 	bool resized;                   /* the screen's size changed */
+	bool following;                 /* the screen began to follow a window that's the whole screen */
 	unsigned width, height;
 	struct video_rows bands[BANDS]; /* the rows converted, to upload */
 	unsigned nbands;
@@ -2240,8 +2252,10 @@ static void take(struct display *d, struct taken *t)
 	t->seamless_active = in->seamless_active;
 	t->reverse_active = in->reverse_active;
 	in->capture = in->status_bar = in->shortcuts = in->seamless_active = in->reverse_active = -1;
-	if (in->follows >= 0)
+	if (in->follows >= 0) {
+		t->following = in->follows && !d->follows && d->whole_screen;
 		d->follows = in->follows;
+	}
 	in->follows = -1;
 	t->clipboard = in->clipboard;
 	in->clipboard = NULL;
@@ -2503,6 +2517,8 @@ static void run(struct display *d)
 			break;
 		}
 		act(d, &t);
+		if (t.following)                /* (a window that's never resized: the screen takes its size now) */
+			rescale(d);
 
 		uint64_t t0 = clock_ns(CLOCK_MONOTONIC), c0 = clock_ns(CLOCK_THREAD_CPUTIME_ID);
 		if (signalled) {
@@ -2627,9 +2643,25 @@ static struct display *open_window(const char *title, unsigned width, unsigned h
 	if (vdrv && strcmp(vdrv, "wayland") == 0 && d->sdl.GL_SetAttribute)
 		d->sdl.GL_SetAttribute(3 /* SDL_GL_ALPHA_SIZE */, 8);
 	/* (on high-density displays, drawn at their full resolution rather than scaled up by the system;
-	 * shown once it's the screen's size at the scale) */
-	d->window = d->sdl.CreateWindow(title, SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, (int)width, (int)height,
-					SDL_WINDOW_RESIZABLE | SDL_WINDOW_ALLOW_HIGHDPI | SDL_WINDOW_HIDDEN);
+	 * shown once it's the screen's size at the scale. With no window system, as on Blue's bootable images, the
+	 * window is the whole screen from the start: SDL's KMS/DRM would otherwise set the display mode nearest
+	 * the window's size) */
+	uint32_t window_flags = SDL_WINDOW_RESIZABLE | SDL_WINDOW_ALLOW_HIGHDPI | SDL_WINDOW_HIDDEN;
+	int window_w = (int)width, window_h = (int)height;
+	d->whole_screen = vdrv && strcasecmp(vdrv, "kmsdrm") == 0;      /* (SDL 2's "KMSDRM", SDL 3's "kmsdrm") */
+	if (d->whole_screen) {
+		/* (and its size, which SDL's KMS/DRM sizes its buffers by before it's fullscreen) */
+		SDL_Rect b;
+		if (d->sdl.GetDisplayBounds(0, &b) == 0 && b.w > 0 && b.h > 0) {
+			window_w = b.w;
+			window_h = b.h;
+		}
+		window_flags |= SDL_WINDOW_FULLSCREEN_DESKTOP;
+		d->fullscreen = true;
+		printf("display: no window system: the window is the whole screen, %dx%d\n", window_w, window_h);
+	}
+	d->window = d->sdl.CreateWindow(title, SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, window_w, window_h,
+					window_flags);
 	if (d->window) {
 		set_icon(d);
 		d->renderer = d->sdl.CreateRenderer(d->window, -1, 0);
@@ -3384,6 +3416,9 @@ uint8_t display_hid_to_adb(unsigned usage)
 	switch (usage) {
 	case 100: return 0x0A;          /* ISO key next to left shift */
 	case 103: return 0x51;          /* keypad = */
+	case 127: case 262: return ADB_KEY_MUTE;        /* (262: SDL's for the consumer page's mute) */
+	case 128: return ADB_KEY_VOLUME_UP;
+	case 129: return ADB_KEY_VOLUME_DOWN;
 	case 224: case 228: return 0x36;        /* control */
 	case 225: case 229: return 0x38;        /* shift */
 	case 226: case 230: return 0x3A;        /* alt -> option */

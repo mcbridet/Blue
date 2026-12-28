@@ -69,4 +69,19 @@ void audio_pace_start(struct audio_pace *p, unsigned goal);
 unsigned audio_pace(struct audio_pace *p, unsigned queued, unsigned rate, const uint8_t *in, unsigned count,
 		    uint8_t *out);
 
+/*
+ * Two 2-way speakers, each driver on a channel of its own (the iMac14,4's:
+ * BLUE_AUDIO_CROSSOVER=Hz): stereo played on 4 channels, the left's treble,
+ * the left's bass, the right's treble, the right's bass, split at `hz` by
+ * 4th-order Linkwitz-Riley filters (whose two halves add back up to the
+ * sound as it was, in level). In audio.c; here for tests.
+ */
+struct audio_crossover {
+	double low[3], high[3], a[2];   /* each band's biquad (two in a row): numerator, and the shared denominator */
+	double z[2][2][2][2];           /* state: channel, band (treble, bass), stage, delay */
+};
+void audio_crossover_start(struct audio_crossover *x, unsigned hz, unsigned rate);
+/* `count` frames, 16-bit big-endian stereo, to 4 channels in `out` (8 bytes a frame) */
+void audio_crossover(struct audio_crossover *x, const uint8_t *in, unsigned count, uint8_t *out);
+
 #endif

@@ -1,0 +1,6 @@
+# Blue's: the system's start (with the startup screen), then Blue, and a shell on the serial console
+::sysinit:/usr/libexec/blue/startup
+::once:/usr/libexec/blue/session
+console::respawn:/sbin/getty -L 115200 console vt100
+::ctrlaltdel:/sbin/reboot
+::shutdown:/usr/libexec/blue/shutdown

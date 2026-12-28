@@ -65,6 +65,7 @@ int main(int argc, char **argv)
 		{ "nvram", test_nvram },
 		{ "startup", test_startup },
 		{ "priv", test_priv },
+		{ "physmap", test_physmap },
 		{ "welcome", test_welcome },
 		{ "ui", test_ui },
 		{ "launcher", test_launcher },

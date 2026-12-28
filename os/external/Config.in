@@ -1,0 +1,2 @@
+source "$BR2_EXTERNAL_BLUE_PATH/package/blue/Config.in"
+source "$BR2_EXTERNAL_BLUE_PATH/package/blue-splash/Config.in"

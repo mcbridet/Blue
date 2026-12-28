@@ -186,15 +186,47 @@ calls 1 and 0 (`sc` with r0 1, then 0, r3 a page in its memory, r5 `AltR`, r6
 takes the page for the kernel's own memory pool, which Blue's doesn't have,
 so it only checks it: `mp.c`; both are in the reverse-engineered source).
 Virtual PC then opens the PC's window, which stays black under "An unexpected
-error occurred when running the PC", "Unknown Exception 0". That's the same
-with the interpreter, without fastmem, in instruction time, with less memory,
-and without the network, modem and sound, and no exception reaches the guest.
-What's seen: it makes three tasks named `VtPC`, one waiting on a termination
-queue and two on semaphores nothing signals (a wait with no timeout), while
-its main thread loops a few million times in 40 seconds on a critical
-region (`MPEnterCriticalRegion`, `MPCurrentTaskID` twice, `MPExitCriticalRegion`)
-with nothing else in Multiprocessing Services to wake the others. What the
-main thread waits for isn't known yet.
+error occurred when running the PC", "Unknown Exception 0".
+
+That's because Virtual PC 6's Classic application is a hypervisor: it takes
+the processor over from the NanoKernel while the PC runs. It reads and
+writes physical memory by pointing a page of its own at other physical
+pages with the VM Manager's MarkResident and SetPTEntryGivenPage calls
+(`FE0A` selectors 7 and 20, after GetPTEntryGivenPage, IsResident and
+MarkBacking: 19, 3, 8); that way it reads the NanoKernel's exception stubs
+(`blrl` and the vector number at physical `0xF20`), the ROM, and the entry
+for `sc` in the Kernel Data Page's vector table for native code
+(`VecBaseAlternate` at KDP+0x420, the system call's at KDP+0x450), and puts
+its own handler there (a copy of its code, at a physical address in its
+locked memory). Its `sc` with r5 `AltR` and r4 0-7 then runs one of eight
+functions of its own in supervisor mode; any other `sc` it passes on to the
+kernel's handler. Before, nothing took the VM calls, the handler went
+nowhere, those calls reached Multiprocessing Services (as calls 1 and 0: r0
+is whatever it was), and the PC's processor never ran: error 0 is Virtual
+PC's own "unknown" reason for stopping it.
+
+Blue now does that much (`physmap.c`, `hw_vector()` in `nk.c`): pages
+pointed elsewhere hold a copy of the physical page until they're put back,
+and what was written to them goes there (the Kernel Data Page's is the
+kernel's copy); the Kernel Data Page has the three vector tables, filled with
+addresses that stand for the kernel's handlers; and an `sc` in native code
+with a handler of the guest's in its table calls it as the NanoKernel's
+stub would (SRR0, SRR1, SPRG0-3, translation off), while a handler that
+goes on to the kernel's stand-in has the call handled as usual. (Mac OS's
+ROM uses the same VM calls once at startup, to write 8 bytes at KDP+0xE58
+through the InfoRecord page: they now land there; the 8.5, 9.1 and 9.2.2
+reference boots look the same.) With that, Virtual PC's hypervisor starts:
+it switches to its own page table (SDR1 `0x1EB90000`, segment registers
+`0x200FFF01`-`0x20FFFF01`) and returns with `rfi` to its translated x86 code
+at `0xEE001B50` in supervisor mode with translation on and the processor in
+little-endian mode (MSR `0x9933`). Blue stops there ("the guest switched to
+its own page tables"): running that needs the PowerPC's MMU (the hashed
+page table, BATs and segment registers), little-endian mode, and the
+processor's own exceptions (data and instruction faults, the decrementer,
+external interrupts) delivered through Virtual PC's vector table, none of
+which Blue's kernel emulates. `BLUE_LOG_HW=1` shows all of the above.
+While Virtual PC is open, every `sc` in native code goes through its
+handler, which costs two exits each.
 
 Its PC Setup Assistant also refuses a drive image that's dynamically
 expandable beyond 2 GB on a volume that isn't Mac OS Extended ("does not

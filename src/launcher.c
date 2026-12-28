@@ -133,6 +133,8 @@ bool launcher_switch(const struct launcher *l, enum ui_launch_switch which)
 		return !l->file->mic_off;
 	if (which == UI_SWITCH_RIGHT_CLICK)
 		return !l->file->right_click_off;
+	if (which == UI_SWITCH_SKIP_LAUNCHER)
+		return l->file->skip_launcher;
 	return switch_on(&l->file->machine, which);
 }
 
@@ -226,6 +228,7 @@ void launcher_describe(struct launcher *l, struct ui_launcher *out)
 		out->on[k] = switch_on(m, (enum ui_launch_switch)k);
 	out->on[UI_SWITCH_MIC] = !l->file->mic_off;
 	out->on[UI_SWITCH_RIGHT_CLICK] = !l->file->right_click_off;
+	out->on[UI_SWITCH_SKIP_LAUNCHER] = l->file->skip_launcher;
 	out->running = l->running != NULL;
 	out->pending = l->running && machinecfg_restart_needed(l->running, m);
 	if (out->pending && !l->status[0])      /* (a run says what it would start from once it would be started again) */
@@ -435,8 +438,8 @@ static const char *new_disk(struct launcher *l, int mb, bool extended, const cha
 	char path[SETTINGS_PATH];
 	if (mb < 1 || (uint64_t)mb << 20 > DISK_MAX_SIZE)
 		return NULL;
-	if (extended && (uint64_t)mb << 20 < HFSPLUS_MIN_SIZE)
-		return "A Mac OS Extended disk is 8 MB or more.";
+	if (extended && (uint64_t)mb << 20 < DISK_MIN_HFSPLUS)
+		return "A Mac OS Extended disk is 20 MB or more.";
 	if (!has_room(m))
 		return why_not(m, NO_ROOM);
 	if (chosen) {
@@ -976,6 +979,8 @@ const char *launcher_do(struct launcher *l, enum ui_launch_what what, int index,
 			l->file->mic_off = value == 0;          /* (the file's own, for every machine) */
 		} else if (index == UI_SWITCH_RIGHT_CLICK) {
 			l->file->right_click_off = value == 0;
+		} else if (index == UI_SWITCH_SKIP_LAUNCHER) {
+			l->file->skip_launcher = value != 0;
 		} else if (index >= 0 && index < UI_SWITCHES) {
 			switch_set(m, (enum ui_launch_switch)index, value != 0);
 		}
@@ -1077,6 +1082,14 @@ const char *launcher_drop(struct launcher *l, const char *path)
 }
 
 /* ---- the window ------------------------------------------------------------------------ */
+
+bool launcher_skip(struct launcher *l)
+{
+	if (!l->file->skip_launcher)
+		return false;
+	refresh(l);
+	return l->can_start;
+}
 
 enum launcher_result launcher_run(struct launcher *l, struct display *d, unsigned width, unsigned height)
 {
