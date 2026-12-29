@@ -221,7 +221,7 @@ runs are the same instruction for instruction.
   and in Settings, and the Mac's DCD and CTS go back to asserted. The Mac keeps its port,
   with nothing behind it; a restart opens the device again. A restart, and Apply
   Now, keep an open device (and so a pseudo-terminal's name) if the setting is the same.
-- **Listing** the host's devices for the Devices page (`serial_list()`): on macOS, `/dev/cu.*`
+- **Listing** the host's devices for USB & Serial (`serial_list()`): on macOS, `/dev/cu.*`
   but for Bluetooth's and the system's own; on Linux, `ttyUSB*`, `ttyACM*` and `ttyAMA*`.
   Others can be typed.
 - `BLUE_LOG_SERIAL=1` logs the SCC's registers (both channels); the run's summary says
@@ -365,7 +365,7 @@ at run time if it's installed, so it isn't a build dependency;
 `--no-net` leaves the Ethernet unconnected). DHCP gives the guest
 10.0.2.15, with the gateway at 10.0.2.2 and DNS at 10.0.2.3. The guest can
 open connections out; nothing outside can connect in unless a port is forwarded to it
-(`--forward`, or the launcher's and Settings' Devices page: see
+(`--forward`, or the launcher's and Settings' Network page: see
 [window.md](window.md#the-launcher), and `net_forwards_set()` in `net.c`, which asks
 libslirp's `slirp_add_hostfwd()` for it, the guest's side 10.0.2.15). Only IP gets through,
 so AppleTalk over Ethernet finds nobody (bridged, below, it doesn't) (and makes startup wait, though

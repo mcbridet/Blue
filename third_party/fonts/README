@@ -1,8 +1,9 @@
 ChicagoFLF.ttf: ChicagoFLF 2.1, by Robin Casady, a TrueType revival of Susan
 Kare's Chicago (Mac OS's system font until Mac OS 8). Public domain.
 
-Blue draws its window's menu, prompts and status bar with it, unpacked from
-src/font_data.inc, which tools/fonts.py makes from this file.
+Blue uses this as the base for Blue Platinum. tools/fonts.py replaces the
+ASCII letters and digits with original Charcoal-style lettering and packs
+the result into src/font_data.inc. This source font is unchanged.
 
 Taken from https://fontsarena.com/wp-content/uploads/2018/08/ChicagoFLF.ttf.zip
 (also on Font Library, https://fontlibrary.org/en/font/chicagoflf, listed as

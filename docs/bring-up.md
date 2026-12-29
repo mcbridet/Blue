@@ -292,6 +292,15 @@ the Finder with the Mac OS Setup Assistant, and takes the guest tools (see
 it after a while without input, and the first click or key press only
 wakes it: the installer's last dialog takes the second.
 
+Also verified with a fresh 128 GB Mac OS Extended disk (`blue disk create
+--hfs+ hd91.img 128G`). With the [HFS wrapper](window.md#disks) empty,
+Mac OS Install stopped at disk verification with “Problems were found on
+the disk …, but the disk cannot be fixed now”, even though macOS's
+`fsck_hfs` accepted the volume. With Blue preparing the wrapper from the
+CD's System file at startup, the installer completed, `fsck_hfs -fn`
+reported a clean volume and the Mac started up from the disk alone with
+Mac OS ROM 6.1f9.
+
 ## Mac OS 9.2.2 (from its CD)
 
 The MacOS9Lives 9.2.2 CD (`922.iso`, "Mac OS 9.2.2 Universal", for Macs

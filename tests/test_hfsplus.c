@@ -359,6 +359,27 @@ static void test_wrapper_system(void)
 	CHECK(hfs_wrapper_write(fd, 0, size, HFS_WRAPPER_OFFSET, name, 1, 2, stub, HFS_WRAPPER_ROOM + 1) != 0);
 	close(fd);
 	unlink(path);
+
+	/*
+	 * a new disk (no System Folder) given the startup disk's System file, which the installer's disk check
+	 * wants: kept as attaching it refreshes the wrapper, and not given again
+	 */
+	CHECK_EQ(disk_create(path, 64 * MB, "New", true), 0);
+	fd = open(path, O_RDWR);
+	len = system_file(sys, sizeof sys, true);
+	n = hfs_wrapper_system(sys, len, stub, sizeof stub, boot);
+	CHECK_EQ(disk_wrapper_fill(fd, 0, 64 * MB, sys, len), 1);
+	CHECK_EQ(wrapper_of(fd, 64 * MB, mdb), HFS_WRAPPER_OFFSET);
+	CHECK(be16(mdb + 12) == 2 && be32(mdb + 92) == 2 && mdb[36] == 3 && !memcmp(mdb + 37, "New", 3));
+	bs = be32(mdb + 20);
+	CHECK(pread(fd, back, n, (off_t)(be16(mdb + 28) * 512ull + 2ull * bs)) == (ssize_t)n && !memcmp(back, stub, n));
+	uint8_t b[2];
+	CHECK(pread(fd, b, 2, 0) == 2 && be16(b) == 0x4C4B);           /* (its boot blocks too) */
+	CHECK_EQ(disk_wrapper_refresh(fd, 0, 64 * MB), 0);
+	CHECK_EQ(disk_wrapper_fill(fd, 0, 64 * MB, sys, len), 0);
+	check_volume(fd, HFS_WRAPPER_OFFSET, hfs_wrapper_fit(64 * MB, HFS_WRAPPER_OFFSET));
+	close(fd);
+	unlink(path);
 }
 
 void test_hfsplus(void)

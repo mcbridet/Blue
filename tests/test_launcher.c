@@ -115,6 +115,18 @@ static void test_machine(struct launcher *l)
 	CHECK_EQ(checks, 1);                            /* (not again until the drives change) */
 	CHECK(!ui.drives_full);
 
+	/* Moving a drive swaps whole slots, including an empty CD drive. Invalid moves do nothing. */
+	CHECK(!launcher_do(l, UI_LAUNCH_MOVE_DRIVE, 0, -1, NULL));
+	CHECK(!launcher_do(l, UI_LAUNCH_MOVE_DRIVE, 2, 1, NULL));
+	CHECK(!launcher_do(l, UI_LAUNCH_MOVE_DRIVE, -1, 1, NULL));
+	CHECK(!launcher_do(l, UI_LAUNCH_MOVE_DRIVE, 0, 2, NULL));
+	launcher_describe(l, &ui);
+	CHECK_EQ(checks, 1);
+	CHECK(!launcher_do(l, UI_LAUNCH_MOVE_DRIVE, 2, -1, NULL));
+	launcher_describe(l, &ui);
+	CHECK(checks == 2 && ui.drive[1].cdrom && !ui.drive[1].name[0] && !strcmp(ui.drive[2].name, "9.iso"));
+	CHECK(!launcher_do(l, UI_LAUNCH_MOVE_DRIVE, 1, 1, NULL));
+
 	/* the shared folder is a drive: with it there's room for three, and for no fourth */
 	CHECK(launcher_do(l, UI_LAUNCH_SHARE, 0, 0, path_in("Shared")) == NULL);
 	launcher_describe(l, &ui);
@@ -201,6 +213,14 @@ static void test_machine(struct launcher *l)
 	CHECK(back->machine.drives == 3 && back->machine.ram_mb == 256 && back->machine.scale == 3 &&
 	      back->machine.net == 0 && !strcmp(back->machine.nvram, l->nvram) &&
 	      !strcmp(back->machine.drive[0].path, path_in("hd.img")));
+	CHECK(!launcher_do(l, UI_LAUNCH_MOVE_DRIVE, 1, -1, NULL));
+	CHECK(machinecfg_restart_needed(&back->machine, m));
+	CHECK_EQ(settings_load(back, settings, err, sizeof err), 0);
+	CHECK(back->machine.drive[0].cdrom && !strcmp(back->machine.drive[0].path, path_in("9.iso")));
+	CHECK(!back->machine.drive[1].cdrom && !strcmp(back->machine.drive[1].path, path_in("hd.img")));
+	CHECK(!launcher_do(l, UI_LAUNCH_MOVE_DRIVE, 0, -1, NULL));
+	CHECK(!machinecfg_restart_needed(&back->machine, m));
+	CHECK(!launcher_do(l, UI_LAUNCH_MOVE_DRIVE, 0, 1, NULL));
 	free(back);
 
 	/* an image that's gone: shown so, it can't start, and says which; put back, it can */
@@ -500,11 +520,11 @@ static void test_files(struct launcher *l)
 	CHECK(unlink(path_in("Files/numbers.txt")) == 0);
 	launcher_describe(l, &ui);
 	CHECK(!ui.can_start && ui.file_missing[UI_FILE_PHONEBOOK] && strstr(ui.status, "numbers.txt") &&
-	      strstr(ui.status, "Files"));
+	      strstr(ui.status, "Modem"));
 	touch(path_in("Files/numbers.txt"));
 	CHECK(unlink(path_in("Files/Mac OS ROM")) == 0);
 	launcher_describe(l, &ui);
-	CHECK(!ui.can_start && ui.file_missing[UI_FILE_ROM] && strstr(ui.status, "Mac OS ROM"));
+	CHECK(!ui.can_start && ui.file_missing[UI_FILE_ROM] && strstr(ui.status, "Mac OS ROM") && strstr(ui.status, "Mac & Startup"));
 	CHECK(launcher_do(l, UI_LAUNCH_SET_FILE, UI_FILE_ROM, 0, "") == NULL);
 	launcher_describe(l, &ui);
 	CHECK(ui.can_start);
@@ -963,6 +983,7 @@ struct window_test {
 	unsigned width, height;
 	int (*push)(void *event);       /* SDL_PushEvent */
 	bool clicked_empty_cd;          /* the file had the drive after a click */
+	bool missed_quit;
 	bool no_window;
 	atomic_bool over;               /* the window's gone */
 };
@@ -1006,13 +1027,17 @@ static void *clicker(void *arg)
 	const int cx = (int)t->width / 2, cy = (int)t->height / 2;
 	for (int attempt = 0; attempt < 10 && !t->clicked_empty_cd && !atomic_load(&t->over); attempt++) {
 		usleep(1000000);
-		/* (a machine with no drives: Empty CD-ROM Drive is at 360, 221 in a 700 x 600 picture, whose middle is 350, 300) */
-		click_at(t, cx + 10, cy - 79);
+		click_at(t, cx + 55, cy - 88);         /* Empty CD-ROM Drive with the list empty */
 		t->clicked_empty_cd = file_says(t->settings, "cdrom =");
 	}
 	for (int attempt = 0; attempt < 10 && !atomic_load(&t->over); attempt++) {
-		click_at(t, cx - 224, cy + 227);        /* Quit (126, 523 or 531, as the status takes a line or two) */
+		click_at(t, cx - 303, cy + 225);        /* Quit */
 		usleep(500000);
+	}
+	if (!atomic_load(&t->over)) {
+		uint32_t quit[14] = { 0x100 };          /* SDL_QUIT: fail instead of hanging if the button moved */
+		t->missed_quit = true;
+		t->push(quit);
 	}
 	return NULL;
 }
@@ -1044,7 +1069,7 @@ static void test_window(struct launcher *l)
 		printf("launcher: no SDL2: the window isn't tried\n");
 		return;
 	}
-	t = (struct window_test){ .l = l, .settings = settings, .width = 660, .height = 580 };
+	t = (struct window_test){ .l = l, .settings = settings, .width = 760, .height = 540 };
 	atomic_init(&t.over, false);
 	*(void **)&t.push = dlsym(sdl, "SDL_PushEvent");
 	if (!t.push)
@@ -1060,7 +1085,8 @@ static void test_window(struct launcher *l)
 		printf("launcher: no window here (dummy video driver): the window isn't tried\n");
 		return;
 	}
-	CHECK_EQ(rc, 0);                                        /* (Quit, clicked, ended it) */
+	CHECK_EQ(rc, 0);
+	CHECK(!t.missed_quit);
 	CHECK(t.clicked_empty_cd);                              /* (Empty CD-ROM Drive, clicked, made a drive, kept) */
 	CHECK(file_says(settings, "cdrom ="));
 	launcher_free(l);

@@ -199,15 +199,16 @@ enum ui_launch_what {
 	UI_LAUNCH_USB_SET,              /* text: a device's spec (a row's), value: 1 to connect it at startup, 0 not to */
 	UI_LAUNCH_USB_REFRESH,          /* the host's USB devices, listed again (and its serial devices) */
 	UI_LAUNCH_SERIAL,               /* text: the host device the Mac's serial port is on, or "pty" ("": the Mac has none) */
+	UI_LAUNCH_MOVE_DRIVE,           /* index: drive to move in startup order; value: -1 up, +1 down */
 };
 
-/* The Files page's: files of the machine's that aren't drives */
+/* Paths on Mac & Startup and Modem */
 enum ui_launch_file { UI_FILE_ROM, UI_FILE_NVRAM, UI_FILE_PHONEBOOK, UI_FILES };
 
 #define UI_LAUNCH_FORWARDS 16           /* (SETTINGS_FORWARDS) */
-#define UI_LAUNCH_USBS 16               /* the devices the Devices page lists: the host's, and the Mac's that aren't plugged in */
+#define UI_LAUNCH_USBS 16               /* the devices USB & Serial lists: the host's, and the Mac's that aren't plugged in */
 #define UI_LAUNCH_LISTEN 64             /* (SETTINGS_LISTEN) */
-#define UI_LAUNCH_SERIALS 12            /* the host's serial devices the Devices page offers */
+#define UI_LAUNCH_SERIALS 12            /* the host's serial devices USB & Serial offers */
 #define UI_LAUNCH_SERIAL_PATH 256       /* (SERIAL_PATH) */
 #define UI_MACHINES 16                  /* (SETTINGS_MACHINES) */
 #define UI_MACHINE_NAME 64              /* (SETTINGS_NAME) */
@@ -249,7 +250,7 @@ struct ui_launch_forward {
 	unsigned host_port, guest_port;
 };
 
-/* A USB device in the Devices page's list: one of the host's, or one the Mac connects at startup that isn't plugged in */
+/* A USB device in USB & Serial's list: one of the host's, or one the Mac connects at startup that isn't plugged in */
 struct ui_launch_usb {
 	char spec[24];                  /* what it's set by (VID:PID, or where it's plugged in, as the machine has it) */
 	char name[96];
@@ -283,7 +284,7 @@ struct ui_launcher {
 	/* what was used lately that's still there, the newest first, for the file browser (settings.h's kinds: disks, CDs, floppies, folders) */
 	unsigned recents[UI_RECENT_KINDS];
 	char recent[UI_RECENT_KINDS][UI_RECENTS][UI_RECENT_PATH];
-	/* the Devices page: the ports forwarded, the modem's address, the USB devices, and how the network is */
+	/* Network, Modem and USB & Serial: the ports forwarded, the modem's address, the USB devices, and how the network is */
 	unsigned forwards;
 	struct ui_launch_forward forward[UI_LAUNCH_FORWARDS];
 	char modem_listen[UI_LAUNCH_LISTEN];    /* "[ADDRESS:]PORT" calls come in on ("": none) */
@@ -298,7 +299,7 @@ struct ui_launcher {
 	char usb_why[240];              /* why there are no host devices to list ("": there may be) */
 	char net_info[400];             /* the Mac's network, in words */
 	bool net_problem;               /* ... and it isn't working, or off (shown as a problem) */
-	char file[UI_FILES][UI_LAUNCH_TEXT];    /* the Files page's paths ("": none) */
+	char file[UI_FILES][UI_LAUNCH_TEXT];    /* the paths ("": none) */
 	bool file_missing[UI_FILES];    /* ... one that isn't there (a keep for NVRAM needn't be) */
 	/* Settings, in a run: */
 	bool running;                   /* it's that (the window's scale, whole-number scaling and status bar are the run's own) */

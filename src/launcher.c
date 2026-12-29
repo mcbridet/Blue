@@ -138,10 +138,10 @@ bool launcher_switch(const struct launcher *l, enum ui_launch_switch which)
 	return switch_on(&l->file->machine, which);
 }
 
-/* Whether what the machine names is all there; if not, which isn't (in `name`; `file`: a Files page's, not a drive's) */
-static bool all_there(const struct settings_machine *m, char *name, size_t size, bool *file)
+/* For a missing ROM or phone book, say which page can fix it. */
+static bool all_there(const struct settings_machine *m, char *name, size_t size, const char **page)
 {
-	*file = false;
+	*page = NULL;
 	for (unsigned k = 0; k < m->drives; k++) {
 		if (m->drive[k].path[0] && access(m->drive[k].path, R_OK)) {
 			name_of(m->drive[k].path, name, size);
@@ -162,7 +162,7 @@ static bool all_there(const struct settings_machine *m, char *name, size_t size,
 	for (unsigned k = 0; k < 2; k++) {
 		if (files[k][0] && access(files[k], R_OK)) {
 			name_of(files[k], name, size);
-			*file = true;
+			*page = k ? "Modem" : "Mac & Startup";
 			return false;
 		}
 	}
@@ -174,16 +174,16 @@ static void refresh(struct launcher *l)
 {
 	const struct settings_machine *m = &l->file->machine;
 	char name[200];
-	bool file;
-	bool missing = !all_there(m, name, sizeof name, &file);
+	const char *page;
+	bool missing = !all_there(m, name, sizeof name, &page);
 	if (missing != l->missing) {
 		l->missing = missing;
 		l->check_due = true;
 	}
 	if (missing) {
 		l->can_start = false;
-		snprintf(l->status, sizeof l->status, "\"%s\" isn't there: put it back, or %s.", name,
-			 file ? "choose another, or clear it, in Files" : "take it out of the list");
+		snprintf(l->status, sizeof l->status, "\"%s\" isn't there: put it back, or %s%s.", name,
+			 page ? "choose another or clear it in " : "take it out of the list", page ? page : "");
 		return;
 	}
 	if (!l->check_due)
@@ -521,7 +521,7 @@ static bool expand(char *out, size_t size, const char *in)
 }
 
 /*
- * One of the Files page's chosen: the ROM file or phone book, which are there, or the file Mac OS's settings
+ * A path chosen: the ROM file or phone book, which are there, or the file Mac OS's settings
  * are kept in, which needs only a folder to be in (an empty path: none). Else why not.
  */
 static const char *set_file(struct launcher *l, int which, const char *text)
@@ -680,7 +680,7 @@ static const char *machine_op(struct launcher *l, enum ui_launch_what what, cons
 	return NULL;
 }
 
-/* ---- the Devices page: forwarded ports, the modem's address, USB devices ---------------------- */
+/* ---- Network, Modem and USB & Serial: forwarded ports, the modem's address, USB devices ---------------------- */
 
 /* The rows of the USB list: the host's devices (those the Mac connects marked), then the Mac's that aren't plugged in */
 static void describe_usb(struct launcher *l, struct ui_launcher *out)
@@ -830,7 +830,7 @@ static const char *modem_listen(struct launcher *l, const char *text)
 	return NULL;
 }
 
-/* The host's serial devices, listed again for the Devices page */
+/* The host's serial devices, listed again for USB & Serial */
 static void serial_refresh(struct launcher *l)
 {
 	static char names[UI_LAUNCH_SERIALS][SERIAL_PATH];
@@ -927,6 +927,18 @@ const char *launcher_do(struct launcher *l, enum ui_launch_what what, int index,
 		memcpy(m->drive[index].path, path, strlen(path) + 1);
 		l->check_due = true;
 		break;
+	case UI_LAUNCH_MOVE_DRIVE: {
+		if (index < 0 || (unsigned)index >= m->drives || (value != -1 && value != 1))
+			return NULL;
+		int to = index + value;
+		if (to < 0 || (unsigned)to >= m->drives)
+			return NULL;
+		struct settings_drive moved = m->drive[index];
+		m->drive[index] = m->drive[to];
+		m->drive[to] = moved;
+		l->check_due = true;
+		break;
+	}
 	case UI_LAUNCH_REMOVE:
 		if (index < 0 || (unsigned)index >= m->drives)
 			return NULL;

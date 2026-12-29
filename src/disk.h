@@ -173,6 +173,19 @@ int disk_wrap(const char *path, char *why, size_t len);
  */
 int disk_wrapper_refresh(int fd, uint64_t base, uint64_t size);
 
+/*
+ * The same disk's wrapper, while its HFS+ volume has no System Folder (a
+ * new disk, Mac OS not yet installed on it): given the System file Mac OS
+ * starts up with (`system`, its resource fork: the installer CD's), its
+ * System file and boot blocks are made from that, as a Mac running that
+ * System has them. The Mac OS installer's disk check (Disk First Aid's)
+ * finds a wrapper without a System file damaged ("Problems were found on
+ * the disk ..., but the disk cannot be fixed now"). Returns 1 if it wrote
+ * them, 0 if not (not Blue's wrapper, or it has a System file already), -1
+ * if it can't.
+ */
+int disk_wrapper_fill(int fd, uint64_t base, uint64_t size, const uint8_t *system, size_t len);
+
 size_t disk_build_ndrv(struct disk *d, uint8_t *out, size_t size, uint32_t hostcall);
 
 /*

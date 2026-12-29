@@ -898,8 +898,8 @@ static int cmd_boot(int argc, char **argv)
 	return start_machine(&opt, rom_path, share_dir, headless, false, argc, argv);
 }
 
-#define LAUNCHER_WIDTH 660u
-#define LAUNCHER_HEIGHT 580u
+#define LAUNCHER_WIDTH 760u
+#define LAUNCHER_HEIGHT 540u
 
 struct launch {
 	const char *settings;           /* --settings's */

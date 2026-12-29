@@ -24,7 +24,7 @@
 #include "ui.h"
 #include "usbhost.h"
 
-/* A device of the host's the Devices page lists, as a source of them says */
+/* A device of the host's USB & Serial lists, as a source of them says */
 struct launcher_usb {
 	struct usbhost_info info;
 	bool connected;                 /* it's on one of the Mac's ports now (a run's) */
@@ -59,14 +59,14 @@ struct launcher {
 	bool session;                   /* ... started with options: what's chosen isn't the saved machine's */
 	bool armed;                     /* ... it's to be applied when Mac OS has shut down */
 	char news[400];                 /* what the last thing done said ("": nothing) */
-	/* the host's USB devices, as the Devices page last listed them (UI_LAUNCH_USB_REFRESH) */
+	/* the host's USB devices, as USB & Serial last listed them (UI_LAUNCH_USB_REFRESH) */
 	launcher_usb_list usb_list;     /* ... from this source (NULL: the launcher's own) */
 	void *usb_arg;
 	struct usbhost *usb_own;        /* ... the launcher's own libusb, once it's wanted */
 	struct launcher_usb usb[UI_LAUNCH_USBS];
 	unsigned usbs;
 	char usb_why[240];
-	/* the host's serial devices, as the Devices page last listed them (with the USB devices) */
+	/* the host's serial devices, as USB & Serial last listed them (with the USB devices) */
 	unsigned serials;
 	char serial_name[UI_LAUNCH_SERIALS][UI_LAUNCH_SERIAL_PATH];
 	/* whether libslirp can be loaded, once looked for */
@@ -75,7 +75,7 @@ struct launcher {
 };
 
 /*
- * Where the Devices page gets the host's USB devices: `list`, called when the page is shown or asked to refresh
+ * Where USB & Serial gets the host's USB devices: `list`, called when the page is shown or asked to refresh
  * (a run, which has libusb already, says which are on the Mac's ports too). The default, before a Mac, is
  * the launcher's own libusb.
  */

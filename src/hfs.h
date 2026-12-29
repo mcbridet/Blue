@@ -85,8 +85,9 @@ void hfs_layout_free(struct hfs_layout *l);
  * to a Mac OS without HFS+ a locked, full volume. Its own files are a
  * System file, whose 'boot' resource the Start Manager runs to mount the
  * HFS+ volume (that, and a few resources it uses, from the startup System
- * file's: hfs_wrapper_system()), and an empty Finder; or none, when the
- * HFS+ volume has no System Folder.
+ * file's: hfs_wrapper_system()), and an empty Finder; or, while the HFS+
+ * volume has no System Folder, none (a disk just made) or the System file
+ * Mac OS started up with (disk_wrapper_fill()).
  *
  * On a disk of `size` bytes with the HFS+ volume `offset` bytes in,
  * hfs_wrapper_fit() says how big the HFS+ volume is (whole allocation

@@ -94,7 +94,7 @@ status bar are in the window's own units (points), whatever the scale.
   3D contexts, hidden menu bars and mouse capture suspend seamless mode until
   they finish.
 - **Reverse seamless mode** (`--reverse-seamless`, `[display] reverse-seamless = on`,
-  or the checkbox in F12 and Settings, mutually exclusive with seamless mode)
+  or Settings > Display, mutually exclusive with seamless mode)
   turns Mac OS into the desktop for host applications: Blue keeps its borderless
   work-area window above normal host windows (`NSFloatingWindowLevel` on macOS,
   `_NET_WM_STATE_ABOVE` on Linux X11), enumerates normal host windows except
@@ -223,7 +223,7 @@ and axes reach the Mac's thread through the window's input queue
 (`DISPLAY_EVENT_PAD_*`, a stick's run of moves made one), and go to the
 ADB keyboard and mouse there, by Blue's mapping or a Pippin title's, and
 to games that use InputSprocket, as [input.md](input.md) describes, or
-nowhere, as the menu's Controllers checkbox says; the menu lists the pads
+nowhere, as the checkbox in Controllers says; the dialog lists the pads
 by SDL's names for them, and which mapping they follow. SDL only reports a pad's input while the window has the focus (and lets
 go of what was held when it loses it); a script's virtual pads (below)
 are taken in the background too. SDL's own look at the pads as it waits
@@ -246,13 +246,22 @@ to say anything in), or with `blue launch`, Blue has no Mac to show yet:
 its window is the launcher, where the machine to start is chosen (see the
 [README](../README.md#opening-blue-from-the-desktop)). It's drawn by
 `src/ui.cpp` as the menu and prompts are (the Platinum look is described
-below), in four pages chosen by radio buttons (Drives, Settings, Files and
-Devices), over Blue's desktop, with the machine's name, a menu, at the right of the
-buttons (it takes what room they leave, up to 220 units), and About Blue... between
-Quit and Start.
+below). The machine menu is at the top right. The sidebar selects Drives,
+Mac & Startup, Display, Sound, Input, Network, USB & Serial or Modem. Up
+and Down change the selection; Tab moves into the controls. `page_icon()`
+draws the shaded icons at the display's density. In a narrow window only
+the icons appear, with labels on hover. The options pane scrolls separately
+so the list stays in place. Start and the reason a Mac can't start are
+below the pages.
+
+On Drives, the arrows send `UI_LAUNCH_MOVE_DRIVE` with the row index
+and a step of -1 or +1. The launcher swaps adjacent drive entries, saves
+the new order and checks the startup disk again. A saved `boot-device`
+still names a drive slot and partition. Moving an image can change which
+image occupies that slot. In Settings the change waits for a restart.
 
 <p align="center">
-  <img src="images/launcher-settings.png" width="420" alt="The launcher's Settings page: memory, the window's scale, seamless mode, the status bar and the right button as a Control-click, the network and modem, sound and sound input from the microphone, 3D and Mac OS's settings">
+  <img src="images/launcher-display.png" width="680" alt="Display settings: scale, status bar, desktop mode and 3D acceleration">
 </p>
 
 The window's thread draws it and takes its input; `src/launcher.c` runs on
@@ -264,7 +273,7 @@ What's done in the window comes back as a `DISPLAY_EVENT_MENU_ACTION` with
 and the launcher hands the window what to show (`display_launcher_state()`,
 a `struct ui_launcher`) when it changes. A file, folder or place for a new
 disk is chosen in [Blue's file browser](#the-file-browser) (on the window's thread),
-and comes with the event; a path or a name typed (the Files page's, a machine's)
+and comes with the event; a path or a name typed (a ROM file's, a machine's)
 comes with it as its `text`. A dropped file is a shared
 folder if it's a folder, a floppy if `floppy_check()` takes it, a CD if its
 name says so (`.iso`, `.toast`, `.cue`, `.dmg` and the like) or it has ISO
@@ -279,12 +288,12 @@ isn't started from another disk). The shared folder takes one of the Mac's
 four drives.
 
 <p align="center">
-  <img src="images/launcher-files.png" width="420" alt="The launcher's Files page: the ROM file, the file Mac OS's settings are kept in and the modem's phone book, each with Choose and Clear">
+  <img src="images/launcher-settings.png" width="680" alt="Mac & Startup with Advanced expanded to show the ROM and NVRAM paths">
 </p>
 
-**The Files page** (`launch_files()`): the ROM file, the file Mac OS's settings
-(NVRAM) are kept in, and the modem's phone book, each a text field and Choose...
-and Clear. `UI_LAUNCH_SET_FILE` comes with the text typed and
+**File paths** (`launch_file()`): Mac & Startup > Advanced holds the ROM
+and NVRAM paths. Modem holds the phone book. Each has a text field,
+Choose... and Clear. `UI_LAUNCH_SET_FILE` comes with the text typed and
 `UI_LAUNCH_CHOOSE_FILE` with the path chosen, and both go through `set_file()`
 in `src/launcher.c`: a ROM file or phone book must be there and be a file, the NVRAM
 file only needs its folder to be, and a path is made whole (`~` is the home
@@ -292,21 +301,20 @@ folder; one that doesn't start with a slash is from where Blue is). What's wrong
 is said and the machine's left as it was. The window keeps what's typed apart
 from what the machine has, and has the field follow the machine only when
 that changes. A ROM file or phone book that's gone stops Start, as an image does,
-and says to choose another or clear it in Files.
+and the status line names the page where you can replace or clear it.
 
 <p align="center">
-  <img src="images/launcher-devices.png" width="420" alt="The launcher's Devices page: the ports forwarded to the Mac, the port its modem answers calls on, the serial device its serial port is on, the computer's USB devices with some ticked, and the network in words">
+  <img src="images/launcher-network.png" width="680" alt="Network with two forwarded ports and the Mac's connection details">
 </p>
 
 <p align="center">
   <img src="images/forward-dialog.png" width="360" alt="The box that asks for a port to forward: TCP or UDP, the port of your computer and the Mac's, and whether other computers may connect">
 </p>
 
-**The Devices page** (`launch_devices()`, and `forward_dialog()` for a port to
-forward): what the Mac meets of your computer, four things kept with the machine
-(`struct settings_machine`: `forward`, `modem_listen`, `serial` and `usb`), and the network's
-state in words. It's the tallest page, and sets `LAUNCH_PAGE`, the height they all have (the
-list of ports forwarded shows two rows, and scrolls).
+**Network, Modem and USB & Serial** (`launch_network()`, `launch_modem()`
+and `launch_usb()`) share the machine's saved settings (`forward`,
+`modem_listen`, `serial` and `usb` in `struct settings_machine`).
+
 - *Ports forwarded to the Mac* (`UI_LAUNCH_FORWARD_ADD` with the text `tcp 8080 80`,
   `UI_LAUNCH_FORWARD_REMOVE` with the row). The box asks for TCP or UDP, the two
   ports and whether other computers may connect; the launcher parses the text
@@ -315,7 +323,7 @@ list of ports forwarded shows two rows, and scrolls).
   that "in use" and "needs more rights" are said as they're added, and not kept
   if they are), and keeps it. 16 at most; the same host port, kind and address (or
   all addresses) twice isn't kept.
-- *Modem answers calls on* (`UI_LAUNCH_MODEM_LISTEN`): `[ADDRESS:]PORT` as
+- *Incoming calls on* (`UI_LAUNCH_MODEM_LISTEN`): `[ADDRESS:]PORT` as
   `--modem-listen` has it (`settings_listen_ok()`), or none. Like the other things
   the modem is made with, a change is for the Mac's next start (`machinecfg_restart_needed()`).
 - *Serial port on* (`UI_LAUNCH_SERIAL`): the host device the Mac's serial port is on, typed (a
@@ -331,9 +339,9 @@ list of ports forwarded shows two rows, and scrolls).
   and, after them, the devices the machine has that aren't plugged in, by the name
   they had when they were ticked. A tick keeps `device = VID:PID NAME` (the
   device's IDs, so that it's found again wherever it's plugged in; a spec that
-  was given as `BUS-PORT`, by `--usb`, stays as it was). A device the Mac couldn't take for its
-  speed (`usbhost_too_fast()`, as the menu says) can't be ticked, nor can a third, and the
-  tooltip says why. The page lists the devices once as it comes up (`ui->devices_shown`)
+  was given as `BUS-PORT`, by `--usb`, stays as it was). When both ports
+  are taken, the tooltip explains why a third device can't be ticked.
+  The page lists the devices once as it comes up (`ui->devices_shown`)
   and when Refresh is pressed, not on every frame, since listing is libusb's work.
 - *The network:* `net_info` says what the Mac sees (`net.h`'s addresses), or why there's
   no network behind it (libslirp can't be loaded; it's off), shown in red then. In a run,
@@ -374,8 +382,8 @@ the launcher has: Settings in a run says which machine it's of, and the launcher
 refuses a change of machine for a run (it would be a restart into another), as it does
 for one started with options.
 
-**About Blue** (`about_box()`): the version (`BLUE_VERSION`, version.h), what Blue
-is, its licence, and where it's from.
+**About Blue** (`about_box()`): the version (`BLUE_VERSION`, version.h),
+website, source, licence and credits.
 
 Start closes the launcher's window and starts the machine on the same
 thread (`start_machine()`, which `boot` runs too), in the same
@@ -384,7 +392,7 @@ down and started again in between (a window opened, closed and opened
 again three times over with macOS's own driver did it without trouble). What the machine is, is what `boot` with no options
 would start.
 
-**Start this Mac as Blue opens** (the Settings page; `[launcher] skip` in
+**Start this Mac as Blue opens** (Mac & Startup; `[launcher] skip` in
 the settings file, the same for every machine) skips the launcher: `blue
 launch` starts the machine chosen at once (`launcher_skip()`), without
 opening the launcher's window, if it can start (the check Start makes);
@@ -394,8 +402,8 @@ Settings in a run too, to turn it off again.
 ### Testing it
 
 `build/blue-tests ui` draws the menu, a prompt and the launcher (each page,
-a missing image, no room, no way to start, the New Disk and Resize Disk boxes, the Files page, the
-Devices page and its box, the machine menu and its boxes, About, a prompt over it) and the file browser, with
+a missing image, no room, no way to start, the New Disk and Resize Disk boxes, file paths,
+USB devices and port forwarding, the machine menu and its boxes, About, a prompt over it) and the file browser, with
 SDL's software renderer into a surface, with no window or display,
 and clicks and types at them: the places are from the pictures, which
 `BLUE_TEST_UI_SHOTS=DIR` saves as PNGs (and `BLUE_TEST_UI_PIXELS=2` draws
@@ -410,7 +418,7 @@ browser` is the file browser's model, in a folder of its own making.
 
 ## The file browser
 
-The launcher's Add Disk... and the rest, Settings' Files, and the menu's Insert...
+The launcher's Add Disk... and the rest, the Choose... buttons, and the menu's Insert...
 (drives, in a run) all ask for a file, a folder or a place for one in Blue's
 own browser (`src/browser.c` is its model, `browser_box()` in `src/ui.cpp` its
 window), so that it's the same on every host and needs no other program. It
@@ -464,11 +472,11 @@ was changed; Return is otherwise the default button's.
 
 ## Settings in a run
 
-The menu's **Settings…** (F12) shows the launcher's four pages in the
+The menu's **Settings…** (F12) shows the launcher's eight pages in the
 menu's place, for the machine that's running (`ui_state.settings`; `struct
 ui_launcher` has `running`, `pending`, `armed` and `news` for it). It is the
 launcher's box (`launcher_box()` in `src/ui.cpp`), with Done where the
-launcher has Quit and Start, and Apply Now and Shut Down and Apply beside it. It
+launcher has Quit, and Restart Now… and Shut Down and Apply beside it. It
 has its own place in the menu's layering: Dear ImGui puts a window that
 appears in front, so the box is in front of the menu, which was opened in
 front of a prompt that was waiting (the guest tools' offer, say), and is
@@ -487,7 +495,7 @@ whole-number scaling, status bar and seamless mode aren't compared: they're the 
 own, which `display.c` and `nk.c` change as they're chosen (`UI_SCALE`,
 `UI_STATUS_BAR`, `UI_INTEGER_SCALE` and `UI_SEAMLESS`), and keep like the rest. So are the
 right button's Control-click and the microphone (`UI_RIGHT_CLICK`, `UI_MIC`, the
-menu's own actions, beside Status bar and Sound), which aren't a machine's at
+live actions on Input and Sound), which aren't a machine's at
 all but the settings file's own (`[mouse]` and `[sound]`), the same for every
 machine: in the launcher before a Mac they're switches of their own
 (`UI_SWITCH_RIGHT_CLICK`, `UI_SWITCH_MIC`) that `launcher_do()` changes in the
@@ -512,7 +520,7 @@ ROM came from, which a machine with a ROM file of its own would otherwise
 find a startup disk's) and puts the machine in them, then `start_machine()`
 runs it as the launcher's Start does: on the same thread, in the same
 `display_main()`, a window of its own. It is a loop, as often as Settings
-are applied. Apply Now does it straight away, as Restart's reset does (Mac OS isn't
+are applied. Restart Now… does it after confirmation, as Restart's reset does (Mac OS isn't
 shut down). Shut Down and Apply presses the power key as Shut down… does and
 waits (`apply_on_off`): the run ends as it always does when the guest powers
 off (`rtas.power_off` or `cuda.power_off`), and is applied then, not if it
@@ -547,33 +555,22 @@ the runs showed.
 
 F12 opens the menu (Dear ImGui's, from `third_party/imgui`, drawn over
 the screen through the same run-time SDL2 by `src/ui.cpp`; SDL 2.0.18 or
-later), and the guest is paused while it's open. In it: Resume (F12 and
-Esc too); Restart (straight away: the Mac's own reset, so work not saved
-in Mac OS is lost); Shut down, which presses the keyboard's power key, so
-Mac OS asks "Are you sure you want to shut down your computer now?" and
-shuts down properly if told to (applications ask to save, NVRAM and a
-shared folder are written, and the run ends when the Mac turns itself
-off); Turn off, the power switch, for a Mac that doesn't answer (straight
-away; it keeps NVRAM); Install Guest
-Tools... (the offer, see [guest-tools.md](guest-tools.md)); Settings... (the
-launcher's pages for the Mac that's running, to change and apply with a restart, see
-[Settings in a run](#settings-in-a-run)); a screenshot of the Mac's screen
-(a PNG on the Desktop, or in the current directory without one, named
-for when it was taken); fullscreen (at the desktop's resolution); the
-window's scale (radio buttons: Auto, saying what it chose, and 1x to 4x;
-see [the scale](#the-scale)); the
-status bar; whether the pointer is captured while the Mac hides its
-cursor; whether the right button is a Control-click (a checkbox, shown from the
-first time the machine says so, `display_right_click_state()`; off, it does
-nothing, `--no-right-click` starts that way, and the choice is kept in the
-settings file's `[mouse] right-click`); the game controllers (their names, the mapping they follow, a
-checkbox that turns it off, and Mappings..., which shows Blue's mappings
-in the menu's place, to change: see [input.md](input.md#mappings-of-ones-own)); what's in the floppy and CD-ROM drives, each with Eject and
-Insert... (see [drives.md](drives.md#removable-drives)); and Refresh for the shared folder
-(see [shared-folder.md](shared-folder.md#put-away-and-offered-again)); and, in real time, whether sound input is
-on and whether Mac OS is using the microphone (see [devices.md](devices.md#sound)); About Blue... is with Settings...,
-near the top, where a menu taller than a small window still has it. In real time guest time doesn't count
-the pause, so the Mac's clock is that much behind afterwards.
+later). The guest is paused while it's open. F12 resumes it. Esc backs out
+one level and resumes from the main menu. Guest time doesn't count the
+pause, so the Mac's clock is that much behind afterwards.
+
+Resume, Screenshot and [Settings](#settings-in-a-run) come first, followed
+by fullscreen, seamless mode, [scale](#the-scale), [removable drives](drives.md#removable-drives)
+and [Refresh Folder](shared-folder.md#put-away-and-offered-again). USB Devices
+opens `usb_menu()` for connections during this run. Controllers opens
+`mappings()` with the [current mapping](input.md#mappings-of-ones-own) and
+the switch for controller input. The menu keeps mouse capture, microphone
+status and Hang Up during a call close at hand. Install Guest Tools and
+About Blue sit above the power controls.
+
+Shut Down sends the Mac's power key so applications can ask to save.
+Restart resets the Mac and Turn Off cuts power. `confirm_power()` guards
+both actions and Restart Now in Settings. Return and Esc cancel.
 
 A box taller than the window (the menu in a small one, Settings) scrolls, with the
 wheel, the keyboard and a scroll bar down its right edge, which is drawn only when
@@ -641,16 +638,16 @@ on the right, with Mac OS's thick ring around it, the other beside it,
 and a third (Don't Ask Again) on the left. Return presses the default
 button (Resume, in the menu), Esc the other (in the menu, Esc resumes);
 Tab and the arrows move the focus ring, and Space presses the button it's
-on. The text is ChicagoFLF (`third_party/fonts`: Robin Casady's
-public-domain revival of Mac OS's Chicago), kept in the program
-(`src/font_data.inc`, made by `tools/fonts.py`), so building needs
-nothing more; it's drawn at 12 pixels to the em (24 on high-density
-displays, rasterized at the display's density), Chicago's own grid, so
-its strokes are whole pixels, as Mac OS's 12-point Chicago was.
+on. The UI uses Blue Platinum, an approximation of Mac OS 8 and 9's
+Charcoal. `tools/fonts.py` draws the letters and digits on a 12-pixel
+grid and uses Robin Casady's public-domain ChicagoFLF for punctuation
+and extended characters. The font is rasterized at the display's density
+(24 pixels to the em at 2x). The packed font in `src/font_data.inc` is
+part of the source tree. Only regenerating it requires Python's fontTools.
 
 ## The status bar
 
-The status bar (shown unless `--no-status-bar`; the menu toggles it) sits
+The status bar (shown unless `--no-status-bar`; Settings > Display toggles it) sits
 below the screen, Platinum like a Mac OS 9 window's edge, so the window grows by its height rather than covering
 anything (fullscreen, or maximized, the screen fitted to the window
 shrinks instead). It has lights for the disks, CD-ROMs, the floppy drive
@@ -674,31 +671,46 @@ made smaller to fit.
 ## The rest of the host side
 
 The host side also has PNG screenshots (`src/png.c`), NVRAM kept
-in a file, real-time guest time (the window's, or `--headless --realtime`), and
-`blue disk create`, which lays out an empty HFS volume (`src/hfs.c`, which
-also lays out the shared folder's, with B-trees of any size) the
-way Disk Initialization does (`hfsck` from hfsutils accepts it), or an
-HFS+ one (`src/hfsplus.c`: 4 KB allocation blocks and B-tree nodes, the
-allocation file, then the extents and catalog B-trees, as Mac OS's own; macOS's
-`fsck_hfs` accepts it, and Mac OS 8.5 and 9.2.2 mount it), in an HFS
-wrapper. Mac OS 9 starts up only from an HFS+ volume in a wrapper (TN1150):
-an HFS volume, software-locked, whose bad blocks are the HFS+ volume, and
-whose System file's 'boot' resource 2 is what the Start Manager runs to
-mount it (with no wrapper, even Apple's own 9.2.2 volume shows the
-flashing question mark). Blue's wrapper (`hfs_wrapper_write()` in
-`src/hfs.c`) puts the HFS+ volume 8 MB in (`HFS_WRAPPER_OFFSET`, room for
-the wrapper of any disk up to 128 GB, so it's laid out again as the disk
-grows with the volume where it is), and its System file and boot blocks
-come from the startup System file's: Blue ships none of Apple's code. As a
-disk is attached, writable, `disk_wrapper_refresh()` brings its wrapper up
-to date (named as the volume is, with the System file the volume's blessed
-System Folder has, from its resource map and the resources it needs:
-`hfs_wrapper_system()`), so a disk Mac OS has just been installed on
-starts up after the installer's restart. `blue disk wrap` (`disk_wrap()`)
-puts an existing bare HFS+ disk in a wrapper: a new image with the volume
-8 MB further in (a sparse copy), grown to fill the wrapper, its boot blocks
-moved to the wrapper's. `blue disk resize`
-and the launcher's Resize... grow an HFS+ volume with its image
+in a file and real-time guest time (the window's, or `--headless --realtime`).
+
+### Disks
+
+`blue disk create` lays out an empty HFS volume the way Disk Initialization
+does (`hfsck` from hfsutils accepts it). `src/hfs.c` also lays out the
+shared folder's HFS volume, with B-trees of any size. With `--hfs+`,
+`src/hfsplus.c` makes an HFS+ volume with 4 KB allocation blocks and
+B-tree nodes, the allocation file, then the extents and catalog B-trees.
+macOS's `fsck_hfs` accepts it, and Mac OS 8.5 and 9.2.2 mount it.
+
+Mac OS 9 needs an HFS wrapper (TN1150) to start up from HFS+. This is a
+software-locked HFS volume that marks the embedded HFS+ volume as bad
+blocks. The Start Manager runs 'boot' resource 2 from the wrapper's System
+file to mount the HFS+ volume. Without a wrapper, even Apple's own 9.2.2
+volume shows the flashing question mark. `hfs_wrapper_write()` in
+`src/hfs.c` puts the HFS+ volume 8 MB in (`HFS_WRAPPER_OFFSET`). That
+leaves room to rebuild the wrapper as the disk grows to 128 GB without
+moving the volume.
+
+The wrapper starts out empty. Mac OS 9.1's installer expects a System
+file there even before it installs Mac OS. Blue prepares the wrapper in
+two stages, using resources from the user's copy of Mac OS:
+
+- At startup, `fill_wrappers()` in `src/nk.c` passes the startup System's
+  resource fork to `disk_wrapper_fill()` for writable disk images. For a
+  new disk with an empty Blue wrapper and no System of its own, Blue builds
+  a small System file and an empty Finder, blesses the wrapper's root and
+  writes missing boot blocks. During installation the source is the CD.
+- On each writable attach, `disk_wrapper_refresh()` keeps that System file
+  until the HFS+ volume has its own. After installation it rebuilds the
+  wrapper's System file from the blessed System Folder on the disk. Both
+  stages use `hfs_wrapper_system()` to extract the resources, including
+  'boot' 22460, which becomes 'boot' 2 in the wrapper.
+
+`blue disk wrap` (`disk_wrap()`) puts a bare HFS+ volume in a wrapper.
+It makes a sparse copy of the image with the volume 8 MB further in,
+grows the volume to fill the wrapper and moves its boot blocks to the
+start of the image. `blue disk resize` and the launcher's Resize... grow
+an HFS+ volume with its image
 (`disk_grow()` in `src/disk.c`, `hfsplus_grow()`): the allocation file
 covers the new blocks (taking an extent of them if it must be longer), the
 alternate volume header moves to the new end, an Apple partition map's

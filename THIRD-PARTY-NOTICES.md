@@ -40,6 +40,8 @@ Barrett, which are public domain or MIT, at the user's choice.)
 ### ChicagoFLF (`third_party/fonts/`, `src/font_data.inc`)
 
 ChicagoFLF 2.1, by Robin Casady, a TrueType revival of Susan Kare's Chicago.
+Blue Platinum uses this font with new ASCII letters and digits drawn by
+`tools/fonts.py` in the style of Mac OS 8 and 9's Charcoal.
 Public domain; its author's statement, from the font's own name table:
 
 > The FLF were created by various authors including myself and Mike Wright.

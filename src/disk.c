@@ -343,12 +343,28 @@ static int read_system(const struct hfsread_volume *v, const struct hfsread_fork
 	return 0;
 }
 
+/* The System file's resource fork in Blue's wrapper whose MDB is `mdb` (into `out`): its length, or 0 if it has none */
+static size_t wrapper_stub(int fd, uint64_t base, const uint8_t *mdb, uint8_t *out)
+{
+	if (be16(mdb + 12) != 2)
+		return 0;
+	uint64_t room = base + (uint64_t)be16(mdb + 28) * 512 + 2ull * be32(mdb + 20);
+	if (pread(fd, out, 16, (off_t)room) != 16)
+		return 0;
+	uint64_t data_end = (uint64_t)be32(out) + be32(out + 8), map_end = (uint64_t)be32(out + 4) + be32(out + 12);
+	uint64_t len = data_end > map_end ? data_end : map_end;
+	if (len < 16 + 30 || len > HFS_WRAPPER_ROOM || pread(fd, out, (size_t)len, (off_t)room) != (ssize_t)len)
+		return 0;
+	return (size_t)len;
+}
+
 /*
  * Writes the HFS wrapper (Blue's: hfs.h) of the HFS+ volume `at` bytes into
  * the disk or partition of `size` bytes at `base`: named as the volume is,
- * with the System file its blessed System Folder's calls for. Unless
- * `force`, only if that's not what the wrapper whose MDB is `mdb` has.
- * Returns 1 if it wrote it, 0 if not, -1 if it can't.
+ * with the System file its blessed System Folder's calls for (or, with no
+ * System Folder, the one the wrapper whose MDB is `mdb` has: see
+ * disk_wrapper_fill()). Unless `force`, only if that's not what that
+ * wrapper has. Returns 1 if it wrote it, 0 if not, -1 if it can't.
  */
 static int wrapper_update(int fd, uint64_t base, uint64_t size, uint64_t at, const uint8_t *mdb, bool force,
 			  int64_t now)
@@ -375,9 +391,11 @@ static int wrapper_update(int fd, uint64_t base, uint64_t size, uint64_t at, con
 		if (fork && !read_system(&v, &f.rsrc, fork))
 			len = hfs_wrapper_system(fork, (size_t)f.rsrc.size, stub, sizeof stub, boot);
 		free(fork);
+	} else if (mdb && (len = wrapper_stub(fd, base, mdb, stub)) != 0) {
+		memset(boot, 0, sizeof boot);   /* (it has its boot blocks already) */
 	}
 	/* boot blocks, if there are none (Mac OS's, from the System file, as it writes them) */
-	if (len && (pread(fd, boot_there, 2, (off_t)base) != 2 || be16(boot_there) != 0x4C4B) &&
+	if (len && be16(boot) == 0x4C4B && (pread(fd, boot_there, 2, (off_t)base) != 2 || be16(boot_there) != 0x4C4B) &&
 	    pwrite(fd, boot, sizeof boot, (off_t)base) != (ssize_t)sizeof boot)
 		return -1;
 	if (!force && mdb && be16(mdb + 12) == (len ? 2 : 0) && !memcmp(mdb + 36, pname, 1u + n)) {
@@ -396,6 +414,31 @@ int disk_wrapper_refresh(int fd, uint64_t base, uint64_t size)
 	if (pread(fd, mdb, sizeof mdb, (off_t)(base + 1024)) != (ssize_t)sizeof mdb || !hfs_wrapper_ours(mdb, size, &at))
 		return 0;
 	return wrapper_update(fd, base, size, at, mdb, false, hfs_unix_now());
+}
+
+int disk_wrapper_fill(int fd, uint64_t base, uint64_t size, const uint8_t *system, size_t len)
+{
+	uint8_t mdb[512];
+	uint64_t at;
+	if (pread(fd, mdb, sizeof mdb, (off_t)(base + 1024)) != (ssize_t)sizeof mdb || !hfs_wrapper_ours(mdb, size, &at) ||
+	    be16(mdb + 12) != 0 || mdb[36] < 1 || mdb[36] > HFS_MAX_NAME)
+		return 0;
+	struct hfsread_volume v;
+	struct hfsread_file f;
+	if (hfsread_open(&v, fd, base + at, hfs_wrapper_fit(size, at)))
+		return -1;
+	if (v.blessed && hfsread_lookup(&v, v.blessed, "System", &f) == 1)
+		return 0;       /* (it has a System of its own: disk_wrapper_refresh()'s) */
+	static uint8_t stub[HFS_WRAPPER_ROOM];
+	uint8_t boot[1024], boot_there[2];
+	size_t n = hfs_wrapper_system(system, len, stub, sizeof stub, boot);
+	if (!n)
+		return 0;
+	if (be16(boot) == 0x4C4B && (pread(fd, boot_there, 2, (off_t)base) != 2 || be16(boot_there) != 0x4C4B) &&
+	    pwrite(fd, boot, sizeof boot, (off_t)base) != (ssize_t)sizeof boot)
+		return -1;
+	return hfs_wrapper_write(fd, base, size, at, mdb + 36, be32(mdb + 2), hfs_mac_time(hfs_unix_now()), stub, n) ?
+		       -1 : 1;
 }
 
 /* An HFS+ volume in an HFS wrapper, as Mac OS 9 makes them, and starts up from (hfs.h) */

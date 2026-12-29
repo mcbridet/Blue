@@ -1535,36 +1535,52 @@ static void floppy_said(const struct disk *d)
 }
 
 /*
- * The startup disk's System version, from its System file's 'vers' 1 (as
- * 0x0922 for 9.2.2), or 0 if it isn't known: the drive the ROM file came
- * from, else the first with a System Folder.
+ * The startup disk's System file's resource fork (into `found`; false if
+ * there's none): the drive the ROM file came from, else the first with a
+ * System Folder.
  */
-static unsigned system_version(const struct machine *m, const struct nk_boot_options *opt)
+static bool startup_system(const struct machine *m, const struct nk_boot_options *opt, struct hfsread_found *found)
 {
-	enum { TYPE_ZSYS = 0x7A737973, TYPE_VERS = 0x76657273 };
+	enum { TYPE_ZSYS = 0x7A737973 };
 	for (unsigned k = 0; k < opt->disks && k < m->disks; k++) {
 		bool chosen = opt->rom_from_disk && opt->rom_disk < m->disks;
 		unsigned d = chosen ? opt->rom_disk : k;
 		for (unsigned p = 0; p < m->disk[d].partitions; p++) {
 			if (chosen && p != opt->rom_part)
 				continue;
-			struct hfsread_found found;
 			char err[200];
-			if (!opt->disk[d] || hfsread_system_rsrc_in(opt->disk[d], m->disk[d].part[p].map_entry, TYPE_ZSYS,
-								    &found, err, sizeof err) != 1)
-				continue;
-			unsigned version = 0;
-			struct rsrc r;
-			for (unsigned n = 0; !rsrc_find(found.data, found.size, TYPE_VERS, n, &r); n++)
-				if (r.id == 1 && r.len >= 2)
-					version = (unsigned)r.data[0] << 8 | r.data[1];
-			free(found.data);
-			return version;
+			if (opt->disk[d] && hfsread_system_rsrc_in(opt->disk[d], m->disk[d].part[p].map_entry, TYPE_ZSYS,
+								   found, err, sizeof err) == 1)
+				return true;
 		}
 		if (chosen)
 			break;
 	}
-	return 0;
+	return false;
+}
+
+/* The startup disk's System version, from its System file's 'vers' 1 (as 0x0922 for 9.2.2), or 0 if it isn't known */
+static unsigned system_version(const struct hfsread_found *system)
+{
+	enum { TYPE_VERS = 0x76657273 };
+	unsigned version = 0;
+	struct rsrc r;
+	for (unsigned n = 0; system && !rsrc_find(system->data, system->size, TYPE_VERS, n, &r); n++)
+		if (r.id == 1 && r.len >= 2)
+			version = (unsigned)r.data[0] << 8 | r.data[1];
+	return version;
+}
+
+/* The wrappers of new HFS+ disks (no System Folder yet) given the startup disk's System file, for Mac OS's installer */
+static void fill_wrappers(struct machine *m, const struct hfsread_found *system)
+{
+	for (unsigned k = 0; system && k < m->disks; k++) {
+		struct disk *d = &m->disk[k];
+		for (unsigned p = 0; p < d->partitions && d->fd >= 0 && !d->read_only && !d->removable; p++)
+			if (disk_wrapper_fill(d->fd, d->part[p].offset, d->part[p].size, system->data, system->size) > 0)
+				printf("disk %u: %s: its HFS wrapper given the startup disk's System file, as Mac OS's "
+				       "installer expects of a new disk\n", k, d->path);
+	}
 }
 
 /* The guest's Ethernet has the host's network behind it: bridged, or behind NAT with the virtual printer */
@@ -1791,7 +1807,12 @@ static int setup_machine(struct machine *m, const struct nk_boot_options *opt)
 	 * there the sound node says it has output only, and Mac OS records
 	 * nothing.
 	 */
-	unsigned system = system_version(m, opt);
+	struct hfsread_found startup;
+	bool have_startup = startup_system(m, opt, &startup);
+	unsigned system = system_version(have_startup ? &startup : NULL);
+	fill_wrappers(m, have_startup ? &startup : NULL);
+	if (have_startup)
+		free(startup.data);
 	bool sound_input = (system & 0xFFF0) != 0x0900;
 	if (!sound_input)
 		printf("sound: no sound input with Mac OS %x.%x.%x (its sound input component's bug)\n", system >> 8,
@@ -3039,7 +3060,7 @@ static void pads_state(struct machine *m)
 	else if (pippin_front(m))
 		snprintf(s.mapping, sizeof s.mapping, "as the Pippin's AppleJack, by %s's mapping", m->pippin.name);
 	else
-		snprintf(s.mapping, sizeof s.mapping, "Blue's mapping%s", s.count ? ", as Mappings... shows it" :
+		snprintf(s.mapping, sizeof s.mapping, "Blue's mapping%s", s.count ? "" :
 			 ": the arrows, Return, Space, Tab, the mouse...");
 	/* the mappings: for all of them, and for each type plugged in */
 	snprintf(s.type[0].name, sizeof s.type[0].name, "All controllers");
@@ -3341,7 +3362,7 @@ static void mic_sync(struct machine *m, uint64_t now)
 	}
 }
 
-/* The host's USB devices, for Settings' Devices page, with those on the Mac's ports marked */
+/* The host's USB devices, for Settings > USB & Serial, with those on the Mac's ports marked */
 static unsigned conf_usb_list(void *arg, struct launcher_usb *out, unsigned max, char *why, size_t why_size)
 {
 	struct machine *m = arg;
@@ -7034,7 +7055,7 @@ static bool c_held(struct machine *m)
 }
 
 #define C_NO_CD "no CD in the Mac's CD-ROM drives has a System Folder with a Mac OS ROM file"
-#define C_ROM_FILE "this Mac starts from a ROM file you chose (--rom, or Files in the launcher), not from a disk"
+#define C_ROM_FILE "this Mac starts from a ROM file you chose (--rom, or Mac & Startup in the launcher), not from a disk"
 
 /* C was held and couldn't start the Mac up from a CD: said in the terminal, and in the window (it may be all the user sees) */
 static void c_failed(struct machine *m, const char *why)

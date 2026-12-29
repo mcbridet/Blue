@@ -62,7 +62,7 @@ up as it went down. Mappings apply to Blue's mapping only: a Pippin
 title's AppleJacks keep the title's, and a game's InputSprocket needs its
 own controls dialog.
 
-**The menu.** Mappings… under Controllers in Blue's menu shows a box in
+**The menu.** Controllers… in Blue's menu shows a box in
 the menu's place (`mappings()` in `src/ui.cpp`): a radio button for each
 kind (All controllers, and each kind plugged in), a checkbox for whether
 a kind has a mapping of its own (turned on, it starts as a copy of the
@@ -171,7 +171,7 @@ spaces part the words alike). It's 127.0.0.1 without one, so that only your comp
 can connect; 0.0.0.0 is every address. Two on the same kind of host port (and an address
 that's the other's, or all of them) is a fault, as is a seventeenth. `modem-listen`
 is `--modem-listen`'s, as it has it, so a bare port is every address (the
-launcher's Devices page writes what you type). `device` keeps what `--usb` has,
+launcher's USB & Serial page writes what you type). `device` keeps what `--usb` has,
 canonicalized (`46D:C077` is `046d:c077`); a name is dropped of what a line
 can't hold. A Mac's USB devices are connected, in order, to its ports as
 it starts (`--usb` does so too), and the ports forwarded are put in place once its
@@ -342,7 +342,7 @@ Enhancements says, as for a Pippin title), the pad's controls that meet
 one of its needs are the game's only: Blue's mapping leaves them alone
 (`isp_taken()`, `pad_slot.taken`; the right stick's mouse too), while the
 rest still do what they do there, so Start is Esc for the game's menus.
-The menu's Controllers row says so.
+The Controllers dialog says so.
 
 **The configuration dialog.** `ISpConfigure`'s dialog lists the devices;
 for this one it shows the driver's panel in the rect InputSprocket gives

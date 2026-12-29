@@ -39,7 +39,7 @@ extern "C" {
 #define BLACK IM_COL32(0x00, 0x00, 0x00, 0xFF)
 #define SHADOW IM_COL32(0x00, 0x00, 0x00, 0x66)
 
-#define FONT 12.0f                      /* the text's size: Chicago 12, as Mac OS had it (see font.h) */
+#define FONT 12.0f                      /* Blue Platinum's native grid (see font.h) */
 #define TITLE_BAR 20.0f                 /* a box's title bar */
 #define BUTTON_PAD 14.0f                /* a button's text from its sides ... */
 #define BUTTON_HEIGHT 20.0f             /* ... and its height */
@@ -51,6 +51,8 @@ static_assert(TITLE_BAR == BUTTON_HEIGHT, "a box's title bar is the height of De
 #define BOX 12.0f                       /* a checkbox */
 #define ICON 32.0f                      /* Blue's icon in prompts, as a Mac OS alert's ... */
 #define ICON_PIXELS 64u                 /* ... in pixels: twice that, for high-density displays */
+
+enum page { DRIVES, STARTUP, DISPLAY, SOUND, INPUT, NETWORK, USB_SERIAL, MODEM, PAGE_COUNT };
 
 struct ui {
 	struct ui_renderer r;
@@ -69,7 +71,10 @@ struct ui {
 	bool edited;                    /* ... a change made, to be said (UI_PAD_EDIT) */
 	struct ui_pad_edit edit;
 	/* the launcher: its page, the New Disk box (the size chosen), and what was done in it (UI_LAUNCH) */
-	unsigned launch_page;
+	page launch_page;
+	bool advanced;                  /* ROM and NVRAM paths */
+	bool usb_open;                  /* the menu's connections for this run */
+	enum ui_action confirm;         /* UI_RESTART, UI_TURN_OFF or UI_LAUNCH (restart with settings) */
 	bool settings_open;             /* ... or the menu's Settings, in a run */
 	enum ui_action direct;          /* ... what it asks of the window itself (its scale, say), for ui_draw() to give */
 	bool new_disk;
@@ -82,11 +87,11 @@ struct ui {
 	bool launched;
 	struct ui_launch_event launch;
 	bool about;                     /* the About box is open */
-	/* the Devices page: it lists the host's USB devices when it's shown; the modem's address as it's edited ... */
+	/* USB & Serial lists devices on entry; Modem's address as it's edited ... */
 	bool devices_shown;
 	char listen_text[UI_LAUNCH_LISTEN];
 	char listen_seen[UI_LAUNCH_LISTEN];     /* ... and as the machine had it (the field follows it when it changes) */
-	char serial_text[UI_LAUNCH_SERIAL_PATH];        /* the Devices page's field for the Mac's serial port */
+	char serial_text[UI_LAUNCH_SERIAL_PATH];        /* the Mac's serial port */
 	char serial_seen[UI_LAUNCH_SERIAL_PATH];
 	/* ... and the box for a forwarded port: its kind, the two ports as they're typed, and who may connect */
 	unsigned forward_kind;
@@ -96,7 +101,7 @@ struct ui {
 	enum { DIALOG_NONE, DIALOG_NEW, DIALOG_DUPLICATE, DIALOG_RENAME, DIALOG_DELETE, DIALOG_FORWARD } dialog;
 	char dialog_text[UI_MACHINE_NAME];
 	bool dialog_focus;
-	char file_text[UI_FILES][UI_LAUNCH_TEXT];       /* the Files page's paths, as they're edited ... */
+	char file_text[UI_FILES][UI_LAUNCH_TEXT];       /* paths, as they're edited ... */
 	char file_seen[UI_FILES][UI_LAUNCH_TEXT];       /* ... and as the machine had them (they follow it when it changes) */
 	/* text fields (the clipboard they copy to and paste from) and the boxes Esc closes */
 	char *clip;                     /* the clipboard's text, as Dear ImGui last had it */
@@ -238,18 +243,18 @@ struct ui *ui_open(const struct ui_renderer *r)
 	io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures | ImGuiBackendFlags_RendererHasVtxOffset;
 	io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
 	/*
-	 * Chicago, with Dear ImGui's own font for what it hasn't, rasterized at
+	 * Blue Platinum, with Dear ImGui's own font for what it hasn't, rasterized at
 	 * the display's density: whole pixels to its grid's squares, and to
 	 * its glyphs' advances, so that it's as sharp as Mac OS's
 	 */
 	size_t size = 0;
 	u->ttf = font_ttf(&size);
-	ImFontConfig chicago;
-	chicago.FontDataOwnedByAtlas = false;
-	chicago.ExtraSizeScale = font_em_scale;
-	chicago.PixelSnapH = true;
-	chicago.OversampleH = chicago.OversampleV = 1;
-	ImFont *font = u->ttf ? io.Fonts->AddFontFromMemoryTTF(u->ttf, (int)size, 0, &chicago) : nullptr;
+	ImFontConfig platinum;
+	platinum.FontDataOwnedByAtlas = false;
+	platinum.ExtraSizeScale = font_em_scale;
+	platinum.PixelSnapH = true;
+	platinum.OversampleH = platinum.OversampleV = 1;
+	ImFont *font = u->ttf ? io.Fonts->AddFontFromMemoryTTF(u->ttf, (int)size, 0, &platinum) : nullptr;
 	ImFontConfig rest;
 	rest.MergeMode = font != nullptr;
 	io.Fonts->AddFontDefaultVector(&rest);
@@ -370,7 +375,7 @@ void ui_modifiers(struct ui *u, bool shift, bool ctrl, bool alt, bool super)
 
 bool ui_wants_keys(const struct ui *u)
 {
-	return u->typing || u->modal;
+	return u->typing || u->modal || u->usb_open || u->settings_open || u->mappings || u->confirm != UI_NONE;
 }
 
 /* Dear ImGui's requests for its textures (the font's glyphs): made, added to, let go of */
@@ -746,7 +751,7 @@ static ImDrawList *box_draw_list(void)
 	const ImVec2 a = ImGui::GetWindowPos(), size = ImGui::GetWindowSize();
 	const bool box = a.x == box_at.x && a.y == box_at.y;
 	dl->PushClipRect(ImVec2(a.x, a.y + (box ? TITLE_BAR : 0)), ImVec2(a.x + size.x, a.y + size.y - (box ? box_frame() : 0)),
-			 false);
+			 !box);
 	return dl;
 }
 
@@ -910,6 +915,19 @@ static void beside_buttons(void)
 /* ---- the menu and prompts ---------------------------------------------------------- */
 
 #define ELLIPSIS "\xE2\x80\xA6"
+#define MENU_BUTTON 144.0f
+#define MENU_WIDTH (3 * MENU_BUTTON + 16)
+
+static const char *fit(char *out, size_t size, const char *text, float width, size_t tail);
+
+/* Keep long filenames and device names from pushing the controls off screen. */
+static void menu_line(const char *text, float width)
+{
+	char shown[512];
+	ImGui::TextUnformatted(fit(shown, sizeof shown, text, width, 6));
+	if (ImGui::IsItemHovered())
+		tip(text);
+}
 
 /*
  * The drives with removable media: what's in each, with an Eject button
@@ -933,34 +951,35 @@ static enum ui_action drives_menu(const struct ui_drives *dr)
 		if (button("Insert" ELLIPSIS, 0))
 			action = (enum ui_action)(UI_INSERT + k);
 		beside_buttons();
-		ImGui::Text("%s: %s%s", d->name, d->in[0] ? d->in : "empty", d->locked ? " (locked)" : "");
+		char line[512];
+		snprintf(line, sizeof line, "%s: %s%s", d->name, d->in[0] ? d->in : "empty", d->locked ? " (locked)" : "");
+		menu_line(line, MENU_WIDTH - 170);
 		ImGui::PopID();
 		in_use |= d->in_use;
 	}
 	if (in_use)
 		ImGui::TextDisabled("(Mac OS is using a disc: drag it to the Trash there to eject it)");
 	if (dr->next[0]) {
-		ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + 480);
+		ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + MENU_WIDTH);
 		ImGui::TextDisabled("Next floppies, as Mac OS ejects: %s", dr->next);
 		ImGui::PopTextWrapPos();
 	}
 	if (dr->count)
 		ImGui::TextDisabled("(or drop an image on the window to put it in)");
 	if (dr->share[0]) {
-		char label[96];
-		snprintf(label, sizeof label, "Refresh \"%s\"", dr->share);
 		ImGui::BeginDisabled(dr->share_why_not[0] != '\0');
-		if (button(label, 0))
+		if (button("Refresh Folder", MENU_BUTTON))
 			action = UI_SHARE_REFRESH;
 		ImGui::EndDisabled();
 		tip(dr->share_why_not[0] ? dr->share_why_not :
 					   "Mac OS puts the shared folder's disk away, what it changed goes to the folder "
 					   "on your computer, and the disk comes back with what's in the folder now");
 		beside_buttons();
-		if (dr->share_changed)
-			ImGui::TextUnformatted("Shared folder: changed on your computer");
-		else
-			ImGui::TextDisabled("Shared folder");
+		if (dr->share_changed) {
+			ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(HIGHLIGHT), "Changed:");
+			ImGui::SameLine();
+		}
+		menu_line(dr->share, dr->share_changed ? 214 : 280);
 	}
 	return action;
 }
@@ -978,7 +997,9 @@ static enum ui_action usb_menu(const struct ui_usb *u)
 		ImGui::EndDisabled();
 		tip("Unplugs it from the Mac (put away any disk of it in Mac OS first): it goes back to your computer");
 		beside_buttons();
-		ImGui::Text("USB port %u: %s", k + 1, u->port[k][0] ? u->port[k] : "empty");
+		char line[160];
+		snprintf(line, sizeof line, "USB port %u: %s", k + 1, u->port[k][0] ? u->port[k] : "empty");
+		menu_line(line, 350);
 		ImGui::PopID();
 	}
 	if (u->why_none[0]) {
@@ -995,16 +1016,13 @@ static enum ui_action usb_menu(const struct ui_usb *u)
 		ImGui::TextDisabled("Your computer's USB devices, to connect to the Mac:");
 	else
 		ImGui::TextDisabled("Your computer has no USB devices to connect (hubs aren't listed)");
-	static const char password[] = "Connect (needs your password)";
-	float width = 0;                /* (the buttons the same width, if one asks for the password) */
-	for (unsigned k = 0; k < u->count && k < UI_USB_DEVICES; k++)
-		if (u->dev[k].password)
-			width = ImGui::CalcTextSize(password).x + 2 * BUTTON_PAD;
+	bool password = false;
 	for (unsigned k = 0; k < u->count && k < UI_USB_DEVICES; k++) {
 		const struct ui_usb_device *d = &u->dev[k];
 		ImGui::PushID((int)k + 200);
 		ImGui::BeginDisabled(d->why_not[0] != '\0');
-		if (button(d->password ? password : "Connect", width))
+		password |= d->password;
+		if (button(d->password ? "Connect" ELLIPSIS : "Connect", 96))
 			action = (enum ui_action)(UI_USB_CONNECT + k);
 		ImGui::EndDisabled();
 		tip(d->why_not[0] ? d->why_not :
@@ -1013,15 +1031,16 @@ static enum ui_action usb_menu(const struct ui_usb *u)
 				  "Plugs it into a free USB port of the Mac: Mac OS needs a driver for it (built in, or "
 				  "its maker's, installed in Mac OS)");
 		beside_buttons();
-		ImGui::Text("%s", d->name);
+		menu_line(d->name, 350 - ImGui::CalcTextSize(d->about).x);
 		ImGui::SameLine();
 		ImGui::TextDisabled("(%s)", d->about);
 		ImGui::PopID();
 	}
+	if (password)
+		ImGui::TextDisabled("Connect" ELLIPSIS " asks for an administrator's password.");
 	return action;
 }
 
-#define MENU_BUTTON 240.0f
 #define TIMES "\xC3\x97"
 
 /*
@@ -1064,13 +1083,30 @@ static bool browsing(const struct ui_state *s)
 	return s->browser != nullptr && s->browser->state == BROWSER_OPEN;
 }
 
-static enum ui_action menu(struct ui *u, const struct ui_state *s, const struct keys *keys)
+static void backdrop(const struct ui_state *s)
 {
-	enum ui_action action = UI_NONE;
 	if (!s->seamless_active && !s->reverse_seamless_active) {
 		const ImGuiViewport *vp = ImGui::GetMainViewport();
 		ImGui::GetBackgroundDrawList()->AddRectFilled(vp->Pos, ImVec2(vp->Pos.x + vp->Size.x, vp->Pos.y + vp->Size.y),
 							      IM_COL32(0, 0, 0, 110));
+	}
+}
+
+static enum ui_action menu(struct ui *u, const struct ui_state *s, const struct keys *keys)
+{
+	enum ui_action action = UI_NONE;
+	backdrop(s);
+	if (u->usb_open && s->usb) {
+		begin_box("Blue: USB", "USB Devices");
+		ImGui::TextUnformatted(s->settings ? "This run only. To connect at startup, use Settings > USB & Serial." : "This run only.");
+		action = usb_menu(s->usb);
+		if (s->news)
+			text_wrapped(s->news, 480);
+		separator();
+		if (button("Done", 92, keys))
+			u->usb_open = false;
+		end_box();
+		return action;
 	}
 	begin_box("Blue: paused", "Blue: paused", browsing(s) || u->about ? ImGuiWindowFlags_NoBringToFrontOnFocus : 0);
 	ImGui::BeginDisabled(browsing(s) || u->about);
@@ -1079,57 +1115,16 @@ static enum ui_action menu(struct ui *u, const struct ui_state *s, const struct 
 	if (button("Resume", MENU_BUTTON, keys))
 		action = UI_RESUME;
 	ImGui::SetItemDefaultFocus();
-	ImGui::Dummy(ImVec2(0, RING - ImGui::GetStyle().ItemSpacing.y + 4));
-	if (button("Restart", MENU_BUTTON))
-		action = UI_RESTART;
-	if (button("Shut down" ELLIPSIS, MENU_BUTTON))
-		action = UI_SHUT_DOWN;
-	if (button("Turn off", MENU_BUTTON))
-		action = UI_TURN_OFF;
-	tip("At once, as if the power went: unsaved work is lost");
-	separator();
-	if (s->settings) {
-		if (button("Settings" ELLIPSIS, MENU_BUTTON))
-			u->settings_open = true;
-		tip("The Mac's drives, memory, network and the rest, to change: most take effect when the Mac restarts "
-		    "(Mac OS shuts down first, if you like)");
-	}
-	if (button("About Blue" ELLIPSIS, MENU_BUTTON))
-		u->about = true;
-	if (s->tools) {
-		separator();
-		ImGui::BeginDisabled(s->tools_why_not != nullptr);
-		if (button("Install Guest Tools" ELLIPSIS, MENU_BUTTON))
-			action = UI_INSTALL_TOOLS;
-		ImGui::EndDisabled();
-		tip(s->tools_why_not ? s->tools_why_not :
-				       "Offers to install Blue's guest tools on the startup disk, as Blue does by itself "
-				       "unless told not to (Don't Ask Again)");
-	}
-	if (s->drives) {
-		enum ui_action chosen = drives_menu(s->drives);
-		if (chosen != UI_NONE)
-			action = chosen;
-	}
-	if (s->modem) {
-		separator();
-		ImGui::BeginDisabled(!s->modem_call);
-		if (button("Hang Up", 0))
-			action = UI_MODEM_HANG_UP;
-		ImGui::EndDisabled();
-		tip("Ends the modem's call, as if the far end had hung up");
-		beside_buttons();
-		ImGui::TextUnformatted(s->modem);
-	}
-	if (s->usb) {
-		enum ui_action chosen = usb_menu(s->usb);
-		if (chosen != UI_NONE)
-			action = chosen;
-	}
-
-	separator();
+	ImGui::SameLine();
 	if (button("Screenshot", MENU_BUTTON))
 		action = UI_SCREENSHOT;
+	if (s->settings) {
+		ImGui::SameLine();
+		if (button("Settings" ELLIPSIS, MENU_BUTTON))
+			u->settings_open = true;
+		tip("Change this Mac's drives, startup options, display and devices");
+	}
+	separator();
 	bool fullscreen = s->fullscreen;
 	if (checkbox("Fullscreen", &fullscreen))
 		action = UI_FULLSCREEN;
@@ -1153,32 +1148,57 @@ static enum ui_action menu(struct ui *u, const struct ui_state *s, const struct 
 	enum ui_action scale = scale_menu(s);
 	if (scale != UI_NONE)
 		action = scale;
-	bool bar = s->status_bar > 0;
-	if (checkbox("Status bar", &bar))
-		action = UI_STATUS_BAR;
-	ImGui::SameLine(0, 24);
-	bool reverse = s->reverse_seamless;
-	ImGui::BeginDisabled(s->reverse_seamless_why_not != nullptr && !s->reverse_seamless);
-	if (checkbox("Reverse seamless mode (alpha)", &reverse))
-		action = UI_REVERSE_SEAMLESS;
-	ImGui::EndDisabled();
-	tip(s->reverse_seamless_why_not ? s->reverse_seamless_why_not :
-	    s->reverse_seamless && !s->reverse_seamless_active ? "Waiting for Mac OS and Blue Enhancements to run" :
-	    "Host windows appear inside Mac OS with Platinum window decorations (once Mac OS and Guest Tools are running)");
-	if (s->reverse_seamless && s->reverse_needs_permission) {
+	if (!s->settings) {         /* runs without a settings model still have the live switches */
+		bool bar = s->status_bar > 0, reverse = s->reverse_seamless;
+		if (checkbox("Status bar", &bar))
+			action = UI_STATUS_BAR;
+		ImGui::SameLine(0, 24);
+		ImGui::BeginDisabled(s->reverse_seamless_why_not && !reverse);
+		if (checkbox("Reverse seamless mode (alpha)", &reverse))
+			action = UI_REVERSE_SEAMLESS;
+		ImGui::EndDisabled();
+		if (s->reverse_seamless_why_not)
+			tip(s->reverse_seamless_why_not);
+	}
+	if (!s->settings && s->reverse_needs_permission) {
 		ImGui::SameLine(0, 14);
 		if (button("Grant permission" ELLIPSIS, 0))
 			action = UI_REVERSE_PERMISSION;
 		tip("Ask macOS for Accessibility access so Blue can move, resize, raise and close host windows");
 	}
+	if (s->drives) {
+		enum ui_action chosen = drives_menu(s->drives);
+		if (chosen != UI_NONE)
+			action = chosen;
+	}
+	separator();
+	if (s->usb) {
+		char label[48];
+		unsigned count = 0;
+		for (const auto &port : s->usb->port)
+			count += port[0] != 0;
+		snprintf(label, sizeof label, "USB Devices (%u)" ELLIPSIS, count);
+		if (button(label, MENU_BUTTON))
+			u->usb_open = true;
+		tip("Connect or disconnect USB devices for this run only");
+	}
+	if (s->pads) {
+		if (s->usb)
+			ImGui::SameLine();
+		if (button("Controllers" ELLIPSIS, MENU_BUTTON))
+			action = UI_PAD_MAPPINGS;
+		tip("Connected game controllers and their keyboard and mouse mappings");
+	}
+	if (s->usb || s->pads)
+		ImGui::SameLine();
 	bool capture = s->mouse == UI_MOUSE_CAPTURED;
 	ImGui::BeginDisabled(s->mouse == UI_MOUSE_FOLLOWS);
 	if (checkbox("Capture the mouse", &capture))
 		action = capture ? UI_CAPTURE_MOUSE : UI_RELEASE_MOUSE;
 	ImGui::EndDisabled();
-	ImGui::TextDisabled(s->mouse == UI_MOUSE_FOLLOWS ? "(the Mac shows its cursor: the mouse follows the pointer)" :
-			    "(while the Mac hides its cursor; Control-Option releases it)");
-	if (s->has_right_click) {
+	tip(s->mouse == UI_MOUSE_FOLLOWS ? "The Mac shows its cursor: the mouse follows the pointer" :
+	    "While the Mac hides its cursor; Control-Option releases it");
+	if (!s->settings && s->has_right_click) {
 		bool right_click = s->right_click;
 		if (checkbox("Right button as a Control-click", &right_click))
 			action = UI_RIGHT_CLICK;
@@ -1186,42 +1206,46 @@ static enum ui_action menu(struct ui *u, const struct ui_state *s, const struct 
 		    "Control-click, for contextual menus. Off, it's the Mac's second button, as a USB mouse's, for "
 		    "games that use one");
 	}
-	if (s->pads) {
-		separator();
-		if (button("Mappings" ELLIPSIS, 0))
-			action = UI_PAD_MAPPINGS;
-		tip("What each button, stick and trigger is, as the keyboard and mouse: for all controllers, or for "
-		    "a kind of controller plugged in");
-		beside_buttons();
-		ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + 380);
-		ImGui::Text("Controllers: %s", s->pads->count ? s->pads->names : "none connected");
-		ImGui::PopTextWrapPos();
-		bool on = s->pads->on;
-		if (checkbox("Controllers as the keyboard and mouse", &on))
-			action = UI_PADS;
-		tip("Game controllers' buttons and sticks as keys and the mouse: as the Pippin's AppleJack while "
-		    "a Pippin title runs, by the title's own mapping; otherwise the D-pad and left stick are the "
-		    "arrow keys, A Return, B Command-period, X Space, Y Tab, Start Esc, Back Command, the "
-		    "shoulders Shift and Option, the right stick the mouse, and the triggers clicks (the left "
-		    "one a Control-click)");
-		ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + 480);
-		ImGui::TextDisabled("(%s)", s->pads->mapping);
-		ImGui::PopTextWrapPos();
-	}
 	if (s->mic) {
-		separator();
 		bool on = s->mic_on;
-		if (checkbox("Sound input from the microphone", &on))
+		if (checkbox("Microphone", &on))
 			action = UI_MIC;
 		tip("Mac OS records from your computer's microphone, which Blue opens only while Mac OS records (your "
 		    "computer may ask first). Off, Mac OS records silence");
-		ImGui::TextDisabled("(Microphone: %s)", s->mic);
+		ImGui::SameLine();
+		menu_line(s->mic, MENU_WIDTH - 120);
 	}
-	if (s->news) {
-		separator();
-		text_wrapped(s->news, 480);     /* (the drives' news can be long) */
+	if (s->modem && s->modem_call) {
+		if (button("Hang Up", MENU_BUTTON))
+			action = UI_MODEM_HANG_UP;
+		beside_buttons();
+		menu_line(s->modem, MENU_WIDTH - MENU_BUTTON - 8);
 	}
 	separator();
+	if (s->tools) {
+		ImGui::BeginDisabled(s->tools_why_not != nullptr);
+		if (button("Install Guest Tools" ELLIPSIS, MENU_BUTTON))
+			action = UI_INSTALL_TOOLS;
+		ImGui::EndDisabled();
+		tip(s->tools_why_not ? s->tools_why_not : "Install Blue's guest tools on the startup disk");
+		ImGui::SameLine();
+	}
+	if (button("About Blue" ELLIPSIS, MENU_BUTTON))
+		u->about = true;
+	if (s->news) {
+		separator();
+		text_wrapped(s->news, MENU_WIDTH);
+	}
+	separator();
+	if (button("Shut Down" ELLIPSIS, MENU_BUTTON))
+		action = UI_SHUT_DOWN;
+	tip("Ask Mac OS to shut down so applications can offer to save your work");
+	ImGui::SameLine();
+	if (button("Restart" ELLIPSIS, MENU_BUTTON))
+		u->confirm = UI_RESTART;
+	ImGui::SameLine();
+	if (button("Turn Off" ELLIPSIS, MENU_BUTTON))
+		u->confirm = UI_TURN_OFF;
 	ImGui::TextDisabled("F12 or Esc resumes");
 	ImGui::EndDisabled();
 	tips_off = false;
@@ -1439,12 +1463,17 @@ static enum ui_action mappings(struct ui *u, const struct ui_state *s, const str
 	const struct ui_pad_type *t = &p->type[shown];
 	snprintf(u->map_id, sizeof u->map_id, "%s", t->id);
 
-	if (!s->seamless_active && !s->reverse_seamless_active) {
-		const ImGuiViewport *vp = ImGui::GetMainViewport();
-		ImGui::GetBackgroundDrawList()->AddRectFilled(vp->Pos, ImVec2(vp->Pos.x + vp->Size.x, vp->Pos.y + vp->Size.y),
-							      IM_COL32(0, 0, 0, 110));
-	}
+	backdrop(s);
 	begin_box("Blue: controllers", "Controllers");
+	text_wrapped(p->count ? p->names : "No controllers connected", 2 * MAP_COLUMN - 24);
+	bool on = p->on;
+	if (checkbox("Controllers as the keyboard and mouse", &on))
+		action = UI_PADS;
+	ImGui::SameLine();
+	ImGui::TextDisabled("This run only");
+	if (p->mapping[0])
+		text_wrapped(p->mapping, 2 * MAP_COLUMN - 24);
+	separator();
 	const float top = ImGui::GetCursorPosY();
 	ImGui::SetCursorPosY(top + 3);
 	ImGui::TextUnformatted("Mapping for:");
@@ -1581,10 +1610,13 @@ static enum ui_action prompt(struct ui *u, const struct ui_state *s, const struc
 
 /* ---- the launcher ------------------------------------------------------------------ */
 
-#define LAUNCH_WIDTH 540.0f             /* its contents' width ... */
-#define LAUNCH_PAGE 273.0f              /* ... and a page's height (the tallest's, the Devices': the box keeps its size) */
-#define LAUNCH_NUMBER 20.0f             /* a drive's number, then its kind, then its image */
-#define LAUNCH_KIND 66.0f
+/* The options pane scrolls independently. Leave room for its scrollbar even on short pages. */
+#define MIN_PANE 414.0f
+static float page_width()
+{
+	return fmaxf(MIN_PANE, ImGui::GetWindowWidth()) - 2 * ImGui::GetStyle().WindowPadding.x - ImGui::GetStyle().ScrollbarSize;
+}
+
 #define LAUNCH_CHANGE 76.0f             /* (the buttons at a row's end) */
 #define LAUNCH_REMOVE 66.0f
 #define LAUNCH_RESIZE 70.0f
@@ -1666,69 +1698,87 @@ static void line_text_at(float x, float y)
 }
 
 /*
- * One line of a list, from the cursor: `number` and `kind` at the left (either may be empty), then
- * the image or folder's name and, after it, where it is (its folder, or that it isn't there). The
- * cursor is left where it was.
+ * The image or folder's name and, where there's room, its location.
  */
-static void launch_line(const char *number, const char *kind, const struct ui_launch_item *it, const char *empty,
-			float label_width, float buttons = 0)
+static void launch_line(const struct ui_launch_item *it, const char *empty, float x, float y, float right)
 {
 	char name[256], where[256];
-	const float x0 = ImGui::GetCursorPosX(), y = ImGui::GetCursorPosY();
-	const float room = LAUNCH_WIDTH - label_width - LAUNCH_CHANGE - LAUNCH_REMOVE - buttons - 24;
-	if (number[0]) {
-		line_text_at(x0, y);
-		ImGui::TextUnformatted(number);
-	}
-	if (kind[0]) {
-		line_text_at(x0 + (number[0] ? LAUNCH_NUMBER : 0), y);
-		ImGui::TextUnformatted(kind);
-	}
-	line_text_at(x0 + label_width, y);
+	const float room = right - x - 8;
+	line_text_at(x, y);
 	if (!it->name[0]) {
 		ImGui::TextDisabled("%s", empty);
 	} else {
 		/* (the name takes what it needs, and where it is what's left, with a little room kept) */
 		const char *place = it->missing ? "not there" : it->where;
-		const float place_room = ImGui::CalcTextSize(place).x < 64 ? ImGui::CalcTextSize(place).x : 64;
-		const char *shown = fit(name, sizeof name, it->name, room - place_room - 8, 6);
+		const bool hide_place = room < 140 || (room < 210 && !it->missing);
+		const float place_room = hide_place ? 0 : fminf(ImGui::CalcTextSize(place).x, 64);
+		const float name_width = room - place_room - (hide_place ? 0 : 8);
+		const char *shown = fit(name, sizeof name, it->name, name_width, name_width < 100 ? 3 : 6);
 		ImGui::PushStyleColor(ImGuiCol_Text, it->missing ? MISSING : INK);
 		ImGui::TextUnformatted(shown);
 		ImGui::PopStyleColor();
-		const float used = ImGui::CalcTextSize(shown).x + 8;
-		ImGui::SameLine(0, 8);
-		if (it->missing)
-			ImGui::PushStyleColor(ImGuiCol_Text, MISSING);
-		ImGui::TextDisabled("%s", fit(where, sizeof where, place, room - used, 12));
-		if (it->missing)
-			ImGui::PopStyleColor();
+		if (hide_place || shown == name) {
+			char path[300];
+			snprintf(path, sizeof path, "%s\n%s", it->name, place);
+			tip(path);
+		}
+		if (!hide_place) {
+			const float used = ImGui::CalcTextSize(shown).x + 8;
+			ImGui::SameLine(0, 8);
+			ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(it->missing ? MISSING : MUTED), "%s",
+					   fit(where, sizeof where, place, room - used, 5));
+		}
 	}
-	ImGui::SetCursorPos(ImVec2(x0, y));
+}
+
+static void drive_arrow(struct ui *u, unsigned index, bool up, bool disabled)
+{
+	const ImVec2 a = snap(ImGui::GetCursorScreenPos()), b(a.x + BUTTON_HEIGHT, a.y + BUTTON_HEIGHT);
+	ImGui::BeginDisabled(disabled);
+	if (ImGui::InvisibleButton(up ? "Move up" : "Move down", ImVec2(BUTTON_HEIGHT, BUTTON_HEIGHT), ImGuiButtonFlags_EnableNav))
+		launch(u, UI_LAUNCH_MOVE_DRIVE, (int)index, up ? -1 : 1);
+	ImDrawList *dl = ImGui::GetWindowDrawList();
+	dl->AddRectFilled(a, b, col(ImGui::IsItemHovered() ? HIGHLIGHT : INK));
+	bar_arrow(dl, ImVec2(a.x + hair(), a.y + hair()), ImVec2(b.x - hair(), b.y - hair()), up,
+		  ImGui::IsItemActive() && ImGui::IsItemHovered());
+	focus_ring(dl, a, b, 2, 0);
+	ImGui::EndDisabled();
+	tip(up ? "Move this drive up in the startup order" : "Move this drive down in the startup order");
 }
 
 /* The drives, floppies and shared folder */
 static void launch_drives(struct ui *u, const struct ui_launcher *l)
 {
 	const float x0 = ImGui::GetCursorPosX(), step = BUTTON_HEIGHT + ImGui::GetStyle().ItemSpacing.y;
-	const float buttons = x0 + LAUNCH_WIDTH - LAUNCH_CHANGE - LAUNCH_REMOVE - 8;
-	const float drive_buttons = buttons - LAUNCH_RESIZE - 8;
-	ImGui::TextUnformatted("Drives, in the order Mac OS looks for a disk to start up from:");
+	const bool small = page_width() < 426;
+	const float buttons = x0 + page_width() - LAUNCH_CHANGE - LAUNCH_REMOVE - 8;
+	const float change = small ? 64 : LAUNCH_CHANGE, resize = small ? 60 : LAUNCH_RESIZE;
+	const float remove = small ? 58 : LAUNCH_REMOVE, gap = small ? 4 : 8;
+	const float drive_buttons = x0 + page_width() - change - resize - remove - 2 * gap;
+	ImGui::TextUnformatted("Startup order");
+	if (l->on[UI_SWITCH_NVRAM] && l->drives > 1) {
+		ImGui::SameLine();
+		ImGui::TextDisabled("Mac OS's Startup Disk choice takes priority.");
+	}
 	for (unsigned k = 0; k < l->drives && k < UI_LAUNCH_DRIVES; k++) {
 		const struct ui_launch_item *d = &l->drive[k];
-		char number[8];
-		snprintf(number, sizeof number, "%u", k + 1);
 		ImGui::PushID((int)k);
 		const float y = ImGui::GetCursorPosY();
-		launch_line(number, d->cdrom ? "CD-ROM" : "Disk", d, "empty drive", LAUNCH_NUMBER + LAUNCH_KIND,
-			    LAUNCH_RESIZE + 8);
-		ImGui::SetCursorPos(ImVec2(drive_buttons, y));
-		if (button(d->name[0] || !d->cdrom ? "Change" ELLIPSIS : "Insert" ELLIPSIS, LAUNCH_CHANGE))
+		drive_arrow(u, k, true, k == 0);
+		ImGui::SameLine(0, 4);
+		drive_arrow(u, k, false, k + 1 == l->drives);
+		line_text_at(x0 + 52, y);
+		ImGui::Text("%u  %s", k + 1, d->cdrom ? "CD" : "Disk");
+		const float first = drive_buttons + (small && d->cdrom ? resize + gap : 0);
+		launch_line(d, "empty", x0 + (small ? 96 : 104), y, first);
+		ImGui::SetCursorPos(ImVec2(first, y));
+		if (button(d->name[0] || !d->cdrom ? "Change" ELLIPSIS : "Insert" ELLIPSIS, change))
 			launch(u, UI_LAUNCH_CHANGE, (int)k);
 		tip(d->cdrom ? "Another CD image in this drive" : "Another disk image for this drive");
-		ImGui::SameLine(0, 8);
 		if (!d->cdrom) {
+			ImGui::SameLine(0, gap);
 			ImGui::BeginDisabled(!d->size || d->busy);
-			if (button("Resize" ELLIPSIS, LAUNCH_RESIZE)) {
+			if (button("Resize" ELLIPSIS, resize)) {
 				u->resizing = true;
 				u->resize_drive = k;
 				size_text(u->resize_text, sizeof u->resize_text, d->size < (1ull << 30) ? 2ull << 30 : 2 * d->size);
@@ -1738,11 +1788,9 @@ static void launch_drives(struct ui *u, const struct ui_launcher *l)
 			ImGui::EndDisabled();
 			tip(d->busy ? "The Mac has this disk now: resize it once Mac OS has shut down, before the Mac starts again" :
 				      "Makes this disk image bigger, and its Mac OS Extended (HFS+) volume with it");
-		} else {
-			ImGui::Dummy(ImVec2(LAUNCH_RESIZE, BUTTON_HEIGHT));
 		}
-		ImGui::SameLine(0, 8);
-		if (button("Remove", LAUNCH_REMOVE))
+		ImGui::SameLine(x0 + page_width() - remove);
+		if (button("Remove", remove))
 			launch(u, UI_LAUNCH_REMOVE, (int)k);
 		tip("Takes this drive away from the Mac: the image stays where it is");
 		ImGui::SetCursorPos(ImVec2(x0, y + step));
@@ -1751,24 +1799,24 @@ static void launch_drives(struct ui *u, const struct ui_launcher *l)
 	if (!l->drives)
 		ImGui::TextDisabled("No drives yet: add a disk Mac OS is installed on, or a Mac OS CD.");
 	ImGui::BeginDisabled(l->drives_full);
-	if (button("Add Disk" ELLIPSIS, 0))
+	if (button("Add Disk" ELLIPSIS, small ? 78 : 88))
 		launch(u, UI_LAUNCH_ADD_DISK);
 	tip(l->drives_full ? "The Mac has four drives (a shared folder takes one)" :
 			     "A disk image, to install Mac OS on or with Mac OS installed: .img, .dsk, .dmg and the like");
 	ImGui::SameLine();
-	if (button("Add CD" ELLIPSIS, 0))
+	if (button("Add CD" ELLIPSIS, small ? 70 : 80))
 		launch(u, UI_LAUNCH_ADD_CDROM);
 	tip(l->drives_full ? "The Mac has four drives (a shared folder takes one)" :
 			     "A CD image (.iso, .toast, .cue/.bin, .dmg and more), in a CD-ROM drive of its own: a Mac OS "
 			     "CD starts the Mac up, and installs Mac OS");
 	ImGui::SameLine();
-	if (button("Empty CD-ROM Drive", 0))
+	if (button("Empty CD-ROM Drive", small ? 130 : 144))
 		launch(u, UI_LAUNCH_ADD_EMPTY_CDROM);
 	tip(l->drives_full ? "The Mac has four drives (a shared folder takes one)" :
 			     "A CD-ROM drive with no disc: put one in later (the menu's Insert... in the window, or drop an "
 			     "image on it)");
 	ImGui::SameLine();
-	if (button("New Disk" ELLIPSIS, 0)) {
+	if (button("New Disk" ELLIPSIS, small ? 82 : 90)) {
 		u->new_disk = true;
 		u->new_size = 2;
 		u->new_standard = false;
@@ -1812,8 +1860,7 @@ static void launch_drives(struct ui *u, const struct ui_launcher *l)
 	line_text_at(x0, y2);
 	ImGui::TextUnformatted("Shared folder");
 	if (l->share) {
-		ImGui::SetCursorPos(ImVec2(x0, y2));
-		launch_line("", "", &l->folder, "", LAUNCH_LABEL);
+		launch_line(&l->folder, "", x0 + LAUNCH_LABEL, y2, buttons);
 	} else {
 		line_text_at(x0 + LAUNCH_LABEL, y2);
 		ImGui::TextDisabled("none");
@@ -1835,7 +1882,7 @@ static void launch_drives(struct ui *u, const struct ui_launcher *l)
 	tip("The folder stays where it is");
 	ImGui::PopID();
 	ImGui::SetCursorPos(ImVec2(x0, y2 + step));
-	ImGui::TextDisabled("(or drop disk and CD images on this window)");
+	ImGui::TextDisabled("You can also drop disk and CD images here.");
 }
 
 /* A label and a row of radio buttons after it, `on` the one chosen (-1: none): the number clicked, or -1 */
@@ -1866,120 +1913,6 @@ static void launch_switch(struct ui *u, const struct ui_launcher *l, enum ui_lau
 	if (checkbox(label, &on))
 		launch(u, UI_LAUNCH_SWITCH, (int)which, on);
 	tip(why);
-}
-
-/* Memory, the window, the network, sound and the rest */
-static void launch_settings(struct ui *u, const struct ui_state *s, const struct ui_launcher *l)
-{
-	static const char *const scales[] = { "Auto", "1" TIMES, "2" TIMES, "3" TIMES, "4" TIMES };
-	const unsigned rams = sizeof launch_rams / sizeof launch_rams[0];
-	char ram[sizeof launch_rams / sizeof launch_rams[0]][16];
-	const char *ram_names[sizeof launch_rams / sizeof launch_rams[0]];
-	int ram_on = -1;
-	for (unsigned k = 0; k < rams; k++) {
-		snprintf(ram[k], sizeof ram[k], "%u", launch_rams[k]);
-		ram_names[k] = ram[k];
-		if (launch_rams[k] == l->ram_mb)
-			ram_on = (int)k;
-	}
-	int chosen = launch_radios("Memory (MB):", ram_names, rams, ram_on, 108);
-	if (chosen >= 0)
-		launch(u, UI_LAUNCH_RAM, 0, (int)launch_rams[chosen]);
-	if (ram_on < 0)
-		ImGui::TextDisabled("(%u MB, as it was set)", l->ram_mb);
-	separator();
-	const bool run = l->running;            /* (the window's own: changed as it is, not as it will be) */
-	chosen = launch_radios("Window scale:", scales, 5, run ? (int)s->scale : l->scale, 108);
-	if (chosen >= 0 && run)
-		u->direct = (enum ui_action)(UI_SCALE + chosen);
-	else if (chosen >= 0)
-		launch(u, UI_LAUNCH_SCALE, 0, chosen);
-	tip("How many of your display's pixels make a Mac pixel. Auto picks the whole number that makes Mac OS about 80 "
-	    "pixels to the inch, as a 1999 Mac's screen was");
-	static const char integer_why[] = "When the window scales a screen that isn't its own size, keep to whole "
-					  "multiples (crisp pixels; there may be a border)";
-	static const char bar_why[] = "Lights for the disks, CD-ROMs, floppy drive and network, and the processor's "
-				      "speed, below the screen";
-	/*
-	 * Two switches are the same for every Mac (Blue's settings file's, not a machine's), each beside a row of its
-	 * kind, in a column of their own: the right button as a Control-click, by the window's, and the microphone, by
-	 * the sound. A Mac that's running has them as the menu does, changed as they're chosen.
-	 */
-	static const float every_mac = 290;
-	static const char right_why[] = "The Mac has a one-button mouse: your right button (or a trackpad's two-finger "
-					"click) is a Control-click, for contextual menus. Off, it's the Mac's second button, as a "
-					"USB mouse's, for games that use one. The same for every Mac";
-	static const char mic_why[] = "Mac OS records from your computer's microphone, which Blue opens only while Mac OS "
-				      "records (your computer may ask first). Off, Mac OS records silence. The same for "
-				      "every Mac";
-	static const char seamless_why[] = "Mac OS's windows float over your desktop, without the Mac's desktop behind "
-					   "them (once the Finder and Blue Enhancements are running)";
-	static const char reverse_why[] = "Host windows appear inside Mac OS with Platinum window decorations (once "
-					  "Mac OS and Guest Tools are running)";
-	if (run) {
-		bool integer = s->integer, bar = s->status_bar > 0, seamless = s->seamless;
-		if (checkbox("Whole-number scaling only", &integer))
-			u->direct = UI_INTEGER_SCALE;
-		tip(integer_why);
-		ImGui::SameLine(every_mac);
-		ImGui::BeginDisabled(s->seamless_why_not != nullptr && !s->seamless);
-		if (checkbox("Seamless mode", &seamless))
-			u->direct = UI_SEAMLESS;
-		ImGui::EndDisabled();
-		tip(s->seamless_why_not ? s->seamless_why_not : seamless_why);
-		if (checkbox("Status bar", &bar))
-			u->direct = UI_STATUS_BAR;
-		tip(bar_why);
-		if (s->has_right_click) {
-			bool right = s->right_click;
-			ImGui::SameLine(every_mac);
-			if (checkbox("Right button as a Control-click", &right))
-				u->direct = UI_RIGHT_CLICK;
-			tip(right_why);
-		}
-	} else {
-		launch_switch(u, l, UI_SWITCH_INTEGER_SCALE, "Whole-number scaling only", integer_why);
-		ImGui::SameLine(every_mac);
-		launch_switch(u, l, UI_SWITCH_SEAMLESS, "Seamless mode", seamless_why);
-		launch_switch(u, l, UI_SWITCH_STATUS_BAR, "Status bar", bar_why);
-		ImGui::SameLine(every_mac);
-		launch_switch(u, l, UI_SWITCH_RIGHT_CLICK, "Right button as a Control-click", right_why);
-	}
-	separator();
-	launch_switch(u, l, UI_SWITCH_NET, "Network",
-		      "Mac OS's Ethernet reaches the internet through your computer's connection");
-	ImGui::SameLine(every_mac);
-	if (run) {
-		bool reverse = s->reverse_seamless;
-		ImGui::BeginDisabled(s->reverse_seamless_why_not != nullptr && !s->reverse_seamless);
-		if (checkbox("Reverse seamless mode (alpha)", &reverse))
-			u->direct = UI_REVERSE_SEAMLESS;
-		ImGui::EndDisabled();
-		tip(s->reverse_seamless_why_not ? s->reverse_seamless_why_not : reverse_why);
-	} else {
-		launch_switch(u, l, UI_SWITCH_REVERSE_SEAMLESS, "Reverse seamless mode (alpha)", reverse_why);
-	}
-	launch_switch(u, l, UI_SWITCH_MODEM, "Internal modem",
-		      "The iMac's modem: its calls go over the internet (ATDT host:port)");
-	separator();
-	launch_switch(u, l, UI_SWITCH_SOUND, "Sound", "Mac OS's sound, played on your computer");
-	if (!run) {
-		ImGui::SameLine(every_mac);
-		launch_switch(u, l, UI_SWITCH_MIC, "Sound input from the microphone", mic_why);
-	} else if (s->mic) {
-		bool mic = s->mic_on;
-		ImGui::SameLine(every_mac);
-		if (checkbox("Sound input from the microphone", &mic))
-			u->direct = UI_MIC;
-		tip(mic_why);
-	}
-	launch_switch(u, l, UI_SWITCH_GPU, "3D drawn by the graphics card",
-		      "Blue's 3D engine and OpenGL draw with your GPU, if it has OpenGL 3.3; without, or off, in software");
-	launch_switch(u, l, UI_SWITCH_NVRAM, "Keep Mac OS's settings between runs",
-		      "The Mac's NVRAM: its startup disk, the time zone, sound volume and the like, in a file of its own. "
-		      "Without, the Mac starts each time with blank settings");
-	launch_switch(u, l, UI_SWITCH_SKIP_LAUNCHER, "Start this Mac as Blue opens",
-		      "Without the launcher first: its settings are in Blue's menu as the Mac runs");
 }
 
 /* ---- text fields, and the file browser ------------------------------------------------- */
@@ -2433,53 +2366,49 @@ static void launch_resize(struct ui *u, const struct ui_launcher *l, const struc
 }
 
 /*
- * The Files page: the ROM file (to start from instead of the startup disk's), the file Mac OS's settings
+ * The ROM file (to start from instead of the startup disk's), the file Mac OS's settings
  * are kept in, and the modem's phone book. Each is a path to type, or to choose, or to clear.
  */
-static void launch_files(struct ui *u, const struct ui_launcher *l)
+static void launch_file(struct ui *u, const struct ui_launcher *l, unsigned k)
 {
 	static const char *const names[UI_FILES] = { "Startup ROM file", "Mac OS's settings file", "Modem phone book" };
 	static const char *const help[UI_FILES] = {
-		"Instead of the startup disk's: leave it empty to start from that.",
-		"Where Mac OS's own settings are kept between runs (empty: they aren't).",
-		"Lines of NUMBER HOST:PORT, for the modem to dial (empty: none).",
+		"Leave blank to use the ROM on the startup disk.",
+		"NVRAM stores the startup disk, time zone and volume.",
+		"One number per line: NUMBER HOST:PORT.",
 	};
-	for (unsigned k = 0; k < UI_FILES; k++) {
-		if (strcmp(l->file[k], u->file_seen[k])) {      /* (the machine's changed: the field follows it) */
-			snprintf(u->file_seen[k], sizeof u->file_seen[k], "%s", l->file[k]);
-			snprintf(u->file_text[k], sizeof u->file_text[k], "%s", l->file[k]);
-		}
-		ImGui::PushID((int)k);
-		if (k)
-			separator();
-		const float choose = 108, clear = 76;
-		line_text_at(ImGui::GetCursorPosX(), ImGui::GetCursorPosY());
-		ImGui::TextUnformatted(names[k]);
-		ImGui::SameLine();
-		ImGui::SetCursorPosY(ImGui::GetCursorPosY() - (BUTTON_HEIGHT - ImGui::GetFontSize()) / 2);
-		ImGui::SetCursorPosX(ImGui::GetCursorPosX() + LAUNCH_WIDTH - choose - clear - 8 -
-				     ImGui::CalcTextSize(names[k]).x - ImGui::GetStyle().ItemSpacing.x);
-		if (button("Choose" ELLIPSIS, choose))
-			launch(u, UI_LAUNCH_CHOOSE_FILE, (int)k);
-		ImGui::SameLine();
-		ImGui::BeginDisabled(!l->file[k][0] && !u->file_text[k][0]);
-		if (button("Clear", clear)) {
-			u->file_text[k][0] = '\0';
-			launch(u, UI_LAUNCH_SET_FILE, (int)k);
-		}
-		ImGui::EndDisabled();
-		if (l->file_missing[k])
-			ImGui::PushStyleColor(ImGuiCol_Text, MISSING);
-		if (text_field("##file", u->file_text[k], sizeof u->file_text[k], LAUNCH_WIDTH))
-			launch(u, UI_LAUNCH_SET_FILE, (int)k, 0, u->file_text[k]);
-		if (l->file_missing[k])
-			ImGui::PopStyleColor();
-		ImGui::TextDisabled("%s", l->file_missing[k] ? "It isn't there: choose another, or clear it." : help[k]);
-		ImGui::PopID();
+	if (strcmp(l->file[k], u->file_seen[k])) {      /* (the machine's changed: the field follows it) */
+		snprintf(u->file_seen[k], sizeof u->file_seen[k], "%s", l->file[k]);
+		snprintf(u->file_text[k], sizeof u->file_text[k], "%s", l->file[k]);
 	}
+	ImGui::PushID((int)k);
+	const float choose = 108, clear = 76;
+	line_text_at(ImGui::GetCursorPosX(), ImGui::GetCursorPosY());
+	ImGui::TextUnformatted(names[k]);
+	ImGui::SameLine();
+	ImGui::SetCursorPosY(ImGui::GetCursorPosY() - (BUTTON_HEIGHT - ImGui::GetFontSize()) / 2);
+	ImGui::SetCursorPosX(ImGui::GetCursorPosX() + page_width() - choose - clear - 8 -
+			     ImGui::CalcTextSize(names[k]).x - ImGui::GetStyle().ItemSpacing.x);
+	if (button("Choose" ELLIPSIS, choose))
+		launch(u, UI_LAUNCH_CHOOSE_FILE, (int)k);
+	ImGui::SameLine();
+	ImGui::BeginDisabled(!l->file[k][0] && !u->file_text[k][0]);
+	if (button("Clear", clear)) {
+		u->file_text[k][0] = '\0';
+		launch(u, UI_LAUNCH_SET_FILE, (int)k);
+	}
+	ImGui::EndDisabled();
+	if (l->file_missing[k])
+		ImGui::PushStyleColor(ImGuiCol_Text, MISSING);
+	if (text_field("##file", u->file_text[k], sizeof u->file_text[k], page_width()))
+		launch(u, UI_LAUNCH_SET_FILE, (int)k, 0, u->file_text[k]);
+	if (l->file_missing[k])
+		ImGui::PopStyleColor();
+	ImGui::TextDisabled("%s", l->file_missing[k] ? "It isn't there: choose another, or clear it." : help[k]);
+	ImGui::PopID();
 }
 
-/* About Blue: its version, what it is, its licence, and where it's from */
+/* About Blue: version, licence and links */
 static void about_box(struct ui *u, const struct keys *keys)
 {
 	const float width = 380;
@@ -2493,27 +2422,17 @@ static void about_box(struct ui *u, const struct keys *keys)
 		ImGui::GetWindowDrawList()->AddImage((ImTextureID)(intptr_t)tex, a, ImVec2(a.x + 1.5f * ICON, a.y + 1.5f * ICON),
 						     ImVec2(0, 0), ImVec2(1, 1), col(WHITE));
 	}
-	ImGui::SetCursorPos(ImVec2(x, top + 6));
+	ImGui::SetCursorPos(ImVec2(x, top + 10));
 	ImGui::TextUnformatted("Blue");
-	ImGui::SetCursorPos(ImVec2(x, top + 6 + ImGui::GetFontSize() + LINE_GAP));
+	ImGui::SetCursorPos(ImVec2(x, top + 10 + ImGui::GetFontSize() + LINE_GAP));
 	ImGui::TextDisabled("Version " BLUE_VERSION);
-	ImGui::SetCursorPos(ImVec2(x, top + 6 + 2 * (ImGui::GetFontSize() + LINE_GAP)));
-	ImGui::TextDisabled("A Mac OS 8, 9 and Pippin runtime");
 	ImGui::SetCursorPos(ImVec2(ImGui::GetStyle().WindowPadding.x, top + 1.5f * ICON + 6));
 	ImGui::Dummy(ImVec2(width, 0));
 	separator();
-	text_wrapped("Blue runs classic Mac OS, from 8.5 to 9.2.2, on a Mac or a Linux PC of today. It replaces the "
-		     "lowest layer of Mac OS, the NanoKernel, with a native program, and runs everything above it, "
-		     "Apple's own code, unmodified.", width);
-	ImGui::Dummy(ImVec2(0, 4));
-	ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + width);
-	ImGui::TextDisabled("Free software, under the GNU General Public License, version 2 only. It comes with no "
-			    "warranty, and includes no Apple software.");
-	ImGui::TextDisabled("https://blue.tx.au/");
-	ImGui::TextDisabled("https://github.com/mcbridet/Blue");
-	ImGui::TextDisabled("Blue builds on Dear ImGui, SDL2, libslirp, ChicagoFLF and more: "
-			    "THIRD-PARTY-NOTICES.md lists them.");
-	ImGui::PopTextWrapPos();
+	ImGui::TextUnformatted("https://blue.tx.au/");
+	ImGui::TextUnformatted("https://github.com/mcbridet/Blue");
+	ImGui::TextDisabled("AGPL-3.0-only. No warranty. No Apple software included.");
+	ImGui::TextDisabled("Credits: THIRD-PARTY-NOTICES.md");
 	ImGui::Dummy(ImVec2(0, 6));
 	ImGui::SetCursorPosX(ImGui::GetCursorPosX() + width - 92);
 	if (button("OK", 92, keys))
@@ -2521,7 +2440,7 @@ static void about_box(struct ui *u, const struct keys *keys)
 	end_box();
 }
 
-/* ---- the Devices page: ports forwarded to the Mac, its modem's address, and USB devices ---- */
+/* ---- Network, Modem and USB & Serial ---- */
 
 /* A port as it's typed: a number from 1 to 65535 */
 static bool port_typed(const char *text)
@@ -2541,10 +2460,11 @@ static bool port_typed(const char *text)
 /* Beginning and end of a list in a box of its own, rows touching, `rows` tall (the children's own scroll beyond) */
 static void device_list_begin(const char *id, float rows, float row)
 {
+	const float width = page_width();
 	ImGui::PushStyleColor(ImGuiCol_ChildBg, WHITE);
 	ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0, 0));
 	ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(0, 0));
-	ImGui::BeginChild(id, ImVec2(LAUNCH_WIDTH, rows * row + 2), ImGuiChildFlags_Borders, ImGuiWindowFlags_NoNav);
+	ImGui::BeginChild(id, ImVec2(width, rows * row + 2), ImGuiChildFlags_Borders | ImGuiChildFlags_NavFlattened);
 }
 
 static void device_list_end(void)
@@ -2562,7 +2482,7 @@ static bool device_heading(const char *title, const char *label, float width, bo
 	ImGui::TextUnformatted(title);
 	ImGui::SameLine();
 	ImGui::SetCursorPosY(ImGui::GetCursorPosY() - (BUTTON_HEIGHT - ImGui::GetFontSize()) / 2);
-	ImGui::SetCursorPosX(pad + LAUNCH_WIDTH - width);
+	ImGui::SetCursorPosX(pad + page_width() - width);
 	ImGui::BeginDisabled(off);
 	bool pressed = button(label, width);
 	ImGui::EndDisabled();
@@ -2578,8 +2498,8 @@ static void serial_row(struct ui *u, const struct ui_launcher *l)
 	ImGui::TextUnformatted("Serial port on");
 	ImGui::SameLine();
 	ImGui::SetCursorPosY(ImGui::GetCursorPosY() - (BUTTON_HEIGHT - ImGui::GetFontSize()) / 2);
-	ImGui::SetCursorPosX(pad + 196);
-	if (text_field("##serial", u->serial_text, sizeof u->serial_text, LAUNCH_WIDTH - 196 - choose - 8))
+	ImGui::SetCursorPosX(pad + 112);
+	if (text_field("##serial", u->serial_text, sizeof u->serial_text, page_width() - 112 - choose - 8))
 		launch(u, UI_LAUNCH_SERIAL, 0, 0, u->serial_text);
 	char about[700];
 	snprintf(about, sizeof about, "%s%sThe Mac's serial port, where the iMac had its infrared port, is on this serial device of "
@@ -2637,22 +2557,14 @@ static void serial_row(struct ui *u, const struct ui_launcher *l)
 	ImGui::PopID();
 }
 
-static void launch_devices(struct ui *u, const struct ui_launcher *l)
+static void launch_network(struct ui *u, const struct ui_launcher *l)
 {
-	const float pad = ImGui::GetStyle().WindowPadding.x;
-	if (!u->devices_shown) {                /* (the host's devices are listed as the page comes up) */
-		u->devices_shown = true;
-		launch(u, UI_LAUNCH_USB_REFRESH);
+	launch_switch(u, l, UI_SWITCH_NET, "Enable network", "Connect Mac OS to the network over Ethernet");
+	if (l->running) {
+		ImGui::SameLine();
+		ImGui::TextDisabled("After restart");
 	}
-	if (strcmp(l->modem_listen, u->listen_seen)) {          /* (the machine's changed: the field follows it) */
-		snprintf(u->listen_seen, sizeof u->listen_seen, "%s", l->modem_listen);
-		snprintf(u->listen_text, sizeof u->listen_text, "%s", l->modem_listen);
-	}
-	if (strcmp(l->serial, u->serial_seen)) {
-		snprintf(u->serial_seen, sizeof u->serial_seen, "%s", l->serial);
-		snprintf(u->serial_text, sizeof u->serial_text, "%s", l->serial);
-	}
-
+	separator();
 	/* the host's ports that go to the Mac's, so that Mac OS can serve */
 	if (device_heading("Ports forwarded to the Mac", "Add" ELLIPSIS, 92, l->forwards >= UI_LAUNCH_FORWARDS)) {
 		u->dialog = u->DIALOG_FORWARD;
@@ -2663,12 +2575,12 @@ static void launch_devices(struct ui *u, const struct ui_launcher *l)
 	}
 	tip("A connection to a port of your computer goes on to the Mac, so that Mac OS can serve: a web server, FTP, "
 	    "file sharing over IP. They take effect at once in a Mac that's running");
-	device_list_begin("##forwards", 2, DEVICE_ROW);
+	device_list_begin("##forwards", 4, DEVICE_ROW);
 	{
 		const float w = ImGui::GetContentRegionAvail().x;
 		if (!l->forwards) {
 			ImGui::SetCursorPos(ImVec2(10, 7));
-			ImGui::TextDisabled("None: nothing outside the Mac can connect to it");
+			ImGui::TextDisabled("No ports forwarded");
 		}
 		for (unsigned k = 0; k < l->forwards; k++) {
 			const struct ui_launch_forward *f = &l->forward[k];
@@ -2676,13 +2588,13 @@ static void launch_devices(struct ui *u, const struct ui_launcher *l)
 			const ImVec2 at = ImGui::GetCursorScreenPos();
 			ImGui::PushID((int)k);
 			ImGui::Dummy(ImVec2(w, DEVICE_ROW));
-			snprintf(text, sizeof text, "%s port %u to the Mac's port %u", f->udp ? "UDP" : "TCP", f->host_port, f->guest_port);
+			snprintf(text, sizeof text, "%s %u to Mac port %u", f->udp ? "UDP" : "TCP", f->host_port, f->guest_port);
 			snprintf(who, sizeof who, "%s", !strcmp(f->address, "127.0.0.1") ? "this computer only" :
 				 !strcmp(f->address, "0.0.0.0") ? "any computer" : f->address);
 			ImDrawList *dl = ImGui::GetWindowDrawList();
 			const float ty = at.y + (DEVICE_ROW - ImGui::GetFontSize()) / 2;
 			dl->AddText(snap(ImVec2(at.x + 10, ty)), INK, text);
-			dl->AddText(snap(ImVec2(at.x + 10 + 260, ty)), MUTED, who);
+			dl->AddText(snap(ImVec2(at.x + 212, ty)), MUTED, who);
 			ImGui::SetCursorScreenPos(ImVec2(at.x + w - 74, at.y + (DEVICE_ROW - BUTTON_HEIGHT) / 2));
 			if (button("Remove", 68))
 				launch(u, UI_LAUNCH_FORWARD_REMOVE, (int)k);
@@ -2692,12 +2604,32 @@ static void launch_devices(struct ui *u, const struct ui_launcher *l)
 	}
 	device_list_end();
 
+	/* how the Mac's network is */
+	ImGui::Dummy(ImVec2(0, 2));
+	ImGui::PushStyleColor(ImGuiCol_Text, l->net_problem ? MISSING : MUTED);
+	text_wrapped(l->net_info, page_width());
+	ImGui::PopStyleColor();
+}
+
+static void launch_modem(struct ui *u, const struct ui_state *s, const struct ui_launcher *l)
+{
+	const float pad = ImGui::GetStyle().WindowPadding.x;
+	launch_switch(u, l, UI_SWITCH_MODEM, "Internal modem", "Dial an internet address with ATDT host:port");
+	if (s->modem)
+		text_wrapped(s->modem, page_width());
+	separator();
+	launch_file(u, l, UI_FILE_PHONEBOOK);
+	separator();
+	if (strcmp(l->modem_listen, u->listen_seen)) {          /* (the machine's changed: the field follows it) */
+		snprintf(u->listen_seen, sizeof u->listen_seen, "%s", l->modem_listen);
+		snprintf(u->listen_text, sizeof u->listen_text, "%s", l->modem_listen);
+	}
 	/* the modem answers calls on a port of the host's (set when the Mac starts) */
 	line_text_at(ImGui::GetCursorPosX(), ImGui::GetCursorPosY());
-	ImGui::TextUnformatted("Modem answers calls on");
+	ImGui::TextUnformatted("Incoming calls on");
 	ImGui::SameLine();
 	ImGui::SetCursorPosY(ImGui::GetCursorPosY() - (BUTTON_HEIGHT - ImGui::GetFontSize()) / 2);
-	ImGui::SetCursorPosX(pad + 196);
+	ImGui::SetCursorPosX(pad + 134);
 	if (text_field("##listen", u->listen_text, sizeof u->listen_text, 150))
 		launch(u, UI_LAUNCH_MODEM_LISTEN, 0, 0, u->listen_text);
 	tip("A connection to this port of your computer is a call to the Mac's modem: it rings (ATA, or S0 answers). A "
@@ -2705,16 +2637,26 @@ static void launch_devices(struct ui *u, const struct ui_launcher *l)
 	beside_buttons();
 	ImGui::TextDisabled("a port, or address:port");
 
-	/* the Mac's serial port, where the iMac had its infrared port: a serial device of the host's (opened when the Mac starts) */
-	serial_row(u, l);
-	separator();
+	ImGui::TextDisabled("Leave blank to ignore incoming calls.");
+}
+
+static void launch_usb(struct ui *u, const struct ui_launcher *l)
+{
+	if (!u->devices_shown) {                /* (the host's devices are listed as the page comes up) */
+		u->devices_shown = true;
+		launch(u, UI_LAUNCH_USB_REFRESH);
+	}
+	if (strcmp(l->serial, u->serial_seen)) {
+		snprintf(u->serial_seen, sizeof u->serial_seen, "%s", l->serial);
+		snprintf(u->serial_text, sizeof u->serial_text, "%s", l->serial);
+	}
 
 	/* the host's USB devices the Mac connects when it starts (and now, in a run) */
-	if (device_heading("USB devices the Mac connects at startup", "Refresh", 92, false))
+	if (device_heading("Connect at startup", "Refresh", 92, false))
 		launch(u, UI_LAUNCH_USB_REFRESH);
 	tip("The host's USB devices, listed again. A device ticked is connected to one of the Mac's two USB ports each time it "
 	    "starts (in real time), if it's plugged in then; in a Mac that's running, at once");
-	device_list_begin("##usbs", 4, DEVICE_ROW - 3);
+	device_list_begin("##usbs", 6, DEVICE_ROW - 3);
 	{
 		const float w = ImGui::GetContentRegionAvail().x, row = DEVICE_ROW - 3;
 		if (!l->usbs) {
@@ -2728,11 +2670,14 @@ static void launch_devices(struct ui *u, const struct ui_launcher *l)
 			ImVec2 at;
 			ImGui::PushID((int)k);
 			const bool off = !d->saved && d->why_not[0];
-			const bool hovered = list_row("##usb", w, false, &at);
+			at = ImGui::GetCursorScreenPos();
 			ImDrawList *dl = ImGui::GetWindowDrawList();
 			ImGui::BeginDisabled(off);
-			if (hovered && !off && ImGui::IsMouseClicked(0))
+			if (ImGui::InvisibleButton("##usb", ImVec2(w, row), ImGuiButtonFlags_EnableNav))
 				launch(u, UI_LAUNCH_USB_SET, 0, !d->saved, d->spec);
+			const bool hovered = ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled);
+			if (!off && (hovered || (ImGui::IsItemFocused() && ImGui::GetIO().NavVisible)))
+				dl->AddRectFilled(at, ImVec2(at.x + w, at.y + row), ACCENT_LIGHT);
 			ImGui::EndDisabled();
 			check_square(dl, snap(ImVec2(at.x + 8, at.y + (row - BOX) / 2)), d->saved, false, hovered && !off);
 			char shown[128], about[96];
@@ -2751,11 +2696,186 @@ static void launch_devices(struct ui *u, const struct ui_launcher *l)
 	}
 	device_list_end();
 
-	/* how the Mac's network is */
-	ImGui::Dummy(ImVec2(0, 2));
-	ImGui::PushStyleColor(ImGuiCol_Text, l->net_problem ? MISSING : MUTED);
-	text_wrapped(l->net_info, LAUNCH_WIDTH);
-	ImGui::PopStyleColor();
+	if (l->running)
+		ImGui::TextDisabled("For this run only, use F12 > USB Devices.");
+	separator();
+	serial_row(u, l);
+	if (l->running)
+		ImGui::TextDisabled("Serial port changes take effect after restart.");
+	if (l->serial_info[0]) {
+		ImGui::PushStyleColor(ImGuiCol_Text, l->serial_problem ? MISSING : MUTED);
+		text_wrapped(l->serial_info, page_width());
+		ImGui::PopStyleColor();
+	}
+}
+
+/* A disclosure triangle and its label share one keyboard stop. */
+static bool disclosure(const char *label, bool open)
+{
+	const ImVec2 at = ImGui::GetCursorScreenPos();
+	const ImVec2 end(at.x + 18 + ImGui::CalcTextSize(label).x, at.y + 18);
+	if (ImGui::InvisibleButton(label, ImVec2(end.x - at.x, 18), ImGuiButtonFlags_EnableNav))
+		open = !open;
+	ImDrawList *dl = ImGui::GetWindowDrawList();
+	const ImU32 color = col(ImGui::IsItemHovered() ? ACCENT : MUTED);
+	if (open)
+		dl->AddTriangleFilled(ImVec2(at.x, at.y+5), ImVec2(at.x+11, at.y+5), ImVec2(at.x+5, at.y+14), color);
+	else
+		dl->AddTriangleFilled(ImVec2(at.x+2, at.y+3), ImVec2(at.x+11, at.y+9), ImVec2(at.x+2, at.y+15), color);
+	dl->AddText(ImVec2(at.x + 18, at.y + 3), col(INK), label);
+	focus_ring(dl, at, end, 2, 1);
+	return open;
+}
+
+static void launch_startup(struct ui *u, const struct ui_launcher *l)
+{
+	const unsigned rams = sizeof launch_rams / sizeof launch_rams[0];
+	char ram[sizeof launch_rams / sizeof launch_rams[0]][16];
+	const char *ram_names[sizeof launch_rams / sizeof launch_rams[0]];
+	int ram_on = -1;
+	for (unsigned k = 0; k < rams; k++) {
+		snprintf(ram[k], sizeof ram[k], "%u", launch_rams[k]);
+		ram_names[k] = ram[k];
+		if (launch_rams[k] == l->ram_mb)
+			ram_on = (int)k;
+	}
+	int chosen = launch_radios("Memory (MB):", ram_names, rams, ram_on, 108);
+	if (chosen >= 0)
+		launch(u, UI_LAUNCH_RAM, 0, (int)launch_rams[chosen]);
+	if (ram_on < 0)
+		ImGui::TextDisabled("(%u MB, as it was set)", l->ram_mb);
+	launch_switch(u, l, UI_SWITCH_NVRAM, "Keep Mac OS's settings between runs",
+		      "Remember the startup disk, time zone, volume and other NVRAM settings");
+	launch_switch(u, l, UI_SWITCH_SKIP_LAUNCHER, "Start this Mac as Blue opens",
+		      "Skip the launcher. Use F12 to open Settings while the Mac is running");
+	separator();
+	if (l->file_missing[UI_FILE_ROM] || (l->file[UI_FILE_ROM][0] && strcmp(l->file[UI_FILE_ROM], u->file_seen[UI_FILE_ROM])))
+		u->advanced = true;
+	u->advanced = disclosure("Advanced: ROM and NVRAM files", u->advanced);
+	if (u->advanced) {
+		launch_file(u, l, UI_FILE_ROM);
+		launch_file(u, l, UI_FILE_NVRAM);
+	} else if (l->file[UI_FILE_ROM][0]) {
+		ImGui::TextDisabled("Using a custom startup ROM.");
+	}
+}
+
+/* A running Mac handles these controls directly. The launcher saves their startup values. */
+static void live_switch(struct ui *u, const struct ui_launcher *l, enum ui_launch_switch which, bool value,
+			enum ui_action action, const char *label, const char *why)
+{
+	if (!l->running) {
+		launch_switch(u, l, which, label, why);
+		return;
+	}
+	if (checkbox(label, &value))
+		u->direct = action;
+	tip(why);
+}
+
+static void launch_display(struct ui *u, const struct ui_state *s, const struct ui_launcher *l)
+{
+	static const char *const scales[] = { "Auto", "1" TIMES, "2" TIMES, "3" TIMES, "4" TIMES };
+	const bool run = l->running;            /* (the window's own: changed as it is, not as it will be) */
+	int chosen = launch_radios("Window scale:", scales, 5, run ? (int)s->scale : l->scale, 108);
+	if (chosen >= 0 && run)
+		u->direct = (enum ui_action)(UI_SCALE + chosen);
+	else if (chosen >= 0)
+		launch(u, UI_LAUNCH_SCALE, 0, chosen);
+	tip("How many of your display's pixels make a Mac pixel. Auto picks the whole number that makes Mac OS about 80 "
+	    "pixels to the inch, as a 1999 Mac's screen was");
+	static const char integer_why[] = "When the window scales a screen that isn't its own size, keep to whole "
+					  "multiples (crisp pixels; there may be a border)";
+	static const char bar_why[] = "Lights for the disks, CD-ROMs, floppy drive and network, and the processor's "
+				      "speed, below the screen";
+	live_switch(u, l, UI_SWITCH_INTEGER_SCALE, s->integer, UI_INTEGER_SCALE, "Whole-number scaling only", integer_why);
+	live_switch(u, l, UI_SWITCH_STATUS_BAR, s->status_bar > 0, UI_STATUS_BAR, "Status bar", bar_why);
+	separator();
+	const bool seamless = run ? s->seamless : l->on[UI_SWITCH_SEAMLESS];
+	const bool reverse = run ? s->reverse_seamless : l->on[UI_SWITCH_REVERSE_SEAMLESS];
+	const int mode = seamless ? 1 : reverse ? 2 : 0;
+	static const char *const modes[] = { "Mac desktop", "Seamless", "Reverse seamless (alpha)" };
+	static const char *const hints[] = { "Show the Mac's desktop in Blue's window.",
+		"Show Mac OS windows on your desktop. Requires Blue Enhancements.",
+		"Show host windows inside Mac OS. Requires Blue Host Windows." };
+	for (int k = 0; k < 3; k++) {
+		const char *why = !run ? nullptr : k == 1 ? s->seamless_why_not : k == 2 ? s->reverse_seamless_why_not : nullptr;
+		ImGui::BeginDisabled(why && k != mode);
+		if (radio(modes[k], modes[k], mode == k) && k != mode) {
+			const bool rev = k == 2 || (!k && reverse);
+			if (run)
+				u->direct = rev ? UI_REVERSE_SEAMLESS : UI_SEAMLESS;
+			else
+				launch(u, UI_LAUNCH_SWITCH, rev ? UI_SWITCH_REVERSE_SEAMLESS : UI_SWITCH_SEAMLESS, k != 0);
+		}
+		ImGui::EndDisabled();
+		tip(why ? why : hints[k]);
+	}
+	if (run && reverse && s->reverse_needs_permission) {
+		if (button("Grant Accessibility Permission" ELLIPSIS, 0))
+			u->direct = UI_REVERSE_PERMISSION;
+	} else {
+		ImGui::TextDisabled("%s", hints[mode]);
+	}
+	separator();
+	launch_switch(u, l, UI_SWITCH_GPU, "3D drawn by the graphics card",
+		      "Use the GPU for guest 3D and OpenGL when OpenGL 3.3 is available");
+	if (run) {
+		ImGui::SameLine();
+		ImGui::TextDisabled("After restart");
+	}
+}
+
+static void launch_sound(struct ui *u, const struct ui_state *s, const struct ui_launcher *l)
+{
+	launch_switch(u, l, UI_SWITCH_SOUND, "Play Mac OS sound", "Play the Mac's sound through your computer");
+	if (l->running) {
+		ImGui::SameLine();
+		ImGui::TextDisabled("After restart");
+	}
+	separator();
+	if (!l->running || s->mic) {
+		live_switch(u, l, UI_SWITCH_MIC, s->mic_on, UI_MIC, "Sound input from the microphone",
+			    "Allow Mac OS to record from your computer's microphone. When off, Mac OS records silence");
+		ImGui::SameLine();
+		ImGui::TextDisabled(l->running ? "All Macs, immediately" : "All Macs");
+		ImGui::TextDisabled("Blue opens the microphone only while Mac OS records.");
+		if (l->running)
+			ImGui::Text("Microphone: %s", s->mic);
+	} else {
+		ImGui::TextDisabled("Microphone input is unavailable in this run.");
+	}
+}
+
+static void launch_input(struct ui *u, const struct ui_state *s, const struct ui_launcher *l)
+{
+	if (!l->running || s->has_right_click) {
+		live_switch(u, l, UI_SWITCH_RIGHT_CLICK, s->right_click, UI_RIGHT_CLICK, "Right button as a Control-click",
+			    "Use a right click or two-finger click for Mac OS contextual menus");
+		ImGui::SameLine();
+		ImGui::TextDisabled("All Macs");
+		ImGui::TextDisabled("Turn off to use the second mouse button in games.");
+	}
+	separator();
+	if (!l->running) {
+		ImGui::TextUnformatted("Game controllers and mouse capture");
+		text_wrapped("Press F12 while the Mac runs to map controller buttons or capture the mouse for games.", page_width());
+		return;
+	}
+	bool captured = s->mouse == UI_MOUSE_CAPTURED;
+	ImGui::BeginDisabled(s->mouse == UI_MOUSE_FOLLOWS);
+	if (checkbox("Capture the mouse", &captured))
+		u->direct = captured ? UI_CAPTURE_MOUSE : UI_RELEASE_MOUSE;
+	ImGui::EndDisabled();
+	ImGui::SameLine();
+	ImGui::TextDisabled("This run only");
+	ImGui::TextDisabled("Available when the Mac hides its cursor. Control-Option releases it.");
+	if (s->pads) {
+		separator();
+		if (button("Controllers" ELLIPSIS, 0))
+			u->direct = UI_PAD_MAPPINGS;
+		text_wrapped(s->pads->count ? s->pads->names : "No controllers connected", page_width());
+	}
 }
 
 /* The box that asks for a port to forward: tcp or udp, the host's port and the Mac's, and who may connect */
@@ -2804,27 +2924,25 @@ static void forward_dialog(struct ui *u, const struct keys *keys)
 }
 
 /*
- * The machine's name, at the right of the pages' buttons: a menu of the machines to go to, and what to do with
+ * The machine's name, above the pages: a menu of the machines to go to, and what to do with
  * them (a new one, a copy, another name, or none: asked about in a box). In a run it's only the name.
  */
-static void machine_control(struct ui *u, const struct ui_launcher *l)
+static void machine_control(struct ui *u, const struct ui_launcher *l, float total)
 {
-	/* (what the pages' buttons leave, up to 220) */
 	const float pad = ImGui::GetStyle().WindowPadding.x;
-	float width = pad + LAUNCH_WIDTH - (ImGui::GetItemRectMax().x - ImGui::GetWindowPos().x) - 16;
-	width = width > 220 ? 220 : width < 90 ? 90 : width;
+	const float width = 212;
 	char shown[UI_MACHINE_NAME + 8];
 	if (!l->machines_edit) {
-		if (l->machines < 2)
+		if (!l->machines)
 			return;
 		const char *label = fit(shown, sizeof shown, l->machine[0], width, 6);
 		ImGui::SameLine(0, 0);
-		ImGui::SetCursorPosX(pad + LAUNCH_WIDTH - ImGui::CalcTextSize(label).x);
+		ImGui::SetCursorPosX(pad + total - ImGui::CalcTextSize(label).x);
 		ImGui::TextDisabled("%s", label);
 		return;
 	}
 	ImGui::SameLine(0, 0);
-	ImGui::SetCursorPosX(pad + LAUNCH_WIDTH - width);
+	ImGui::SetCursorPosX(pad + total - width);
 	ImGui::SetCursorPosY(ImGui::GetCursorPosY() - 2);
 	const ImVec2 at = ImGui::GetCursorScreenPos();
 	ImGui::PushID("machine");
@@ -2946,15 +3064,185 @@ static void machine_dialog(struct ui *u, const struct ui_launcher *l, const stru
 	end_box();
 }
 
-/*
- * The launcher: a box of three pages, the machine's drives, its settings and its files. Before there's a Mac
- * it has Quit and Start below; in a run (the menu's Settings: `l->running`) it has Done, and
- * Apply Now and Shut Down and Apply, which restart the Mac with what's chosen, when that needs
- * it (the window's own settings change as they're chosen).
- */
+/* Little 20-point control panel icons. Draw at the window's density, like the buttons. */
+static void page_icon(ImDrawList *dl, ImVec2 at, page which)
+{
+	const ImU32 glass = IM_COL32(141, 232, 251, 255), deep = IM_COL32(0, 87, 132, 255);
+	const ImU32 green = IM_COL32(117, 229, 71, 255), amber = IM_COL32(255, 186, 49, 255);
+	auto p = [at](float x, float y) { return ImVec2(at.x + x, at.y + y); };
+	auto rect = [&](float x, float y, float w, float h, ImU32 color) {
+		dl->AddRectFilled(p(x, y), p(x+w, y+h), col(color));
+	};
+	auto shell = [&](float x, float y, float w, float h, float r, ImU32 top, ImU32 bottom) {
+		dl->AddRectFilled(p(x, y), p(x+w, y+h), col(INK), r);
+		gradient(dl, p(x+1, y+1), p(x+w-1, y+h-1), top, bottom, r-1);
+	};
+	switch (which) {
+	case DRIVES:
+		shell(1, 3, 18, 14, 3, WHITE, PLATINUM_MID);
+		shell(1, 10, 18, 7, 2, PLATINUM_LIGHT, PLATINUM_DARK);
+		rect(4, 12, 9, 2, INK);
+		rect(15, 13, 2, 2, green);
+		break;
+	case STARTUP:
+	case DISPLAY:
+		shell(5, 14, 10, 5, 2, PLATINUM_DARK, WHITE);
+		shell(1, 1, 18, 16, which == STARTUP ? 6 : 2, WHITE, which == STARTUP ? ACCENT : PLATINUM_DARK);
+		shell(3, 3, 14, 11, 3, which == STARTUP ? WHITE : glass, which == STARTUP ? glass : deep);
+		if (which == STARTUP) {
+			rect(7, 6, 1, 2, INK);
+			rect(12, 6, 1, 2, INK);
+			rect(8, 10, 4, 1, INK);
+			rect(7, 9, 1, 1, INK);
+			rect(12, 9, 1, 1, INK);
+		} else {
+			rect(5, 5, 7, 1, WHITE);
+			rect(5, 6, 1, 3, WHITE);
+		}
+		rect(13, 14, 2, 1, green);
+		break;
+	case SOUND:
+		shell(3, 1, 14, 18, 3, PLATINUM_LIGHT, PLATINUM_DARKER);
+		dl->AddCircleFilled(p(10, 5), 2, col(INK));
+		dl->AddCircleFilled(p(10, 12), 5, col(INK));
+		dl->AddCircleFilled(p(10, 12), 4, col(MUTED));
+		dl->AddCircleFilled(p(10, 12), 2, col(amber));
+		break;
+	case INPUT:
+		dl->AddBezierCubic(p(10, 6), p(8, -2), p(16, 7), p(16, 0), col(MUTED), 1.5f);
+		shell(3, 4, 14, 15, 7, glass, deep);
+		shell(4, 4, 12, 8, 4, WHITE, PLATINUM_MID);
+		rect(8, 14, 4, 1, glass);
+		break;
+	case NETWORK:
+		rect(9, 4, 2, 6, MUTED);
+		rect(4, 9, 12, 2, MUTED);
+		for (int i = 4; i <= 15; i += 11) {
+			rect(i, 11, 2, 4, MUTED);
+			shell(i-3, 13, 8, 6, 1, glass, deep);
+		}
+		shell(6, 1, 9, 7, 1, WHITE, ACCENT);
+		break;
+	case USB_SERIAL:
+		rect(9, 14, 3, 6, MUTED);
+		shell(5, 1, 11, 9, 1, WHITE, PLATINUM_DARK);
+		rect(7, 3, 2, 2, MUTED);
+		rect(12, 3, 2, 2, MUTED);
+		shell(3, 7, 15, 10, 3, glass, deep);
+		for (int y = 10; y <= 14; y += 2)
+			rect(7, y, 7, 1, HIGHLIGHT);
+		break;
+	case MODEM:
+		shell(3, 6, 14, 12, 3, PLATINUM_LIGHT, PLATINUM_DARK);
+		for (int y = 10; y <= 14; y += 2)
+			for (int x = 6; x <= 12; x += 3)
+				rect(x, y, 2, 1, INK);
+		shell(1, 2, 18, 5, 2, glass, deep);
+		shell(0, 4, 6, 5, 2, glass, deep);
+		shell(14, 4, 6, 5, 2, glass, deep);
+		break;
+	case PAGE_COUNT: break;
+	}
+}
+
+static const char *const pages[PAGE_COUNT] = {
+	"Drives", "Mac & Startup", "Display", "Sound", "Input", "Network", "USB & Serial", "Modem"
+};
+
+/* Only the selection is a Tab stop. Up and Down move the selection within the list. */
+static void sidebar(struct ui *u, const struct ui_launcher *l, float width, float row)
+{
+	ImDrawList *dl = ImGui::GetWindowDrawList();
+	const ImVec2 a = ImGui::GetCursorScreenPos(), b(a.x + width, a.y + PAGE_COUNT * row + 4);
+	dl->AddRectFilled(a, b, col(WHITE));
+	bevel(dl, a, b, col(PLATINUM_DARK), col(WHITE), 0);
+	dl->AddRect(ImVec2(a.x+1, a.y+1), ImVec2(b.x-1, b.y-1), col(INK));
+	const bool compact = width < 100;
+	ImGui::BeginGroup();
+	for (int k = 0; k < PAGE_COUNT; k++) {
+		const ImVec2 pos(a.x + 2, a.y + 2 + k * row), end(b.x - 2, pos.y + row);
+		ImGui::SetCursorScreenPos(pos);
+		ImGui::PushItemFlag(ImGuiItemFlags_NoTabStop, u->launch_page != k);
+		const bool pressed = ImGui::InvisibleButton(pages[k], ImVec2(width - 4, row), ImGuiButtonFlags_EnableNav);
+		ImGui::PopItemFlag();
+		const bool focused = ImGui::IsItemFocused() && ImGui::GetIO().NavVisible;
+		if (pressed || focused)
+			u->launch_page = (page)k;
+		const bool selected = u->launch_page == k;
+		if (selected)
+			gradient(dl, pos, end, ACCENT, HIGHLIGHT, 0);
+		else if (ImGui::IsItemHovered())
+			dl->AddRectFilled(pos, end, col(ACCENT_LIGHT));
+		page_icon(dl, snap(ImVec2(pos.x + 6, pos.y + (row - 20) / 2)), (page)k);
+		if (compact)
+			tip(pages[k]);
+		else
+			dl->AddText(snap(ImVec2(pos.x+32, pos.y+(row-FONT)/2)), col(selected ? WHITE : INK), pages[k]);
+		if ((k == STARTUP && l->file_missing[UI_FILE_ROM]) || (k == MODEM && l->file_missing[UI_FILE_PHONEBOOK]))
+			dl->AddCircleFilled(ImVec2(end.x-6, pos.y+row/2), 3, MISSING);
+		if (focused)
+			dl->AddRect(ImVec2(pos.x+2, pos.y+2), ImVec2(end.x-2, end.y-2), WHITE);
+	}
+	ImGui::EndGroup();
+}
+
+static float launcher_pages(struct ui *u, const struct ui_state *s, const struct ui_launcher *l)
+{
+	const ImVec2 display = ImGui::GetIO().DisplaySize;
+	const float total = fminf(698, fmaxf(420, display.x - 44)), side = total >= 560 ? 136 : 36;
+	const float row = floorf(fmaxf(24, fminf(39, (display.y - 184) / PAGE_COUNT)));
+	const float top = ImGui::GetCursorPosY(), pad = ImGui::GetStyle().WindowPadding.x;
+	if (void *tex = icon(u)) {
+		const ImVec2 a = snap(ImGui::GetCursorScreenPos());
+		ImGui::GetWindowDrawList()->AddImage((ImTextureID)(intptr_t)tex, a, ImVec2(a.x + ICON, a.y + ICON));
+	}
+	line_text_at(pad + 42, top + 6);
+	ImGui::TextUnformatted(!l->running ? "Choose a Mac to start" : l->pending ? "Restart required" : "Mac settings");
+	machine_control(u, l, total);
+	ImGui::SetCursorPos(ImVec2(pad, top + ICON + 2));
+	separator();
+	ImGui::PushID("categories");
+	sidebar(u, l, side, row);
+	ImGui::PopID();
+	ImGui::SameLine(0, 10);
+	ImGui::SetCursorPosY(ImGui::GetCursorPosY() - 2);
+	ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(4, 4));
+	const float pane = total - side - 10;
+	if (pane < MIN_PANE)
+		ImGui::SetNextWindowContentSize(ImVec2(MIN_PANE - 8, 0));
+	ImGui::BeginChild(pages[u->launch_page], ImVec2(pane, row * PAGE_COUNT + 4),
+			  ImGuiChildFlags_AlwaysUseWindowPadding | ImGuiChildFlags_NavFlattened,
+			  pane < MIN_PANE ? ImGuiWindowFlags_HorizontalScrollbar : 0);
+	ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(HIGHLIGHT), "%s", pages[u->launch_page]);
+	if (l->running) {
+		static const char *const scope[PAGE_COUNT] = {
+			"After restart", "After restart", "Changes immediately, except 3D", "",
+			"Changes immediately", "Port forwarding changes immediately", "USB changes immediately", "After restart"
+		};
+		ImGui::SameLine();
+		ImGui::TextDisabled("%s", scope[u->launch_page]);
+	}
+	separator();
+	if (u->launch_page != USB_SERIAL)
+		u->devices_shown = false;
+	switch (u->launch_page) {
+	case DRIVES: launch_drives(u, l); break;
+	case STARTUP: launch_startup(u, l); break;
+	case DISPLAY: launch_display(u, s, l); break;
+	case SOUND: launch_sound(u, s, l); break;
+	case INPUT: launch_input(u, s, l); break;
+	case NETWORK: launch_network(u, l); break;
+	case USB_SERIAL: launch_usb(u, l); break;
+	case MODEM: launch_modem(u, s, l); break;
+	case PAGE_COUNT: break;
+	}
+	ImGui::EndChild();
+	ImGui::PopStyleVar();
+	return total;
+}
+
 static void launcher_box(struct ui *u, const struct ui_state *s, const struct ui_launcher *l, const struct keys *keys)
 {
-	static const char *const pages[] = { "Drives", "Settings", "Files", "Devices" };
 	const struct keys none = { false, false };
 	const bool run = l->running;
 	/* (a prompt is in front of the launcher; the menu, and so Settings with it, is in front of a prompt) */
@@ -2966,89 +3254,41 @@ static void launcher_box(struct ui *u, const struct ui_state *s, const struct ui
 		  covered ? ImGuiWindowFlags_NoBringToFrontOnFocus : 0);
 	ImGui::BeginDisabled(covered);
 	tips_off = covered;
-	ImGui::SetCursorPosY(ImGui::GetCursorPosY() + 4);
-	if (run) {
-		ImGui::TextUnformatted("The Mac's drives and settings.");
-		ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + LAUNCH_WIDTH);
-		ImGui::TextDisabled("A change takes effect when the Mac restarts, but for the window, mouse, microphone, "
-				    "forwarded ports and USB devices, which change now.");
-		ImGui::PopTextWrapPos();
-		ImGui::Dummy(ImVec2(LAUNCH_WIDTH, 0));
+	const float total = launcher_pages(u, s, l);
+	separator();
+	if (run && l->armed && l->can_start) {
+		text_wrapped("The Mac will restart with these settings when Mac OS shuts down.", total);
+	} else if (run && !l->pending && l->can_start) {
+		ImGui::TextUnformatted("Done returns to the pause menu.");
 	} else {
-		void *tex = icon(u);
-		const float top = ImGui::GetCursorPosY();
-		float x = ImGui::GetCursorPosX();
-		if (tex) {
-			const ImVec2 a = snap(ImGui::GetCursorScreenPos());
-			ImGui::GetWindowDrawList()->AddImage((ImTextureID)(intptr_t)tex, a, ImVec2(a.x + ICON, a.y + ICON),
-							     ImVec2(0, 0), ImVec2(1, 1), col(WHITE));
-			ImGui::Dummy(ImVec2(ICON, ICON));
-			x += ICON + 14;
-		}
-		ImGui::SetCursorPos(ImVec2(x, top + 2));
-		ImGui::TextUnformatted("Choose the Mac to start: its disks and CDs, and how it runs.");
-		ImGui::SetCursorPos(ImVec2(x, top + 2 + ImGui::GetFontSize() + LINE_GAP));
-		ImGui::TextDisabled("Mac OS 8.5 to 9.2.2, from a Mac OS CD or a disk it's installed on.");
-		ImGui::SetCursorPos(ImVec2(ImGui::GetStyle().WindowPadding.x, top + ICON + 6));
-		ImGui::Dummy(ImVec2(LAUNCH_WIDTH, 0));
-	}
-	separator();
-	for (unsigned k = 0; k < 4; k++) {
-		char id[24];
-		snprintf(id, sizeof id, "##launchpage%u", k);
-		if (k)
-			ImGui::SameLine(0, 18);
-		if (radio(id, pages[k], u->launch_page == k))
-			u->launch_page = k;
-	}
-	machine_control(u, l);
-	ImGui::Dummy(ImVec2(0, 2));
-	const float y = ImGui::GetCursorPosY();
-	if (u->launch_page == 0)
-		launch_drives(u, l);
-	else if (u->launch_page == 1)
-		launch_settings(u, s, l);
-	else if (u->launch_page == 2)
-		launch_files(u, l);
-	else
-		launch_devices(u, l);
-	if (u->launch_page != 3)
-		u->devices_shown = false;
-	if (ImGui::GetCursorPosY() < y + LAUNCH_PAGE)
-		ImGui::Dummy(ImVec2(LAUNCH_WIDTH, y + LAUNCH_PAGE - ImGui::GetCursorPosY()));
-	separator();
-	/* (a Mac that's running says what it would start from only once what's chosen would restart it) */
-	if (!run || l->pending || !l->can_start) {
 		ImGui::PushStyleColor(ImGuiCol_Text, l->can_start ? INK : MISSING);
-		text_wrapped(l->status, LAUNCH_WIDTH);
+		text_wrapped(l->status, total);
 		ImGui::PopStyleColor();
 	}
 	if (run && l->news[0])
-		text_wrapped(l->news, LAUNCH_WIDTH);
-	if (run && l->armed)
-		ImGui::TextUnformatted("The Mac restarts, with what's chosen, when Mac OS has shut down.");
-	ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + LAUNCH_WIDTH);
+		text_wrapped(l->news, total);
+	ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + total);
 	ImGui::TextDisabled("%s", l->kept);
 	ImGui::PopTextWrapPos();
-	ImGui::Dummy(ImVec2(0, 6));
+	if (ImGui::GetIO().DisplaySize.y >= 420)
+		ImGui::Dummy(ImVec2(0, 6));
 	if (run) {
 		const float done = 92, now = 110, after = 170;
 		if (button("Done", done, covered ? nullptr : keys))
 			u->settings_open = false;
 		ImGui::SameLine();
-		ImGui::SetCursorPosX(ImGui::GetCursorPosX() + LAUNCH_WIDTH - done - now - after -
+		ImGui::SetCursorPosX(ImGui::GetCursorPosX() + total - done - now - after -
 				     3 * ImGui::GetStyle().ItemSpacing.x);
 		ImGui::BeginDisabled(!l->pending || !l->can_start);
-		if (button("Apply Now", now))
-			launch(u, UI_LAUNCH_APPLY);
+		if (button("Restart Now" ELLIPSIS, now))
+			u->confirm = UI_LAUNCH;
 		tip(!l->pending ? "Nothing chosen needs a restart" : !l->can_start ? l->status :
 		    "Restarts the Mac straight away, with what's chosen: work not saved in Mac OS is lost");
 		ImGui::SameLine();
 		if (button("Shut Down and Apply", after))
 			launch(u, UI_LAUNCH_APPLY_SHUTDOWN);
 		tip(!l->pending ? "Nothing chosen needs a restart" : !l->can_start ? l->status :
-		    "Mac OS shuts down as it does from the menu (it asks, and programs can ask to save their work), and "
-		    "the Mac then starts again with what's chosen");
+		    "Recommended: let applications ask to save your work before the Mac restarts with these settings");
 		ImGui::EndDisabled();
 	} else {
 		const float width = 92;
@@ -3056,11 +3296,11 @@ static void launcher_box(struct ui *u, const struct ui_state *s, const struct ui
 		if (button("Quit", width))
 			launch(u, UI_LAUNCH_QUIT);
 		ImGui::SameLine(0, 0);
-		ImGui::SetCursorPosX(pad + (LAUNCH_WIDTH - about) / 2);
+		ImGui::SetCursorPosX(pad + (total - about) / 2);
 		if (button("About Blue" ELLIPSIS, about))
 			u->about = true;
 		ImGui::SameLine(0, 0);
-		ImGui::SetCursorPosX(pad + LAUNCH_WIDTH - width);
+		ImGui::SetCursorPosX(pad + total - width);
 		ImGui::BeginDisabled(!l->can_start);
 		if (button("Start", width, l->can_start && !covered ? keys : &none))
 			launch(u, UI_LAUNCH_START);
@@ -3074,6 +3314,31 @@ static void launcher_box(struct ui *u, const struct ui_state *s, const struct ui
 		launch_new_disk(u, behind ? &none : keys);
 	if (u->resizing)
 		launch_resize(u, l, behind ? &none : keys);
+}
+
+/* Only an explicit click or Space on the destructive button discards work. Return cancels. */
+static enum ui_action confirm_power(struct ui *u, const struct ui_state *s, const struct keys *keys)
+{
+	backdrop(s);
+	const bool off = u->confirm == UI_TURN_OFF, apply = u->confirm == UI_LAUNCH;
+	begin_box("Blue: power", off ? "Turn Off" : "Restart");
+	ImGui::TextUnformatted(off ? "Turn off the Mac immediately?" :
+			       apply ? "Restart the Mac now with these settings?" : "Restart the Mac immediately?");
+	text_wrapped("Mac OS won't shut down first. Unsaved work will be lost.", 360);
+	separator();
+	enum ui_action action = UI_NONE;
+	if (button("Cancel", 96, keys))
+		u->confirm = UI_NONE;
+	ImGui::SetItemDefaultFocus();
+	ImGui::SameLine(0, 20);
+	if (button(off ? "Turn Off" : "Restart Now", 116)) {
+		action = u->confirm;
+		if (action == UI_LAUNCH)
+			u->launch = { UI_LAUNCH_APPLY, 0, 0, "" };
+		u->confirm = UI_NONE;
+	}
+	end_box();
+	return action;
 }
 
 /* ---- the status bar ---------------------------------------------------------------- */
@@ -3286,6 +3551,14 @@ enum ui_action ui_draw(struct ui *u, const struct ui_state *s, int w, int h, flo
 			u->new_disk = false;
 		else if (u->resizing)
 			u->resizing = false;
+		else if (u->confirm != UI_NONE)
+			u->confirm = UI_NONE;
+		else if (u->mappings)
+			u->mappings = false;
+		else if (u->usb_open)
+			u->usb_open = false;
+		else if (!ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopup))
+			u->settings_open = false;
 	}
 	u->escape = false;
 	if (!s->menu && !s->launcher)
@@ -3325,23 +3598,27 @@ enum ui_action ui_draw(struct ui *u, const struct ui_state *s, int w, int h, flo
 	}
 	if (!s->menu || !s->settings)
 		u->settings_open = false;
+	if (!s->menu || !s->usb)
+		u->usb_open = false;
+	if (!s->menu || (u->confirm == UI_LAUNCH && !u->settings_open))
+		u->confirm = UI_NONE;
 	if (!u->settings_open) {
 		u->new_disk = false;
 		u->resizing = false;
 		u->dialog = u->DIALOG_NONE;
-		u->devices_shown = false;       /* (the Devices page lists the host's devices again when it's next shown) */
+		u->devices_shown = false;       /* (list the host's devices again when USB & Serial next opens) */
 	}
 	enum ui_action action = s->prompt ? prompt(u, s, s->menu ? &none : &enter) : UI_NONE;
 	if (!s->menu || !s->pads) {
 		u->mappings = false;
 		u->capture = -1;
 	}
-	if (s->menu && u->settings_open) {
-		if (!s->seamless_active && !s->reverse_seamless_active) {
-			const ImGuiViewport *vp = ImGui::GetMainViewport();
-			ImGui::GetBackgroundDrawList()->AddRectFilled(vp->Pos, ImVec2(vp->Pos.x + vp->Size.x, vp->Pos.y + vp->Size.y),
-								      IM_COL32(0, 0, 0, 110));
-		}
+	if (s->menu && u->confirm != UI_NONE) {
+		action = confirm_power(u, s, front);
+	} else if (s->menu && u->mappings) {
+		action = mappings(u, s, u->capture >= 0 ? &none : &enter);
+	} else if (s->menu && u->settings_open) {
+		backdrop(s);
 		launcher_box(u, s, s->settings, behind);
 		if (u->dialog == u->DIALOG_FORWARD && !browse)
 			forward_dialog(u, front);
@@ -3352,15 +3629,13 @@ enum ui_action ui_draw(struct ui *u, const struct ui_state *s, int w, int h, flo
 			action = u->direct;
 		}
 		u->direct = UI_NONE;
-	} else if (s->menu && u->mappings) {
-		action = mappings(u, s, u->capture >= 0 ? &none : &enter);
 	} else if (s->menu) {
 		action = menu(u, s, behind);
-		if (action == UI_PAD_MAPPINGS) {
-			u->mappings = true;
-			u->edited = false;
-			action = UI_NONE;
-		}
+	}
+	if (action == UI_PAD_MAPPINGS) {
+		u->mappings = true;
+		u->edited = false;
+		action = UI_NONE;
 	}
 	if (u->about && s->menu && !browse)
 		about_box(u, front);

@@ -199,16 +199,16 @@ static void test_menu_right_click(struct scene *c)
 {
 	struct ui_state s = { .menu = true, .status_bar = UI_STATUS_BAR_HEIGHT, .scale_auto = 2 };
 	scene_draw(c, &s, 4);
-	CHECK(click(c, &s, 134, 386) != UI_RIGHT_CLICK);        /* (not there: nothing to click) */
+	CHECK(click(c, &s, 134, 275) != UI_RIGHT_CLICK);        /* (not there: nothing to click) */
 	s.has_right_click = true;
 	s.right_click = true;
 	scene_draw(c, &s, 4);
 	shot(c, "menu-right-click");
-	CHECK_EQ(click(c, &s, 134, 386), UI_RIGHT_CLICK);       /* (checked: clicking is to turn it off) */
+	CHECK_EQ(click(c, &s, 134, 275), UI_RIGHT_CLICK);       /* (checked: clicking is to turn it off) */
 	s.right_click = false;
 	scene_draw(c, &s, 4);
 	shot(c, "menu-right-click-off");
-	CHECK_EQ(click(c, &s, 134, 386), UI_RIGHT_CLICK);       /* (and unchecked, to turn it on) */
+	CHECK_EQ(click(c, &s, 134, 275), UI_RIGHT_CLICK);       /* (and unchecked, to turn it on) */
 }
 
 /* A machine as the launcher shows it, for the scenes */
@@ -232,6 +232,8 @@ static void sample_launcher(struct ui_launcher *l)
 		l->on[k] = true;
 	l->on[UI_SWITCH_INTEGER_SCALE] = false;
 	l->on[UI_SWITCH_SEAMLESS] = false;
+	l->on[UI_SWITCH_REVERSE_SEAMLESS] = false;
+	l->on[UI_SWITCH_SKIP_LAUNCHER] = false;
 	l->can_start = true;
 	snprintf(l->status, sizeof l->status,
 		 "Starts up from \"Macintosh HD:System Folder:Mac OS ROM\", on drive 1 (Mac OS ROM 10.2f1).");
@@ -250,7 +252,7 @@ static void add_devices(struct ui_launcher *l)
 	l->usb[0] = (struct ui_launch_usb){ "046d:c077", "Logitech USB Receiver", "046d:c077, low speed", "", true, true, false, false };
 	l->usb[1] = (struct ui_launch_usb){ "0781:5581", "SanDisk Ultra", "0781:5581, full speed", "", true, false, false, true };
 	l->usb[2] = (struct ui_launch_usb){ "1234:5678", "Fast Disk", "1234:5678, high speed",
-					    "It's connected to your computer at high speed, and the iMac's USB is 1.1", true, false, false, false };
+					    "Both USB ports are taken", true, false, false, false };
 	l->usb[3] = (struct ui_launch_usb){ "05ac:0221", "Apple Keyboard", "", "", false, true, false, false };
 	l->usbs_saved = 2;
 	snprintf(l->net_info, sizeof l->net_info,
@@ -281,7 +283,11 @@ static struct did click_launcher(struct scene *c, const struct ui_state *s, int 
 	return d;
 }
 
-#define DID(d, w, i, v) ((d).action == UI_LAUNCH && (d).e.what == (w) && (d).e.index == (i) && (d).e.value == (v))
+/* Evaluate the click only once, including when it opens another page or dialog. */
+static bool DID(struct did d, enum ui_launch_what what, int index, int value)
+{
+	return d.action == UI_LAUNCH && d.e.what == what && d.e.index == index && d.e.value == value;
+}
 
 /* A double click, a key pressed and let go, text typed */
 static void double_click(struct scene *c, const struct ui_state *s, int x, int y)
@@ -339,55 +345,69 @@ static void test_launcher_window(struct scene *c)
 	shot(c, "launcher-drives");
 
 	/* the Drives page: its buttons */
-	CHECK(DID(click_launcher(c, &s, 128, 273), UI_LAUNCH_ADD_DISK, 0, 0));              /* Add Disk... */
-	CHECK(DID(click_launcher(c, &s, 221, 273), UI_LAUNCH_ADD_CDROM, 0, 0));             /* Add CD... */
-	CHECK(DID(click_launcher(c, &s, 360, 273), UI_LAUNCH_ADD_EMPTY_CDROM, 0, 0));       /* Empty CD-ROM Drive */
-	CHECK(DID(click_launcher(c, &s, 429, 195), UI_LAUNCH_CHANGE, 0, 0));                /* drive 1's Change... */
-	CHECK(DID(click_launcher(c, &s, 429, 247), UI_LAUNCH_CHANGE, 2, 0));                /* the empty drive's Insert... */
-	CHECK(DID(click_launcher(c, &s, 587, 221), UI_LAUNCH_REMOVE, 1, 0));                /* drive 2's Remove */
-	CHECK(DID(click_launcher(c, &s, 507, 315), UI_LAUNCH_ADD_FLOPPY, 0, 0));
-	CHECK(DID(click_launcher(c, &s, 587, 315), UI_LAUNCH_REMOVE_FLOPPIES, 0, 0));
-	CHECK(DID(click_launcher(c, &s, 507, 341), UI_LAUNCH_SHARE, 0, 0));
-	CHECK(DID(click_launcher(c, &s, 587, 341), UI_LAUNCH_REMOVE_SHARE, 0, 0));
-	CHECK(DID(click_launcher(c, &s, 126, 531), UI_LAUNCH_QUIT, 0, 0));
-	CHECK(DID(click_launcher(c, &s, 574, 531), UI_LAUNCH_START, 0, 0));
+	CHECK(click(c, &s, 180, 194) == UI_NONE);                             /* first: can't go up */
+	CHECK(DID(click_launcher(c, &s, 204, 194), UI_LAUNCH_MOVE_DRIVE, 0, 1));
+	CHECK(DID(click_launcher(c, &s, 180, 220), UI_LAUNCH_MOVE_DRIVE, 1, -1));
+	CHECK(click(c, &s, 204, 246) == UI_NONE);                             /* last: can't go down */
+	CHECK(DID(click_launcher(c, &s, 210, 273), UI_LAUNCH_ADD_DISK, 0, 0));              /* Add Disk... */
+	CHECK(DID(click_launcher(c, &s, 300, 273), UI_LAUNCH_ADD_CDROM, 0, 0));             /* Add CD... */
+	CHECK(DID(click_launcher(c, &s, 420, 273), UI_LAUNCH_ADD_EMPTY_CDROM, 0, 0));       /* Empty CD-ROM Drive */
+	CHECK(DID(click_launcher(c, &s, 465, 195), UI_LAUNCH_CHANGE, 0, 0));                /* drive 1's Change... */
+	CHECK(DID(click_launcher(c, &s, 465, 247), UI_LAUNCH_CHANGE, 2, 0));                /* the empty drive's Insert... */
+	CHECK(DID(click_launcher(c, &s, 625, 221), UI_LAUNCH_REMOVE, 1, 0));                /* drive 2's Remove */
+	CHECK(DID(click_launcher(c, &s, 540, 315), UI_LAUNCH_ADD_FLOPPY, 0, 0));
+	CHECK(DID(click_launcher(c, &s, 625, 315), UI_LAUNCH_REMOVE_FLOPPIES, 0, 0));
+	CHECK(DID(click_launcher(c, &s, 540, 341), UI_LAUNCH_SHARE, 0, 0));
+	CHECK(DID(click_launcher(c, &s, 625, 341), UI_LAUNCH_REMOVE_SHARE, 0, 0));
+	CHECK(DID(click_launcher(c, &s, 62, 524), UI_LAUNCH_QUIT, 0, 0));
+	CHECK(DID(click_launcher(c, &s, 628, 524), UI_LAUNCH_START, 0, 0));
 	/* drive 1's Resize...: its box, the size typed in it (twice what it is, to begin with), and Return */
-	CHECK(click_launcher(c, &s, 510, 195).action == UI_NONE);
+	CHECK(click_launcher(c, &s, 550, 195).action == UI_NONE);
 	scene_draw(c, &s, 3);
 	shot(c, "launcher-resize");
-	CHECK(click_launcher(c, &s, 574, 531).action == UI_NONE);                   /* (the launcher waits meanwhile) */
+	CHECK(click_launcher(c, &s, 628, 524).action == UI_NONE);                   /* (the launcher waits meanwhile) */
 	struct did resized = commit(c, &s);
 	CHECK(DID(resized, UI_LAUNCH_RESIZE, 0, 4096));
-	CHECK(click_launcher(c, &s, 510, 221).action == UI_NONE);                   /* (a CD's drive has none) */
+	CHECK(click_launcher(c, &s, 550, 221).action == UI_NONE);                   /* (a CD's drive has none) */
 	scene_draw(c, &s, 2);
-	CHECK(DID(click_launcher(c, &s, 574, 531), UI_LAUNCH_START, 0, 0));
+	CHECK(DID(click_launcher(c, &s, 628, 524), UI_LAUNCH_START, 0, 0));
 
-	/* the Settings page, by its radio button: memory, the scale, the switches */
-	CHECK(click_launcher(c, &s, 163, 145).action == UI_NONE);
+	/* Choose Mac & Startup. The arrow keys change pages. */
+	CHECK(click(c, &s, 80, 190) == UI_NONE);
 	scene_draw(c, &s, 3);
-	shot(c, "launcher-settings");
-	CHECK(DID(click_launcher(c, &s, 297, 176), UI_LAUNCH_RAM, 0, 256));
-	CHECK(DID(click_launcher(c, &s, 301, 216), UI_LAUNCH_SCALE, 0, 2));
-	CHECK(DID(click_launcher(c, &s, 86, 240), UI_LAUNCH_SWITCH, UI_SWITCH_INTEGER_SCALE, 1));    /* (was off) */
-	CHECK(DID(click_launcher(c, &s, 362, 240), UI_LAUNCH_SWITCH, UI_SWITCH_SEAMLESS, 1));        /* (was off) */
-	CHECK(DID(click_launcher(c, &s, 86, 304), UI_LAUNCH_SWITCH, UI_SWITCH_NET, 0));              /* (was on) */
-	CHECK(DID(click_launcher(c, &s, 86, 416), UI_LAUNCH_SWITCH, UI_SWITCH_NVRAM, 0));
-	/* the two that are the same for every Mac (the settings file's, not the machine's), each beside a row of its kind */
-	CHECK(DID(click_launcher(c, &s, 362, 263), UI_LAUNCH_SWITCH, UI_SWITCH_RIGHT_CLICK, 0));     /* (was on) */
-	CHECK(DID(click_launcher(c, &s, 362, 367), UI_LAUNCH_SWITCH, UI_SWITCH_MIC, 0));
-
-	/* the Files page: each file's path (the settings' one is filled in), to choose or clear */
-	CHECK(click_launcher(c, &s, 252, 145).action == UI_NONE);
+	shot(c, "launcher-startup");
+	CHECK(DID(click_launcher(c, &s, 387, 175), UI_LAUNCH_RAM, 0, 256));
+	CHECK(DID(click_launcher(c, &s, 180, 200), UI_LAUNCH_SWITCH, UI_SWITCH_NVRAM, 0));
+	CHECK(DID(click_launcher(c, &s, 180, 224), UI_LAUNCH_SWITCH, UI_SWITCH_SKIP_LAUNCHER, 1));
+	CHECK(click(c, &s, 80, 190) == UI_NONE);
+	press(c, &s, UI_KEY_DOWN);
 	scene_draw(c, &s, 3);
+	shot(c, "launcher-display");
+	CHECK(DID(click_launcher(c, &s, 391, 175), UI_LAUNCH_SCALE, 0, 2));
+	CHECK(DID(click_launcher(c, &s, 180, 200), UI_LAUNCH_SWITCH, UI_SWITCH_INTEGER_SCALE, 1));
+	CHECK(DID(click_launcher(c, &s, 180, 288), UI_LAUNCH_SWITCH, UI_SWITCH_SEAMLESS, 1));
+	CHECK(DID(click_launcher(c, &s, 180, 312), UI_LAUNCH_SWITCH, UI_SWITCH_REVERSE_SEAMLESS, 1));
+	CHECK(click(c, &s, 80, 346) == UI_NONE);
+	CHECK(DID(click_launcher(c, &s, 180, 175), UI_LAUNCH_SWITCH, UI_SWITCH_NET, 0));
+	CHECK(click(c, &s, 80, 307) == UI_NONE);
+	CHECK(DID(click_launcher(c, &s, 180, 175), UI_LAUNCH_SWITCH, UI_SWITCH_RIGHT_CLICK, 0));
+	CHECK(click(c, &s, 80, 268) == UI_NONE);
+	shot(c, "launcher-sound");
+	CHECK(DID(click_launcher(c, &s, 180, 215), UI_LAUNCH_SWITCH, UI_SWITCH_MIC, 0));
+	CHECK(click(c, &s, 80, 424) == UI_NONE);
+	shot(c, "launcher-modem");
+	CHECK(DID(click_launcher(c, &s, 520, 216), UI_LAUNCH_CHOOSE_FILE, UI_FILE_PHONEBOOK, 0));
+	CHECK(click(c, &s, 80, 190) == UI_NONE);
+	CHECK(click(c, &s, 180, 264) == UI_NONE);
+	scene_draw(c, &s, 4);
 	shot(c, "launcher-files");
-	CHECK(DID(click_launcher(c, &s, 482, 177), UI_LAUNCH_CHOOSE_FILE, UI_FILE_ROM, 0));
-	CHECK(DID(click_launcher(c, &s, 482, 267), UI_LAUNCH_CHOOSE_FILE, UI_FILE_NVRAM, 0));
-	CHECK(DID(click_launcher(c, &s, 482, 357), UI_LAUNCH_CHOOSE_FILE, UI_FILE_PHONEBOOK, 0));
-	CHECK(click_launcher(c, &s, 582, 181).action == UI_NONE);                   /* (Clear, with nothing to clear: off) */
-	struct did cleared = click_launcher(c, &s, 582, 271);
+	CHECK(DID(click_launcher(c, &s, 520, 288), UI_LAUNCH_CHOOSE_FILE, UI_FILE_ROM, 0));
+	CHECK(DID(click_launcher(c, &s, 520, 358), UI_LAUNCH_CHOOSE_FILE, UI_FILE_NVRAM, 0));
+	CHECK(click_launcher(c, &s, 620, 288).action == UI_NONE);
+	struct did cleared = click_launcher(c, &s, 620, 358);
 	CHECK(DID(cleared, UI_LAUNCH_SET_FILE, UI_FILE_NVRAM, 0) && !cleared.e.text[0]);
 	/* a path typed in a field, and Return: that's what's set */
-	CHECK(click_launcher(c, &s, 350, 208).action == UI_NONE);
+	CHECK(click_launcher(c, &s, 350, 314).action == UI_NONE);
 	scene_draw(c, &s, 2);
 	type(c, &s, "/some/rom");
 	struct did typed = commit(c, &s);
@@ -400,7 +420,7 @@ static void test_launcher_window(struct scene *c)
 	l.file[UI_FILE_ROM][0] = '\0';
 	l.file_missing[UI_FILE_ROM] = false;
 	scene_draw(c, &s, 2);
-	CHECK(click_launcher(c, &s, 86, 145).action == UI_NONE);                    /* (Drives again) */
+	CHECK(click_launcher(c, &s, 80, 151).action == UI_NONE);                    /* (Drives again) */
 	ui_mouse_move(c->ui, 0, 0);
 
 	/* an image that's gone, a name too long for its line, no room for another drive */
@@ -412,8 +432,8 @@ static void test_launcher_window(struct scene *c)
 	l.share = false;
 	scene_draw(c, &s, 4);
 	shot(c, "launcher-full");
-	CHECK(click_launcher(c, &s, 128, 299).action == UI_NONE);                   /* (Add Disk..., disabled) */
-	CHECK(click_launcher(c, &s, 507, 367).action == UI_NONE);                   /* (the folder's Choose..., too) */
+	CHECK(click_launcher(c, &s, 210, 299).action == UI_NONE);                   /* (Add Disk..., disabled) */
+	CHECK(click_launcher(c, &s, 540, 367).action == UI_NONE);                   /* (the folder's Choose..., too) */
 
 	/* nothing to start from: Start does nothing, and says why */
 	sample_launcher(&l);
@@ -422,14 +442,14 @@ static void test_launcher_window(struct scene *c)
 	snprintf(l.status, sizeof l.status, "Nothing to start up from: add a disk with Mac OS on it, or a Mac OS CD.");
 	scene_draw(c, &s, 4);
 	shot(c, "launcher-empty");
-	CHECK(click_launcher(c, &s, 574, 531).action == UI_NONE);
+	CHECK(click_launcher(c, &s, 628, 524).action == UI_NONE);
 
 	/* New Disk...: a box over it, its size, and Create... */
 	sample_launcher(&l);
-	CHECK(click_launcher(c, &s, 499, 273).action == UI_NONE);
+	CHECK(click_launcher(c, &s, 550, 273).action == UI_NONE);
 	scene_draw(c, &s, 3);
 	shot(c, "launcher-new-disk");
-	CHECK(click_launcher(c, &s, 574, 531).action == UI_NONE);                   /* (the launcher waits meanwhile) */
+	CHECK(click_launcher(c, &s, 628, 524).action == UI_NONE);                   /* (the launcher waits meanwhile) */
 	struct did made = commit(c, &s);
 	CHECK(DID(made, UI_LAUNCH_NEW_DISK, 1, 2048));                              /* (2 GB, Mac OS Extended) */
 
@@ -439,7 +459,7 @@ static void test_launcher_window(struct scene *c)
 	sample_launcher(&l);
 	scene_draw(c, &s, 4);
 	shot(c, "launcher-prompt");
-	CHECK(click_launcher(c, &s, 574, 531).action == UI_NONE);
+	CHECK(click_launcher(c, &s, 628, 524).action == UI_NONE);
 }
 
 /* The menu's Settings: in a run, the machine to change, with what needs a restart apart from what's the window's own */
@@ -452,9 +472,10 @@ static void test_settings_box(struct scene *c)
 	snprintf(l.kept, sizeof l.kept, "Kept in ~/Library/Application Support/Blue/settings.ini");
 	scene_draw(c, &s, 4);
 	shot(c, "menu-settings");
-	CHECK(click(c, &s, 277, 264) == UI_NONE);               /* Settings... */
+	CHECK(click(c, &s, 500, 206) == UI_NONE);               /* Settings... */
 	scene_draw(c, &s, 3);
 	shot(c, "settings-drives");
+	CHECK(DID(click_launcher(c, &s, 180, 220), UI_LAUNCH_MOVE_DRIVE, 1, -1));
 
 	/* something chosen that needs a restart: the way to it, and what the last thing done said */
 	l.pending = true;
@@ -462,7 +483,7 @@ static void test_settings_box(struct scene *c)
 	snprintf(l.news, sizeof l.news, "The Mac has four drives: take one away first.");
 	scene_draw(c, &s, 4);
 	shot(c, "settings-pending");
-	CHECK(click(c, &s, 163, 141) == UI_NONE);               /* the Settings page's radio button */
+	CHECK(click(c, &s, 80, 180) == UI_NONE);               /* Mac & Startup */
 	scene_draw(c, &s, 3);
 	shot(c, "settings-settings");
 	/* (the README's picture: 256 MB chosen, which needs the Mac to restart, and nothing else said) */
@@ -481,53 +502,66 @@ static void test_settings_box(struct scene *c)
 	memcpy(l.news, said, sizeof said);
 	scene_draw(c, &s, 3);
 
-	/* the window's own are the window's to change (as they are in the menu), the rest are asked of the machine */
-	CHECK(click(c, &s, 301, 212) == (enum ui_action)(UI_SCALE + 2));        /* 2x */
-	CHECK(click(c, &s, 86, 260) == UI_STATUS_BAR);
-	CHECK(click(c, &s, 86, 236) == UI_INTEGER_SCALE);
-	CHECK(click(c, &s, 362, 236) == UI_SEAMLESS);
-	CHECK(DID(click_launcher(c, &s, 297, 172), UI_LAUNCH_RAM, 0, 256));
-	CHECK(DID(click_launcher(c, &s, 86, 300), UI_LAUNCH_SWITCH, UI_SWITCH_NET, 0));
-	CHECK(DID(click_launcher(c, &s, 86, 412), UI_LAUNCH_SWITCH, UI_SWITCH_NVRAM, 0));
-	/* ... except the two that are the same for every Mac: only where the Mac has them (a microphone, the button's), as
-	 * the menu's own actions, changed as chosen */
-	CHECK(click(c, &s, 362, 260) != UI_RIGHT_CLICK && click(c, &s, 362, 364) != UI_MIC);
+	/* The live switches go to the window; restart settings go to the machine. */
+	CHECK(DID(click_launcher(c, &s, 387, 166), UI_LAUNCH_RAM, 0, 256));
+	CHECK(DID(click_launcher(c, &s, 180, 190), UI_LAUNCH_SWITCH, UI_SWITCH_NVRAM, 0));
+	CHECK(click(c, &s, 80, 220) == UI_NONE);
+	CHECK(click(c, &s, 391, 166) == (enum ui_action)(UI_SCALE + 2));
+	CHECK(click(c, &s, 180, 190) == UI_INTEGER_SCALE);
+	CHECK(click(c, &s, 180, 214) == UI_STATUS_BAR);
+	CHECK(click(c, &s, 180, 278) == UI_SEAMLESS);
+	CHECK(click(c, &s, 180, 302) == UI_REVERSE_SEAMLESS);
+	s.reverse_seamless = s.reverse_needs_permission = true;
+	scene_draw(c, &s, 3);
+	CHECK(click(c, &s, 180, 328) == UI_REVERSE_PERMISSION);
+	CHECK(click(c, &s, 180, 254) == UI_REVERSE_SEAMLESS);      /* back to the Mac desktop */
+	s.reverse_seamless = s.reverse_needs_permission = false;
+	CHECK(click(c, &s, 80, 337) == UI_NONE);
+	CHECK(DID(click_launcher(c, &s, 180, 166), UI_LAUNCH_SWITCH, UI_SWITCH_NET, 0));
+	CHECK(click(c, &s, 80, 298) == UI_NONE);
+	CHECK(click(c, &s, 180, 166) != UI_RIGHT_CLICK);
 	s.has_right_click = s.right_click = true;
+	scene_draw(c, &s, 3);
+	shot(c, "settings-input");
+	CHECK(click(c, &s, 180, 166) == UI_RIGHT_CLICK);
+	CHECK(click(c, &s, 80, 259) == UI_NONE);
+	CHECK(click(c, &s, 180, 206) != UI_MIC);
 	s.mic = "not in use";
 	s.mic_on = true;
 	scene_draw(c, &s, 3);
-	shot(c, "settings-every-mac");
-	CHECK(click(c, &s, 362, 260) == UI_RIGHT_CLICK);
-	CHECK(click(c, &s, 362, 364) == UI_MIC);
+	CHECK(click(c, &s, 180, 206) == UI_MIC);
 	s.has_right_click = s.right_click = false;
 	s.mic = NULL;
 	scene_draw(c, &s, 3);
 
-	/* applying: now, or once Mac OS has shut down; not while nothing needs it, or it can't start */
-	CHECK(DID(click_launcher(c, &s, 378, 545), UI_LAUNCH_APPLY, 0, 0));
-	CHECK(DID(click_launcher(c, &s, 535, 545), UI_LAUNCH_APPLY_SHUTDOWN, 0, 0));
+	/* Immediate restart requires confirmation. Return and Esc both cancel it. */
+	CHECK(click(c, &s, 440, 533) == UI_NONE);
+	scene_draw(c, &s, 4);
+	shot(c, "settings-restart");
+	CHECK(commit(c, &s).action == UI_NONE);
+	CHECK(click(c, &s, 440, 533) == UI_NONE);
+	press(c, &s, UI_KEY_ESCAPE);
+	CHECK(click(c, &s, 440, 533) == UI_NONE);
+	CHECK(DID(click_launcher(c, &s, 370, 338), UI_LAUNCH_APPLY, 0, 0));
+	CHECK(DID(click_launcher(c, &s, 580, 533), UI_LAUNCH_APPLY_SHUTDOWN, 0, 0));
 	l.pending = false;
 	scene_draw(c, &s, 3);
-	CHECK(click_launcher(c, &s, 378, 545).action == UI_NONE);
+	CHECK(click_launcher(c, &s, 440, 533).action == UI_NONE);
 	l.pending = true;
 	l.can_start = false;
 	scene_draw(c, &s, 3);
 	shot(c, "settings-cannot");
-	CHECK(click_launcher(c, &s, 535, 545).action == UI_NONE);
+	CHECK(click_launcher(c, &s, 580, 533).action == UI_NONE);
 	l.can_start = true;
 	l.armed = true;
 	scene_draw(c, &s, 3);
 	shot(c, "settings-armed");
-
-	/* Done goes back to the menu (and Settings... is there to open it again) */
-	CHECK(click(c, &s, 126, 556) == UI_NONE);
+	CHECK(click(c, &s, 68, 533) == UI_NONE);
 	scene_draw(c, &s, 3);
-	CHECK(click(c, &s, 277, 136) == UI_RESUME);             /* (the menu is there to be used: Done did close Settings) */
-	scene_draw(c, &s, 3);
-	CHECK(click(c, &s, 277, 264) == UI_NONE);
-	scene_draw(c, &s, 3);
-	CHECK(click(c, &s, 163, 141) == UI_NONE);
-	CHECK(DID(click_launcher(c, &s, 378, 556), UI_LAUNCH_APPLY, 0, 0));        /* (it's open again) */
+	CHECK(click(c, &s, 200, 206) == UI_RESUME);
+	CHECK(click(c, &s, 500, 206) == UI_NONE);
+	CHECK(click(c, &s, 80, 180) == UI_NONE);
+	CHECK(DID(click_launcher(c, &s, 387, 166), UI_LAUNCH_RAM, 0, 256));
 
 	/* a menu that's closed takes Settings with it; one without Settings has no button */
 	s.menu = false;
@@ -549,8 +583,11 @@ static void test_menu_docs(struct scene *c)
 	snprintf(drives.drive[1].name, sizeof drives.drive[1].name, "CD-ROM drive");
 	sample_launcher(&l);
 	l.running = true;
-	/* (the status bar is on but one pixel high: the picture is of the menu, which now reaches the bottom of the scene) */
+	struct ui_usb usb = { .count = 1, .dev = { { "SanDisk Ultra", "0781:5581, high speed", "", false } } };
+	struct ui_pads pads = { .types = 1, .on = true };
+	snprintf(pads.type[0].name, sizeof pads.type[0].name, "All controllers");
 	struct ui_state s = { .menu = true, .status_bar = 1, .settings = &l, .drives = &drives,
+			      .usb = &usb, .pads = &pads, .mic = "not in use", .mic_on = true,
 			      .tools = true, .tools_why_not = "Blue's guest tools are installed already", .scale = 2,
 			      .scale_auto = 1, .has_right_click = true, .right_click = true };
 	s.menu = false;                                         /* (the menu closed, as it was left open to Settings) */
@@ -559,6 +596,31 @@ static void test_menu_docs(struct scene *c)
 	scene_draw(c, &s, 4);
 	CHECK(drawn_pixels(c) > 5000);
 	shot(c, "menu-docs");
+	CHECK_EQ(click(c, &s, 350, 150), UI_SCREENSHOT);
+	CHECK_EQ(click(c, &s, 140, 366), UI_MIC);
+	CHECK_EQ(click(c, &s, 190, 342), UI_NONE);
+	scene_draw(c, &s, 4);
+	shot(c, "menu-usb");
+	struct ui_rect box;
+	CHECK(ui_bounds(c->ui, &box) && ui_wants_keys(c->ui));
+	CHECK_EQ(click(c, &s, box.x + 50, box.y + 123), UI_USB_REFRESH);
+	CHECK_EQ(click(c, &s, box.x + 50, box.y + 149), UI_USB_CONNECT);
+	press(c, &s, UI_KEY_ESCAPE);
+	CHECK(!ui_wants_keys(c->ui));
+	CHECK_EQ(click(c, &s, 350, 342), UI_NONE);
+	scene_draw(c, &s, 4);
+	shot(c, "menu-controllers");
+	CHECK(ui_bounds(c->ui, &box) && ui_wants_keys(c->ui));
+	CHECK_EQ(click(c, &s, box.x + 30, box.y + 54), UI_PADS);
+	CHECK_EQ(commit(c, &s).action, UI_NONE);
+	CHECK(!ui_wants_keys(c->ui));
+	CHECK_EQ(click(c, &s, 195, 450), UI_SHUT_DOWN);
+	CHECK_EQ(click(c, &s, 350, 450), UI_NONE);
+	CHECK_EQ(commit(c, &s).action, UI_NONE);       /* Return cancels rather than losing work */
+	CHECK_EQ(click(c, &s, 350, 450), UI_NONE);
+	CHECK_EQ(click(c, &s, 370, 338), UI_RESTART);
+	CHECK_EQ(click(c, &s, 510, 450), UI_NONE);
+	CHECK_EQ(click(c, &s, 370, 338), UI_TURN_OFF);
 }
 
 /*
@@ -577,16 +639,18 @@ static void test_settings_prompt(struct scene *c)
 	scene_draw(c, &s, 3);
 	s.menu = true;
 	scene_draw(c, &s, 3);
-	CHECK(click(c, &s, 277, 264) == UI_NONE);               /* Settings... */
+	CHECK(click(c, &s, 500, 206) == UI_NONE);               /* Settings... */
 	scene_draw(c, &s, 3);
 	shot(c, "settings-over-prompt");
-	CHECK(DID(click_launcher(c, &s, 301, 198), UI_LAUNCH_RAM, 0, 256));
-	CHECK(click(c, &s, 301, 238) == (enum ui_action)(UI_SCALE + 2));
+	CHECK(click(c, &s, 80, 190) == UI_NONE);
+	CHECK(DID(click_launcher(c, &s, 387, 175), UI_LAUNCH_RAM, 0, 256));
+	CHECK(click(c, &s, 80, 229) == UI_NONE);
+	CHECK(click(c, &s, 391, 175) == (enum ui_action)(UI_SCALE + 2));
 	l.pending = true;
 	l.ram_mb = 256;
 	scene_draw(c, &s, 3);
 	shot(c, "settings-over-prompt-pending");
-	CHECK(DID(click_launcher(c, &s, 378, 535), UI_LAUNCH_APPLY, 0, 0));
+	CHECK(DID(click_launcher(c, &s, 580, 524), UI_LAUNCH_APPLY_SHUTDOWN, 0, 0));
 }
 
 /*
@@ -606,18 +670,18 @@ static void test_settings_tooltip(struct scene *c)
 		return;
 	}
 	scene_draw(c, &s, 3);
-	ui_mouse_move(c->ui, 277, 264);
+	ui_mouse_move(c->ui, 500, 206);
 	scene_draw(c, &s, 90);
 	shot(c, "tooltip-hover");
-	CHECK(click(c, &s, 277, 264) == UI_NONE);
+	CHECK(click(c, &s, 500, 206) == UI_NONE);
 	scene_draw(c, &s, 90);
 	memcpy(rested, c->rgb, bytes);
 	shot(c, "tooltip-after");
 	/* (Done: back in the menu, from where the pointer goes to Settings and clicks, as passing by) */
-	CHECK(click(c, &s, 126, 519) == UI_NONE);
+	CHECK(click(c, &s, 68, 524) == UI_NONE);
 	scene_draw(c, &s, 3);
 	CHECK(memcmp(rested, c->rgb, bytes) != 0);              /* (it is the menu that's shown) */
-	CHECK(click(c, &s, 277, 264) == UI_NONE);
+	CHECK(click(c, &s, 500, 206) == UI_NONE);
 	scene_draw(c, &s, 90);
 	CHECK(memcmp(rested, c->rgb, bytes) == 0);
 	free(rested);
@@ -636,24 +700,24 @@ static void test_machines_box(struct scene *c)
 	l.machines_edit = true;
 	struct ui_state s = { .launcher = &l };
 	/* (the launcher's pages with the machine's button, as the README shows them) */
-	CHECK(click_launcher(c, &s, 86, 145).action == UI_NONE);
+	CHECK(click_launcher(c, &s, 80, 151).action == UI_NONE);
 	scene_draw(c, &s, 4);
 	shot(c, "docs-launcher-drives");
-	CHECK(click_launcher(c, &s, 163, 145).action == UI_NONE);
+	CHECK(click_launcher(c, &s, 80, 190).action == UI_NONE);
 	scene_draw(c, &s, 4);
 	shot(c, "docs-launcher-settings");
-	CHECK(click_launcher(c, &s, 252, 145).action == UI_NONE);
+	CHECK(click_launcher(c, &s, 80, 229).action == UI_NONE);
 	scene_draw(c, &s, 4);
-	shot(c, "docs-launcher-files");
-	CHECK(click_launcher(c, &s, 330, 145).action == UI_LAUNCH);                              /* Devices (it asks for the USB devices) */
+	shot(c, "docs-launcher-display");
+	CHECK(click_launcher(c, &s, 80, 385).action == UI_LAUNCH);                              /* Devices (it asks for the USB devices) */
 	add_devices(&l);
 	scene_draw(c, &s, 4);
 	shot(c, "docs-launcher-devices");
-	CHECK(click_launcher(c, &s, 252, 145).action == UI_NONE);
-	CHECK(click_launcher(c, &s, 163, 145).action == UI_NONE);
+	CHECK(click_launcher(c, &s, 80, 229).action == UI_NONE);
+	CHECK(click_launcher(c, &s, 80, 190).action == UI_NONE);
 	scene_draw(c, &s, 4);
 	shot(c, "launcher-machines");
-	ui_mouse_move(c->ui, 600, 145);
+	ui_mouse_move(c->ui, 600, 98);
 	scene_draw(c, &s, 2);
 	ui_mouse_button(c->ui, 0, true);
 	scene_draw(c, &s, 2);
@@ -661,17 +725,17 @@ static void test_machines_box(struct scene *c)
 	scene_draw(c, &s, 4);
 	shot(c, "launcher-machines-menu");
 	/* the menu is open: another machine is gone to; the one that's the machine already isn't */
-	struct did did = click_launcher(c, &s, 463, 182);
+	struct did did = click_launcher(c, &s, 520, 137);
 	CHECK(DID(did, UI_LAUNCH_MACHINE_SWITCH, 0, 0) && !strcmp(did.e.text, "Mac OS 8.5"));
 	scene_draw(c, &s, 3);
-	CHECK(click(c, &s, 510, 143) == UI_NONE);
+	CHECK(click(c, &s, 510, 98) == UI_NONE);
 	scene_draw(c, &s, 3);
-	CHECK(click_launcher(c, &s, 463, 164).action == UI_NONE);
+	CHECK(click_launcher(c, &s, 520, 119).action == UI_NONE);
 	scene_draw(c, &s, 3);
 	/* New Machine...: a name typed, and Return */
-	CHECK(click(c, &s, 510, 143) == UI_NONE);
+	CHECK(click(c, &s, 510, 98) == UI_NONE);
 	scene_draw(c, &s, 3);
-	CHECK(click(c, &s, 463, 224) == UI_NONE);
+	CHECK(click(c, &s, 520, 179) == UI_NONE);
 	scene_draw(c, &s, 4);
 	shot(c, "machine-new");
 	type(c, &s, "Fresh");
@@ -679,54 +743,54 @@ static void test_machines_box(struct scene *c)
 	CHECK(DID(did, UI_LAUNCH_MACHINE_NEW, 0, 0) && !strcmp(did.e.text, "Fresh"));
 	scene_draw(c, &s, 3);
 	/* Duplicate...: the name is "NAME copy" to begin with */
-	CHECK(click(c, &s, 510, 143) == UI_NONE);
+	CHECK(click(c, &s, 510, 98) == UI_NONE);
 	scene_draw(c, &s, 3);
-	CHECK(click(c, &s, 463, 242) == UI_NONE);
+	CHECK(click(c, &s, 520, 197) == UI_NONE);
 	scene_draw(c, &s, 4);
 	did = commit(c, &s);
 	CHECK(DID(did, UI_LAUNCH_MACHINE_DUPLICATE, 0, 0) && !strcmp(did.e.text, "Mac OS 9.2.2 copy"));
 	scene_draw(c, &s, 3);
 	/* Rename...: Esc leaves it; again, a name typed over the old one (which is selected) */
-	CHECK(click(c, &s, 510, 143) == UI_NONE);
+	CHECK(click(c, &s, 510, 98) == UI_NONE);
 	scene_draw(c, &s, 3);
-	CHECK(click(c, &s, 463, 260) == UI_NONE);
+	CHECK(click(c, &s, 520, 215) == UI_NONE);
 	scene_draw(c, &s, 4);
 	shot(c, "machine-rename");
 	press(c, &s, UI_KEY_ESCAPE);                                            /* (the field first ...) */
 	press(c, &s, UI_KEY_ESCAPE);                                            /* (... then the box) */
 	CHECK(!ui_wants_keys(c->ui));
 	/* Cancel ends any of the four, with nothing done (it once left the box's OK button with no label, which asserts) */
-	static const struct { int row, cancel; } cancels[] = { { 224, 343 }, { 242, 343 }, { 260, 337 }, { 278, 339 } };
+	static const struct { int row, cancel; } cancels[] = { { 179, 343 }, { 197, 343 }, { 215, 337 }, { 233, 339 } };
 	for (unsigned k = 0; k < 4; k++) {
-		CHECK(click(c, &s, 510, 143) == UI_NONE);
+		CHECK(click(c, &s, 510, 98) == UI_NONE);
 		scene_draw(c, &s, 3);
-		CHECK(click(c, &s, 463, cancels[k].row) == UI_NONE);
+		CHECK(click(c, &s, 520, cancels[k].row) == UI_NONE);
 		scene_draw(c, &s, 4);
 		CHECK(click(c, &s, 364, cancels[k].cancel) == UI_NONE);
 		scene_draw(c, &s, 3);
 		CHECK(!ui_wants_keys(c->ui));
 	}
-	CHECK(click(c, &s, 510, 143) == UI_NONE);
+	CHECK(click(c, &s, 510, 98) == UI_NONE);
 	scene_draw(c, &s, 3);
-	CHECK(click(c, &s, 463, 260) == UI_NONE);
+	CHECK(click(c, &s, 520, 215) == UI_NONE);
 	scene_draw(c, &s, 4);
 	type(c, &s, "Nine");
 	did = commit(c, &s);
 	CHECK(DID(did, UI_LAUNCH_MACHINE_RENAME, 0, 0) && !strcmp(did.e.text, "Nine"));
 	scene_draw(c, &s, 3);
 	/* Delete...: asked, and Return is Delete */
-	CHECK(click(c, &s, 510, 143) == UI_NONE);
+	CHECK(click(c, &s, 510, 98) == UI_NONE);
 	scene_draw(c, &s, 3);
-	CHECK(click(c, &s, 463, 278) == UI_NONE);
+	CHECK(click(c, &s, 520, 233) == UI_NONE);
 	scene_draw(c, &s, 4);
 	shot(c, "machine-delete");
 	did = commit(c, &s);
 	CHECK(DID(did, UI_LAUNCH_MACHINE_DELETE, 0, 0));
 	scene_draw(c, &s, 3);
 	/* no name, no Create: Return does nothing in an empty field */
-	CHECK(click(c, &s, 510, 143) == UI_NONE);
+	CHECK(click(c, &s, 510, 98) == UI_NONE);
 	scene_draw(c, &s, 3);
-	CHECK(click(c, &s, 463, 224) == UI_NONE);
+	CHECK(click(c, &s, 520, 179) == UI_NONE);
 	scene_draw(c, &s, 4);
 	did = commit(c, &s);
 	CHECK(did.action == UI_NONE);
@@ -735,11 +799,11 @@ static void test_machines_box(struct scene *c)
 	/* the only machine can't be deleted */
 	l.machines = 1;
 	scene_draw(c, &s, 3);
-	CHECK(click(c, &s, 510, 143) == UI_NONE);
+	CHECK(click(c, &s, 510, 98) == UI_NONE);
 	scene_draw(c, &s, 3);
 	scene_draw(c, &s, 3);
 	shot(c, "machine-only");
-	CHECK(click(c, &s, 463, 242) == UI_NONE);                       /* (Delete, off: where it is with one machine) */
+	CHECK(click(c, &s, 520, 197) == UI_NONE);                       /* (Delete, off: where it is with one machine) */
 	scene_draw(c, &s, 4);
 	CHECK(!ui_wants_keys(c->ui));                                   /* (nothing was asked) */
 	/* in a run, they're not changed: there's only the name (and not even that, with the one) */
@@ -752,7 +816,7 @@ static void test_machines_box(struct scene *c)
 	scene_draw(c, &s, 2);
 }
 
-/* The Devices page in Settings (a run): the same, and it lists the host's devices again each time Settings is opened on it */
+/* USB & Serial lists the host's devices again each time Settings opens on it. */
 static void test_devices_in_run(struct scene *c)
 {
 	struct ui_launcher l;
@@ -761,32 +825,34 @@ static void test_devices_in_run(struct scene *c)
 	l.machines_edit = false;                                /* (the machine isn't chosen in a run) */
 	struct ui_state s = { .menu = true, .status_bar = UI_STATUS_BAR_HEIGHT, .settings = &l, .scale_auto = 2 };
 	scene_draw(c, &s, 4);
-	CHECK(click(c, &s, 277, 264) == UI_NONE);               /* Settings... */
+	CHECK(click(c, &s, 500, 206) == UI_NONE);               /* Settings... */
 	scene_draw(c, &s, 3);
-	struct did did = click_launcher(c, &s, 318, 166);       /* Devices */
+	struct did did = click_launcher(c, &s, 80, 385);       /* Devices */
 	CHECK(did.action == UI_LAUNCH && did.e.what == UI_LAUNCH_USB_REFRESH);
 	scene_draw(c, &s, 4);
 	shot(c, "settings-devices");
+	CHECK(click(c, &s, 80, 346) == UI_NONE);
 	/* Add... over Settings: the box in front, Esc closes it */
-	did = click_launcher(c, &s, 574, 199);
+	did = click_launcher(c, &s, 608, 216);
 	CHECK(did.action == UI_NONE);
 	scene_draw(c, &s, 4);
 	CHECK(ui_wants_keys(c->ui));
 	shot(c, "settings-forward-dialog");
 	press(c, &s, UI_KEY_ESCAPE);
-	CHECK(!ui_wants_keys(c->ui));
+	CHECK(ui_wants_keys(c->ui));     /* Settings is still open */
 	/* ... the box adds a port as it does in the launcher */
-	CHECK(click_launcher(c, &s, 574, 199).action == UI_NONE);
+	CHECK(click_launcher(c, &s, 608, 216).action == UI_NONE);
 	scene_draw(c, &s, 4);
 	did = commit(c, &s);
 	CHECK(DID(did, UI_LAUNCH_FORWARD_ADD, 0, 0) && !strcmp(did.e.text, "tcp 8080 80"));
 	scene_draw(c, &s, 3);
+	CHECK(DID(click_launcher(c, &s, 80, 385), UI_LAUNCH_USB_REFRESH, 0, 0));
 	/* Done and Settings... again: the page is there, and lists the devices again as it comes up */
-	CHECK(click(c, &s, 126, 519) == UI_NONE);
+	CHECK(click(c, &s, 68, 524) == UI_NONE);
 	scene_draw(c, &s, 3);
-	CHECK(click(c, &s, 277, 136) == UI_RESUME);             /* (Done closed Settings) */
+	CHECK(click(c, &s, 200, 206) == UI_RESUME);             /* (Done closed Settings) */
 	scene_draw(c, &s, 3);
-	did = click_launcher(c, &s, 277, 264);
+	did = click_launcher(c, &s, 500, 206);
 	CHECK(did.action == UI_LAUNCH && did.e.what == UI_LAUNCH_USB_REFRESH);
 }
 
@@ -804,7 +870,7 @@ static void test_about_box(struct scene *c)
 	scene_draw(c, &s, 4);
 	shot(c, "menu-about-button");
 	CHECK(!ui_wants_keys(c->ui));
-	CHECK(click(c, &s, 277, 290) == UI_NONE);                               /* About Blue... (below Settings...) */
+	CHECK(click(c, &s, 200, 352) == UI_NONE);                               /* About Blue... */
 	scene_draw(c, &s, 4);
 	shot(c, "menu-about");
 	CHECK(ui_wants_keys(c->ui));
@@ -816,30 +882,30 @@ static void test_about_box(struct scene *c)
 	l.machines = 1;
 	struct ui_state launcher = { .launcher = &l };
 	scene_draw(c, &launcher, 4);
-	CHECK(click(c, &launcher, 350, 531) == UI_NONE);                        /* About Blue... */
+	CHECK(click(c, &launcher, 350, 524) == UI_NONE);                        /* About Blue... */
 	scene_draw(c, &launcher, 4);
 	shot(c, "about");
 	CHECK(ui_wants_keys(c->ui));
 	press(c, &launcher, UI_KEY_ESCAPE);
 	CHECK(!ui_wants_keys(c->ui));
-	CHECK(click(c, &launcher, 350, 531) == UI_NONE);
+	CHECK(click(c, &launcher, 350, 524) == UI_NONE);
 	scene_draw(c, &launcher, 4);
 	CHECK(ui_wants_keys(c->ui));
-	struct did quit = click_launcher(c, &launcher, 126, 531);               /* (the launcher is dimmed behind it: and stays there) */
+	struct did quit = click_launcher(c, &launcher, 62, 524);               /* (the launcher is dimmed behind it: and stays there) */
 	CHECK(quit.action == UI_NONE);
 	scene_draw(c, &launcher, 3);
-	CHECK(click(c, &launcher, 493, 443) == UI_NONE);                        /* OK */
+	CHECK(click(c, &launcher, 493, 388) == UI_NONE);                        /* OK */
 	scene_draw(c, &launcher, 3);
 	CHECK(!ui_wants_keys(c->ui));
 	/* Return is OK */
-	CHECK(click(c, &launcher, 350, 531) == UI_NONE);
+	CHECK(click(c, &launcher, 350, 524) == UI_NONE);
 	scene_draw(c, &launcher, 4);
 	press(c, &launcher, UI_KEY_ENTER);
 	CHECK(!ui_wants_keys(c->ui));
-	CHECK(DID(click_launcher(c, &launcher, 574, 531), UI_LAUNCH_START, 0, 0));      /* (and the launcher works again) */
+	CHECK(DID(click_launcher(c, &launcher, 628, 524), UI_LAUNCH_START, 0, 0));      /* (and the launcher works again) */
 }
 
-/* ---- the Devices page ---- */
+/* ---- Network, Modem and USB & Serial ---- */
 
 static void test_devices_box(struct scene *c)
 {
@@ -847,12 +913,15 @@ static void test_devices_box(struct scene *c)
 	devices_launcher(&l);
 	struct ui_state s = { .launcher = &l };
 	scene_draw(c, &s, 4);
-	struct did did = click_launcher(c, &s, 330, 145);
+	struct did did = click_launcher(c, &s, 80, 385);
 	CHECK(did.action == UI_LAUNCH && did.e.what == UI_LAUNCH_USB_REFRESH);               /* (the page asks for the host's devices) */
 	scene_draw(c, &s, 4);
 	shot(c, "launcher-devices");
+	CHECK(click(c, &s, 80, 346) == UI_NONE);
+	scene_draw(c, &s, 4);
+	shot(c, "launcher-network");
 	/* Add...: the box over the page, Add as it is, the Return that does it too, Cancel and Esc */
-	CHECK(click_launcher(c, &s, 574, 178).action == UI_NONE);
+	CHECK(click_launcher(c, &s, 608, 216).action == UI_NONE);
 	scene_draw(c, &s, 4);
 	shot(c, "forward-dialog");
 	CHECK(ui_wants_keys(c->ui));
@@ -860,21 +929,21 @@ static void test_devices_box(struct scene *c)
 	CHECK(DID(did, UI_LAUNCH_FORWARD_ADD, 0, 0) && !strcmp(did.e.text, "tcp 8080 80"));
 	scene_draw(c, &s, 3);
 	CHECK(!ui_wants_keys(c->ui));
-	CHECK(click_launcher(c, &s, 574, 178).action == UI_NONE);
+	CHECK(click_launcher(c, &s, 608, 216).action == UI_NONE);
 	scene_draw(c, &s, 4);
 	did = commit(c, &s);
 	CHECK(DID(did, UI_LAUNCH_FORWARD_ADD, 0, 0) && !strcmp(did.e.text, "tcp 8080 80"));
-	CHECK(click_launcher(c, &s, 574, 178).action == UI_NONE);
+	CHECK(click_launcher(c, &s, 608, 216).action == UI_NONE);
 	scene_draw(c, &s, 4);
 	CHECK(click_launcher(c, &s, 400, 399).action == UI_NONE);                               /* Cancel */
 	scene_draw(c, &s, 3);
 	CHECK(!ui_wants_keys(c->ui));
-	CHECK(click_launcher(c, &s, 574, 178).action == UI_NONE);
+	CHECK(click_launcher(c, &s, 608, 216).action == UI_NONE);
 	scene_draw(c, &s, 4);
 	press(c, &s, UI_KEY_ESCAPE);                                                            /* (the box, which has no field) */
 	CHECK(!ui_wants_keys(c->ui));
 	/* ... UDP, other ports (typed over the others'), for every computer */
-	CHECK(click_launcher(c, &s, 574, 178).action == UI_NONE);
+	CHECK(click_launcher(c, &s, 608, 216).action == UI_NONE);
 	scene_draw(c, &s, 4);
 	CHECK(click_launcher(c, &s, 370, 276).action == UI_NONE);                               /* UDP */
 	CHECK(click_launcher(c, &s, 380, 310).action == UI_NONE);
@@ -901,7 +970,7 @@ static void test_devices_box(struct scene *c)
 	CHECK(DID(did, UI_LAUNCH_FORWARD_ADD, 0, 0) && !strcmp(did.e.text, "udp 0.0.0.0:9000 90"));
 	scene_draw(c, &s, 3);
 	/* a port that isn't one can't be added: letters are typed but the button stays off */
-	CHECK(click_launcher(c, &s, 574, 178).action == UI_NONE);
+	CHECK(click_launcher(c, &s, 608, 216).action == UI_NONE);
 	scene_draw(c, &s, 4);
 	CHECK(click_launcher(c, &s, 380, 310).action == UI_NONE);
 	scene_draw(c, &s, 2);
@@ -914,89 +983,92 @@ static void test_devices_box(struct scene *c)
 	CHECK(!ui_wants_keys(c->ui));
 
 	/* the list: a port taken away by its Remove (the buttons of its row) */
-	did = click_launcher(c, &s, 581, 205);
+	did = click_launcher(c, &s, 615, 241);
 	CHECK(DID(did, UI_LAUNCH_FORWARD_REMOVE, 0, 0));
-	did = click_launcher(c, &s, 581, 226);
+	did = click_launcher(c, &s, 615, 262);
 	CHECK(DID(did, UI_LAUNCH_FORWARD_REMOVE, 1, 0));
+	CHECK(click(c, &s, 80, 424) == UI_NONE);
 	/* the modem's address: typed after what's there, Return says it, leaving the field does too */
-	CHECK(click_launcher(c, &s, 400, 245).action == UI_NONE);
+	CHECK(click_launcher(c, &s, 400, 304).action == UI_NONE);
 	scene_draw(c, &s, 2);
 	press(c, &s, UI_KEY_END);
 	type(c, &s, "5");
 	did = commit(c, &s);
 	CHECK(DID(did, UI_LAUNCH_MODEM_LISTEN, 0, 0) && !strcmp(did.e.text, "23235"));
 	scene_draw(c, &s, 3);
+	CHECK(DID(click_launcher(c, &s, 80, 385), UI_LAUNCH_USB_REFRESH, 0, 0));
 	/* the Mac's serial port: a device typed, or one chosen from what the host has */
 	snprintf(l.serial_name[0], sizeof l.serial_name[0], "/dev/cu.usbserial-1410");
 	snprintf(l.serial_name[1], sizeof l.serial_name[1], "/dev/cu.Keyspan-2");
 	l.serials = 2;
 	scene_draw(c, &s, 3);
-	CHECK(click_launcher(c, &s, 400, 271).action == UI_NONE);
+	CHECK(click_launcher(c, &s, 400, 329).action == UI_NONE);
 	scene_draw(c, &s, 2);
 	press(c, &s, UI_KEY_END);
 	type(c, &s, "2");
 	did = commit(c, &s);
 	CHECK(DID(did, UI_LAUNCH_SERIAL, 0, 0) && !strcmp(did.e.text, "/dev/cu.usbserial-14102"));
 	scene_draw(c, &s, 3);
-	CHECK(click_launcher(c, &s, 574, 271).action == UI_NONE);               /* (Choose...) */
+	CHECK(click_launcher(c, &s, 610, 329).action == UI_NONE);               /* (Choose...) */
 	scene_draw(c, &s, 4);
 	shot(c, "launcher-devices-serial");
-	did = click_launcher(c, &s, 400, 310);                                  /* (a pseudo-terminal) */
+	did = click_launcher(c, &s, 500, 367);                                  /* (a pseudo-terminal) */
 	CHECK(DID(did, UI_LAUNCH_SERIAL, 0, 0) && !strcmp(did.e.text, "pty"));
 	scene_draw(c, &s, 3);
-	CHECK(click_launcher(c, &s, 574, 271).action == UI_NONE);
+	CHECK(click_launcher(c, &s, 610, 329).action == UI_NONE);
 	scene_draw(c, &s, 4);
-	did = click_launcher(c, &s, 400, 328);                                  /* (a device of the host's) */
+	did = click_launcher(c, &s, 500, 385);                                  /* (a device of the host's) */
 	CHECK(DID(did, UI_LAUNCH_SERIAL, 0, 0) && !strcmp(did.e.text, "/dev/cu.usbserial-1410"));
 	scene_draw(c, &s, 3);
-	CHECK(click_launcher(c, &s, 574, 271).action == UI_NONE);
+	CHECK(click_launcher(c, &s, 610, 329).action == UI_NONE);
 	scene_draw(c, &s, 4);
-	did = click_launcher(c, &s, 400, 292);                                  /* (none) */
+	did = click_launcher(c, &s, 500, 349);                                  /* (none) */
 	CHECK(DID(did, UI_LAUNCH_SERIAL, 0, 0) && !strcmp(did.e.text, ""));
 	scene_draw(c, &s, 3);
 	/* the machine has another: the field follows it, and the list ticks it */
 	snprintf(l.serial, sizeof l.serial, "/dev/cu.Keyspan-2");
 	scene_draw(c, &s, 4);
-	CHECK(click_launcher(c, &s, 574, 271).action == UI_NONE);
+	CHECK(click_launcher(c, &s, 610, 329).action == UI_NONE);
 	scene_draw(c, &s, 4);
 	shot(c, "launcher-devices-serial-set");
 	press(c, &s, UI_KEY_ESCAPE);
 	scene_draw(c, &s, 3);
 	snprintf(l.serial, sizeof l.serial, "/dev/cu.usbserial-1410");
 	/* USB: Refresh, a device ticked or not by clicking its row, one that can't be, and one that's gone */
-	did = click_launcher(c, &s, 574, 311);
+	did = click_launcher(c, &s, 610, 175);
 	CHECK(DID(did, UI_LAUNCH_USB_REFRESH, 0, 0));
-	did = click_launcher(c, &s, 200, 336);
+	did = click_launcher(c, &s, 200, 200);
 	CHECK(DID(did, UI_LAUNCH_USB_SET, 0, 0) && !strcmp(did.e.text, "046d:c077"));            /* (it was ticked: off) */
-	did = click_launcher(c, &s, 200, 354);
+	did = click_launcher(c, &s, 200, 218);
 	CHECK(DID(did, UI_LAUNCH_USB_SET, 0, 1) && !strcmp(did.e.text, "0781:5581"));
-	did = click_launcher(c, &s, 200, 372);
-	CHECK(did.action == UI_NONE);                                                           /* (too fast: it can't be) */
-	did = click_launcher(c, &s, 100, 390);
+	did = click_launcher(c, &s, 200, 236);
+	CHECK(did.action == UI_NONE);                                                           /* (no free port) */
+	did = click_launcher(c, &s, 200, 254);
 	CHECK(DID(did, UI_LAUNCH_USB_SET, 0, 0) && !strcmp(did.e.text, "05ac:0221"));
 	/* a device that's ticked can be unticked when two are chosen (the others can't be ticked, and say why) */
 	l.usb[1].why_not[0] = '\0';
 	snprintf(l.usb[2].why_not, sizeof l.usb[2].why_not, "The Mac has two USB ports, and two devices are chosen already");
 	scene_draw(c, &s, 4);
-	CHECK(click_launcher(c, &s, 200, 372).action == UI_NONE);
+	CHECK(click_launcher(c, &s, 200, 236).action == UI_NONE);
 	/* none: it says why, or that there are none */
 	l.usbs = 0;
 	snprintf(l.usb_why, sizeof l.usb_why, "libusb-1.0 isn't installed");
 	scene_draw(c, &s, 4);
 	shot(c, "launcher-devices-no-usb");
 	/* the network off or without libslirp is said in red; no ports forwarded says none */
+	CHECK(click(c, &s, 80, 346) == UI_NONE);
 	l.forwards = 0;
 	l.net_problem = true;
 	snprintf(l.net_info, sizeof l.net_info, "The network is off for this Mac (Settings): nothing is behind its Ethernet.");
 	scene_draw(c, &s, 4);
 	shot(c, "launcher-devices-none");
 	/* the page asks for the devices once as it comes up, and again when it's come up after another page */
-	CHECK(click_launcher(c, &s, 86, 145).action == UI_NONE);                                /* Drives */
+	CHECK(click_launcher(c, &s, 80, 151).action == UI_NONE);                                /* Drives */
 	scene_draw(c, &s, 3);
-	did = click_launcher(c, &s, 330, 145);
+	did = click_launcher(c, &s, 80, 385);
 	CHECK(did.action == UI_LAUNCH && did.e.what == UI_LAUNCH_USB_REFRESH);
 	scene_draw(c, &s, 3);
-	CHECK(click_launcher(c, &s, 86, 145).action == UI_NONE);
+	CHECK(click_launcher(c, &s, 80, 151).action == UI_NONE);
 }
 
 /* ---- the file browser, over the launcher ---- */
@@ -1095,7 +1167,7 @@ static void test_browser_box(struct scene *c)
 		ui_mouse_move(c->ui, 5, 5);
 		scene_draw(c, &s, 90);
 		memcpy(calm, c->rgb, bytes);
-		ui_mouse_move(c->ui, 574, 531);
+		ui_mouse_move(c->ui, 628, 524);
 		scene_draw(c, &s, 90);
 		CHECK(memcmp(calm, c->rgb, bytes) == 0);
 		ui_mouse_move(c->ui, 5, 5);
@@ -1103,8 +1175,8 @@ static void test_browser_box(struct scene *c)
 		free(calm);
 	}
 	/* a click on the launcher behind (dimmed) neither does anything nor brings it up over the browser */
-	CHECK(click_launcher(c, &s, 126, 531).action == UI_NONE);
-	CHECK(click_launcher(c, &s, 574, 531).action == UI_NONE);
+	CHECK(click_launcher(c, &s, 62, 524).action == UI_NONE);
+	CHECK(click_launcher(c, &s, 628, 524).action == UI_NONE);
 	scene_draw(c, &s, 3);
 	CHECK(click(c, &s, 300, 233) == UI_NONE && b->selected == 2);
 	scene_draw(c, &s, 2);
@@ -1334,51 +1406,53 @@ static void test_menu_scroll(struct scene *c)
 {
 	struct ui_state s = { .menu = true, .status_bar = UI_STATUS_BAR_HEIGHT, .scale_auto = 2, .has_right_click = true,
 			      .right_click = true };
+	struct ui_drives drives = { .count = 3 };
+	s.drives = &drives;
 	scene_draw(c, &s, 4);
 	shot(c, "menu-scroll");
 	const int start = bar_thumb(c);
 	CHECK_EQ(start, 38);                                    /* (at the top of what's in the box) */
-	CHECK(grey(c, 512, 30) == 0 && grey(c, 512, 100) == 0 && grey(c, 527, 100) == 0);       /* (its lines) */
+	CHECK(grey(c, 544, 30) == 0 && grey(c, 544, 100) == 0 && grey(c, 559, 100) == 0);       /* (its lines) */
 
 	/* an arrow scrolls a line, and its opposite undoes that; at the top, the up arrow does nothing */
-	CHECK(click(c, &s, 520, 30) == UI_NONE);
+	CHECK(click(c, &s, 552, 30) == UI_NONE);
 	CHECK_EQ(bar_thumb(c), start);
-	CHECK(click(c, &s, 520, 289) == UI_NONE);
+	CHECK(click(c, &s, 552, 289) == UI_NONE);
 	const int line = bar_thumb(c);
 	CHECK(line > start + 8 && line < start + 18);
 	shot(c, "menu-scroll-line");
-	CHECK(click(c, &s, 520, 30) == UI_NONE);
+	CHECK(click(c, &s, 552, 30) == UI_NONE);
 	CHECK_EQ(bar_thumb(c), start);
 
 	/* held, an arrow goes on (one line, then after a pause a line each time the key repeats) */
-	hold(c, &s, 520, 289, 40);
+	hold(c, &s, 552, 289, 40);
 	CHECK(bar_thumb(c) > line + 20);
-	hold(c, &s, 520, 289, 120);
+	hold(c, &s, 552, 289, 120);
 	const int end = bar_thumb(c);
 	CHECK(end > 100);                                       /* (the end: the thumb's against the arrow) */
 	shot(c, "menu-scroll-end");
-	CHECK(click(c, &s, 520, 289) == UI_NONE);
+	CHECK(click(c, &s, 552, 289) == UI_NONE);
 	CHECK_EQ(bar_thumb(c), end);                            /* (no further) */
 
 	/* the trough above the thumb is a page up, and below it a page down; both go as far as they can here */
-	CHECK(click(c, &s, 520, 60) == UI_NONE);
+	CHECK(click(c, &s, 552, 60) == UI_NONE);
 	CHECK_EQ(bar_thumb(c), start);
-	CHECK(click(c, &s, 520, 270) == UI_NONE);
+	CHECK(click(c, &s, 552, 270) == UI_NONE);
 	CHECK_EQ(bar_thumb(c), end);
 
 	/* the thumb follows the pointer, and goes with it as far as it's moved */
 	const int grab = end + 20;
-	ui_mouse_move(c->ui, 520, (float)grab);
+	ui_mouse_move(c->ui, 552, (float)grab);
 	scene_draw(c, &s, 2);
 	ui_mouse_button(c->ui, 0, true);
 	scene_draw(c, &s, 2);
-	ui_mouse_move(c->ui, 520, (float)(grab - 40));
+	ui_mouse_move(c->ui, 552, (float)(grab - 40));
 	scene_draw(c, &s, 3);
 	CHECK_EQ(bar_thumb(c), end - 40);
 	ui_mouse_move(c->ui, 200, (float)(grab - 40));          /* (off the bar, it's still held) */
 	scene_draw(c, &s, 3);
 	CHECK_EQ(bar_thumb(c), end - 40);
-	ui_mouse_move(c->ui, 520, (float)(grab - 1000));        /* (and no further than the top) */
+	ui_mouse_move(c->ui, 552, (float)(grab - 1000));        /* (and no further than the top) */
 	scene_draw(c, &s, 3);
 	CHECK_EQ(bar_thumb(c), start);
 	ui_mouse_button(c->ui, 0, false);
@@ -1394,17 +1468,21 @@ static void test_menu_scroll(struct scene *c)
 	scene_draw(c, &s, 6);
 	CHECK_EQ(bar_thumb(c), start);
 
-	/* the About box, over the menu, is a box like it: taller than this window, it has a bar of its own (the menu's isn't used) */
-	CHECK(click(c, &s, 277, 170) == UI_NONE);               /* About Blue... */
+	/* About fits even here. The menu behind it ignores clicks on its scroll bar. */
+	ui_mouse_wheel(c->ui, 0, -30);
+	scene_draw(c, &s, 6);
+	CHECK(click(c, &s, 150, 220) == UI_NONE);
 	scene_draw(c, &s, 4);
 	CHECK(ui_wants_keys(c->ui));
-	CHECK_EQ(bar_thumb(c), start);
+	CHECK(grey(c, 114, 60) == 0 && grey(c, 525, 240) == 0);   /* the About box's frame */
 	shot(c, "menu-scroll-about");
-	CHECK(click(c, &s, 520, 289) == UI_NONE);
-	CHECK(bar_thumb(c) > start + 8);
+	CHECK(click(c, &s, 552, 30) == UI_NONE);
 	press(c, &s, UI_KEY_ESCAPE);
 	CHECK(!ui_wants_keys(c->ui));
-	CHECK_EQ(bar_thumb(c), start);                          /* (the menu, as it was) */
+	CHECK_EQ(bar_thumb(c), end);    /* read the thumb once it's no longer dimmed */
+	ui_mouse_move(c->ui, 320, 150);
+	ui_mouse_wheel(c->ui, 0, 30);
+	scene_draw(c, &s, 6);
 
 	/* the keyboard goes down the menu, which scrolls to keep what it's on in sight (under the title bar and above the frame) */
 	for (unsigned k = 0; k < 14; k++)
@@ -1431,7 +1509,7 @@ static void test_settings_scroll(struct scene *c)
 	l.running = true;
 	struct ui_state s = { .menu = true, .settings = &l, .scale_auto = 2 };
 	scene_draw(c, &s, 4);
-	CHECK(click(c, &s, 277, 166) == UI_NONE);               /* Settings... */
+	CHECK(click(c, &s, 490, 56) == UI_NONE);               /* Settings... */
 	scene_draw(c, &s, 4);
 	shot(c, "settings-scroll");
 	const int start = bar_thumb(c);
@@ -1440,10 +1518,30 @@ static void test_settings_scroll(struct scene *c)
 	ui_mouse_wheel(c->ui, 0, -60);
 	scene_draw(c, &s, 6);
 	shot(c, "settings-scroll-end");
-	CHECK(bar_thumb(c) > 100);
+	CHECK_EQ(bar_thumb(c), start);    /* the options pane scrolled, leaving the sidebar in place */
+	ui_mouse_move(c->ui, 90, 150);
+	scene_draw(c, &s, 40);
+	ui_mouse_wheel(c->ui, 0, -60);
+	scene_draw(c, &s, 6);
+	CHECK(bar_thumb(c) > start + 30);
 	CHECK(click(c, &s, 96, 274) == UI_NONE);                /* Done, below what the window shows: back to the menu */
 	scene_draw(c, &s, 4);
-	CHECK_EQ(box_right(c), 527);
+	CHECK_EQ(box_right(c), 559);
+}
+
+static void test_compact_launcher(struct scene *c)
+{
+	struct ui_launcher l;
+	devices_launcher(&l);
+	struct ui_state s = { .launcher = &l };
+	struct ui_rect box;
+	scene_draw(c, &s, 4);
+	CHECK(ui_bounds(c->ui, &box) && box.x >= 0 && box.x + box.w <= c->w);
+	shot(c, "launcher-compact");
+	CHECK(click(c, &s, box.x + 30, box.y + 114) == UI_NONE);   /* startup icon */
+	scene_draw(c, &s, 3);
+	shot(c, "launcher-compact-startup");
+	CHECK(DID(click_launcher(c, &s, box.x + 80, box.y + 144), UI_LAUNCH_SWITCH, UI_SWITCH_NVRAM, 0));
 }
 
 void test_ui(void)
@@ -1461,6 +1559,9 @@ void test_ui(void)
 		test_menu_scroll(&c);
 		test_settings_scroll(&c);
 	}
+	scene_close(&c);
+	if (scene_open(&c, 512, 384, 1))
+		test_compact_launcher(&c);
 	scene_close(&c);
 	/* (BLUE_TEST_UI_PIXELS=2: the launcher's pictures for high-density displays, as the README's) */
 	const char *density = getenv("BLUE_TEST_UI_PIXELS");

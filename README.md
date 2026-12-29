@@ -185,14 +185,20 @@ You can also build Blue yourself: see
 
 If you double-click Blue.app or an AppImage, Blue opens its launcher: a
 window for choosing the Mac to start. (`blue launch` opens it from a
-terminal.)
+terminal.) Choose a Mac at the top right, then select a category on the
+left. You can also use the arrow keys to change categories and Tab to
+reach the controls.
 
 <p align="center">
-  <img src="docs/images/launcher.png" width="560" alt="Blue's launcher: the Mac's drives (a disk, a CD and an empty CD-ROM drive), its floppy disks and shared folder, the Mac's name with its menu, and what the Mac starts up from, with Quit, About Blue and Start buttons">
+  <img src="docs/images/launcher.png" width="680" alt="Blue's launcher: the Mac's drives (a disk, a CD and an empty CD-ROM drive), its floppy disks and shared folder, the Mac's name with its menu, and what the Mac starts up from, with Quit, About Blue and Start buttons">
 </p>
 
-- **Drives** is the Mac's disks and CDs, in the order Mac OS looks for one
-  to start up from. Add Disk... and Add CD... choose an image (or drop
+- **Drives** lists the Mac's disks and CDs. Use the **up and down arrows**
+  beside a drive to change the startup order. Blue checks the drive chosen
+  in Mac OS's Startup Disk control panel first, then tries the list from
+  the top. The line above Start shows which drive Blue will use. In a
+  running Mac the order changes after restart.
+  Add Disk... and Add CD... choose an image (or drop
   images, floppies and folders on the window, and Blue tells which is
   which), Empty CD-ROM Drive adds a drive to put a disc in later, and New
   Disk... makes an empty disk image, from 500 MB to 128 GB, to install Mac
@@ -200,21 +206,20 @@ terminal.)
   its two formats). A disk's Resize... makes its image bigger. Below are
   the floppy disks, and a folder to share with Mac OS as a disk (see
   [The shared folder](#the-shared-folder)).
-- **Settings** is the Mac's memory, the window's scale, seamless mode and
-  status bar, the network and the modem, sound, 3D drawn by your graphics card,
-  and whether Mac OS's own settings are kept between runs (its NVRAM, in a
-  file beside Blue's settings). Two are the same for every Mac, and not
-  the machine's: **Right button as a Control-click** (beside Status bar) and
-  **Sound input from the microphone** (beside Sound), which are also in Blue's
-  menu (F12).
-- **Files** is the three files a Mac can have besides its drives, each a
-  path you can type or choose and clear: a ROM file to start from instead of
-  the startup disk's, the file Mac OS's own settings are kept in, and the
-  modem's phone book.
-- **Devices** is how the Mac meets your computer's network and USB: the
-  ports of your computer forwarded to the Mac, so that Mac OS can serve; the
-  port its modem answers calls on; and the USB devices it connects when it
-  starts. See [Devices](#devices), below.
+- **Mac & Startup** sets memory, automatic startup and whether Mac OS
+  remembers its settings. Open **Advanced** to choose a startup ROM or
+  change where the Mac keeps its settings (NVRAM).
+- **Display** sets the scale, status bar and 3D acceleration. Choose the
+  normal Mac desktop, [Seamless](#seamless-mode) for Mac OS windows on
+  your desktop, or Reverse seamless (alpha) for host windows in Mac OS.
+- **Sound** controls playback and microphone input.
+- **Input** sets what a right click does. While the Mac runs you can also
+  capture the mouse and change [controller mappings](#game-controllers).
+- **Network** shows connection details and lets you forward ports.
+- **USB & Serial** chooses which USB devices connect at startup and where
+  the Mac's serial port connects.
+- **Modem** holds the internal modem switch, phone book and incoming call
+  settings. See [Devices](#devices) for details on the last three pages.
 
 The launcher says what the Mac would start up from, or why it can't (no
 drive has a Mac OS ROM file in its System Folder, or an image isn't where
@@ -222,7 +227,7 @@ it was, shown in red), and Start starts it. What you choose is kept in
 [Blue's settings file](#keeping-your-settings) as you choose it, so Blue
 opens with the same Mac next time, and `blue boot` with no options starts it
 too (see [Starting the same machine each time](#starting-the-same-machine-each-time)).
-With **Start this Mac as Blue opens** ticked on the Settings page, Blue
+With **Start this Mac as Blue opens** ticked in **Mac & Startup**, Blue
 starts that Mac straight away next time, without the launcher (unless it
 can't start, when the launcher opens and says why); untick it in Settings
 while the Mac runs.
@@ -232,7 +237,7 @@ while the Mac runs.
 #### Devices
 
 <p align="center">
-  <img src="docs/images/launcher-devices.png" width="560" alt="The launcher's Devices page: ports forwarded to the Mac (TCP 8080 and UDP 5000), the port the modem answers calls on, the serial device the Mac's serial port is on, the computer's USB devices with two ticked to connect at startup, and how the Mac's network is">
+  <img src="docs/images/launcher-devices.png" width="680" alt="USB & Serial: two devices checked for startup and a serial adapter selected">
 </p>
 
 - **Ports forwarded to the Mac:** **Add...** asks for TCP or UDP, a port of your
@@ -240,7 +245,7 @@ while the Mac runs.
   running in Mac OS from your browser), and whether other computers may connect,
   or only this one (it's only this one, unless you say). Each is kept with the Mac,
   and in a Mac that's running takes effect at once (see [Networking](#networking)).
-- **Modem answers calls on:** a port, or `ADDRESS:PORT`, for the modem to ring on
+- **Modem > Incoming calls on:** a port, or `ADDRESS:PORT`, for the modem to ring on
   when something connects to it (see [The modem](#the-modem)); kept with the Mac,
   it takes effect when the Mac starts.
 - **Serial port on:** a serial device of your computer's, or `pty`, for the Mac's
@@ -252,8 +257,8 @@ while the Mac runs.
   ticked and isn't plugged in now stays in the list, by its name. Refresh lists
   them again. In a Mac that's running, ticking one connects it, and unticking it
   lets it go, at once (see [USB devices](#usb-devices)).
-- **The network** is said in words beneath: the Mac's address, and where your
-  computer and DNS are to it, with, in a running Mac, how much has gone through.
+- **Network** shows the Mac's address, gateway, DNS and, during a run, how
+  much traffic has passed through.
 
 #### Several Macs
 
@@ -269,7 +274,7 @@ name (see [Starting the same machine each time](#starting-the-same-machine-each-
 
 #### Choosing files
 
-Add Disk..., Add CD..., Choose... (a folder to share, or one of the Files),
+Add Disk..., Add CD..., Choose... (a folder to share, or a settings file),
 New Disk... and a drive's Insert... in Blue's menu open Blue's own file
 browser, in the window, so that choosing a file is the same on a Mac and on
 Linux, with no other program to install.
@@ -549,11 +554,12 @@ in its terminal (Control-C) still stops it at once.
 ### Blue's menu (F12)
 
 <p align="center">
-  <img src="docs/images/menu.png" width="330" alt="Blue's menu: Resume, Restart, Shut down, Turn off, Settings, About Blue, Install Guest Tools, the floppy and CD-ROM drives with Eject and Insert buttons, Screenshot, Fullscreen, Seamless mode, Scale, Status bar, Capture the mouse and Right button as a Control-click">
+  <img src="docs/images/menu.png" width="480" alt="Blue's pause menu, with Resume, Screenshot and Settings at the top, display and device controls in the middle and power controls below">
 </p>
 
 Press **F12** to open Blue's menu. The Mac pauses while the menu is open;
-F12 or Esc closes it again.
+F12 resumes the Mac. Esc backs out of a dialog or submenu, then resumes
+the Mac from the main menu.
 
 In a window too short for the whole menu, it scrolls: a scroll bar, as Mac OS
 8's, appears down its right edge (its arrows scroll a line, the trough a page,
@@ -562,22 +568,16 @@ scroll it too. A menu that fits has no scroll bar, and the same goes for
 every other box of Blue's that is taller than the window, such as Settings.
 
 - **Resume** closes the menu.
-- **Restart** restarts the Mac at once, like its reset button: anything
-  unsaved in Mac OS is lost.
-- **Shut down…** presses the Mac's power key, so Mac OS asks whether to
-  shut down, and does it properly if you say so.
-- **Turn off** turns the Mac off at once, like its power switch, for a Mac
-  that has stopped responding. NVRAM is kept.
 - **Settings…** opens the [launcher's pages](#opening-blue-from-the-desktop)
   for the Mac that's running, to change its drives, memory, files and the rest
   (see [Changing the Mac's settings](#changing-the-macs-settings)).
-- **About Blue…** says which version this is, and what it is.
+- **About Blue…** shows the version, website, source, licence and credits.
 - **Install Guest Tools…** offers the [guest tools](#the-guest-tools)
   again, whenever there's something to install.
 - **The drives:** each floppy and CD-ROM drive shows what's in it, with
   **Eject** and **Insert…** buttons (see
   [Disks, CDs and floppies](#disks-cds-and-floppies)).
-- **Refresh "Folder"** brings changes across with the
+- **Refresh Folder** brings changes across with the
   [shared folder](#the-shared-folder) now: Mac OS puts its disk away, what
   Mac OS changed goes to your folder, and the disk comes back with what's
   in your folder. The menu says when the folder has changed on your
@@ -591,23 +591,20 @@ every other box of Blue's that is taller than the window, such as Settings.
   shows the Mac's desktop and icons in place.
 - **Scale** sets how big the Mac's pixels are (see
   [Screen size and scale](#screen-size-and-scale)).
-- **Status bar** shows or hides the status bar.
 - **Capture the mouse** sets whether the mouse is captured while Mac OS
   hides its pointer, as games do (see [Keyboard and mouse](#keyboard-and-mouse)).
-- **Right button as a Control-click** sets whether your right mouse button
-  (or a trackpad's two-finger click) is a Control-click, for contextual menus,
-  or the Mac's second button, for games that use one (see
-  [Keyboard and mouse](#keyboard-and-mouse)). Blue remembers the choice.
-- **Controllers** lists the game controllers connected, and which mapping
-  they follow; its checkbox turns them off, and **Mappings…** sets what
-  their buttons, sticks and triggers do (see
-  [Game controllers](#game-controllers)).
-- **Modem** says what the [modem](#the-modem) is doing, and **Hang Up**
-  ends its call.
-- **Sound input from the microphone** says whether Mac OS is using your
-  microphone, and turns sound input off and on (off, Mac OS records
-  silence; see [Sound](#sound)). Blue remembers the choice; it's in the
-  launcher's Settings page too.
+- **USB Devices…** shows how many devices are connected. Open it to
+  connect or disconnect a device for this run. For automatic connections
+  use **Settings > USB & Serial**.
+- **Controllers…** lists connected controllers and lets you switch them
+  on or off and edit their [mappings](#game-controllers).
+- **Hang Up** appears during a [modem](#the-modem) call.
+- **Microphone** shows whether Mac OS is using your microphone. Turn it
+  off to record silence. Blue remembers the choice for all Macs.
+- **Shut Down…** asks Mac OS to shut down, letting applications offer to
+  save your work. **Restart…** and **Turn Off…** are for an unresponsive
+  Mac. Both ask for confirmation because unsaved work will be lost.
+  Return or Esc cancels the confirmation.
 
 While the menu is open, the Mac's clock stops, so it's behind by that
 much afterwards.
@@ -619,30 +616,28 @@ much afterwards.
 its files and its devices), for the Mac that's running.
 
 <p align="center">
-  <img src="docs/images/settings.png" width="560" alt="Blue's Settings: the memory chosen is 256 MB, which needs the Mac to restart, so Apply Now and Shut Down and Apply are on, with what the Mac would start up from above them">
+  <img src="docs/images/settings.png" width="680" alt="Settings, Mac & Startup: changing memory to 256 MB enables Restart Now and Shut Down and Apply">
 </p>
 
 The window's **Scale**, **Whole-number scaling only**, **Seamless mode** and
 **Status bar** change as you choose them, and so do **Right button as a Control-click**,
 **Sound input from the microphone** (they're Blue's, the same for every Mac, and
 kept as you choose them), the **ports forwarded** to the Mac and the
-**USB devices** it connects (the Devices page). The rest are the Mac's own, and
+**USB devices** it connects (USB & Serial). The rest are the Mac's own, and
 take effect when it starts again: its memory, disks, CDs, floppies and shared
-folder, its ROM file and the file Mac OS's settings are kept in (the Files page),
+folder, its ROM and NVRAM files (Mac & Startup), serial port,
 the network and modem (and the port the modem answers on), sound, 3D, and
 whether Mac OS's own settings are kept.
 Choosing one of them turns on two buttons, with what the Mac would start up
 from above them:
 
-- **Apply Now** restarts the Mac at once with what you chose, in the same
-  window. Like Restart, it doesn't shut Mac OS down: work not saved in Mac OS
-  is lost, and Mac OS says at its next start that it wasn't shut down
-  properly.
-- **Shut Down and Apply** presses the Mac's power key, as Shut down… does,
+- **Shut Down and Apply** (recommended) presses the Mac's power key, as Shut Down… does,
   and Mac OS asks whether to. When it has shut down, the Mac starts again with
   what you chose. (If you cancel Mac OS's question, the Mac goes on, and the
   box says that it will still start again when Mac OS next shuts down, unless
   you take back what you chose.)
+- **Restart Now…** asks for confirmation, then resets the Mac with your
+  changes. Unsaved work is lost.
 
 Both are off while there's nothing to apply, or when what you chose can't
 start, as in the launcher: an image that isn't there, or no Mac OS ROM file on
@@ -681,7 +676,7 @@ doing:
 
 A dimmed light means there's no such device, and "F12: menu" on the
 right is a reminder of where the menu is. `--no-status-bar` starts
-without the status bar; the menu brings it back.
+without the status bar; **Settings > Display > Status bar** brings it back.
 
 ### The guest tools
 
@@ -745,7 +740,7 @@ otherwise scale the screen by a fraction.
 ### Seamless mode
 
 With Blue Enhancements installed, **Seamless mode** (in Blue's menu, the
-launcher's Settings page, `[display] seamless = on`, or `blue boot --seamless`)
+launcher's Display page, `[display] seamless = on`, or `blue boot --seamless`)
 sizes the Mac's screen to your display's usable work area and cuts out the
 Finder's desktop backdrop so Classic Mac OS windows float alongside your host
 windows, with clicks outside them passing straight through to your desktop.
@@ -784,7 +779,7 @@ The Mac has a one-button mouse: the left button is its button, and the
 right button Control-clicks, for contextual menus. If you'd rather it did
 nothing (a mouse that's hard to hold without pressing it, say, or a program
 that does its own thing with Control-click), turn off **Right button as a
-Control-click** in Blue's menu (F12) or the launcher's Settings page: Blue
+Control-click** under **Input** in Settings (F12) or the launcher: Blue
 remembers that, or start with `--no-right-click`. Mac OS 8 and 9 didn't
 know scroll wheels, so with Blue Enhancements (one of the
 [guest tools](#the-guest-tools)) the wheel, and a trackpad's two-finger
@@ -825,8 +820,8 @@ whatever the pad's labels say.
 | Right trigger | Clicks |
 | Left trigger | Control-clicks (a contextual menu) |
 
-That's Blue's mapping, and you can change it: **Mappings…** under
-Controllers in Blue's menu (F12) shows what each button, stick and
+That's Blue's mapping, and you can change it: **Controllers…**
+in Blue's menu (F12) shows what each button, stick and
 trigger does, for all controllers, or for a kind of controller plugged
 in, which can have a mapping of its own. Click one to choose a key
 (**Press a Key…**, then the key, with Command, Shift, Option or Control
@@ -863,7 +858,7 @@ InputSprocket itself is Apple's, not Blue's: games that use it come with
 it, to install with them.
 
 **Controllers** in Blue's menu (F12) lists the pads connected and which
-mapping they follow, and turns them off; Mappings… changes Blue's mapping
+mapping they follow, and lets you turn them off or change Blue's mapping
 (not a Pippin title's, nor a game's own InputSprocket controls). A pad's
 input reaches Blue only
 while its window is in front. How it all works is in
@@ -924,7 +919,7 @@ the Mac restarts (pressing it later does nothing), and starts up from the first
 CD with a System Folder that has a Mac OS ROM file; a disc you put in from
 Blue's menu counts, at a restart. If C can't be honoured, because no CD can
 start the Mac, or because the Mac starts from a ROM file you chose (`--rom`, or
-Files in the launcher) and not from a disk, Blue says so in an alert on its
+Mac & Startup > Advanced in the launcher) and not from a disk, Blue says so in an alert on its
 window (and in the terminal) and starts up as usual. C isn't remembered: the
 next restart without it goes back to the usual startup disk. (In an input
 script, `key 8 down` holds C for the next restart.)
@@ -986,12 +981,18 @@ HFS volume, an HFS+ volume inside an HFS wrapper Mac OS made (with its
 Erase Disk and Drive Setup), a journaled one (Mac OS X's), one that wasn't
 put away cleanly, a compressed image, and one with a GUID partition table.
 
-Mac OS 9 starts up only from an HFS+ volume inside an HFS wrapper, as its
-own Erase Disk makes them. Blue's new HFS+ disks have one, and Blue keeps
-it up to date as Mac OS is installed on them. A disk of a bare HFS+ volume
-(an earlier Blue's, or one made with macOS's Disk Utility) works, but
-Mac OS 9 won't start up from it: `blue disk wrap hd.img` puts it in a
-wrapper, everything on it kept.
+#### Starting up from a Mac OS Extended disk
+
+Mac OS 9 needs a small HFS volume around the HFS+ volume to start up.
+Blue creates this **HFS wrapper** automatically. When you start from the
+install CD, Blue uses resources from the CD's System file to prepare the
+new disk for the installer's disk check. After installation, Blue updates
+the wrapper from the disk's own System Folder the next time the Mac starts.
+
+Mac OS 9 can use a bare HFS+ volume for files, but can't start up from it.
+If you have an image of a single bare HFS+ volume, shut down Mac OS, back
+up the image and run `blue disk wrap hd.img`. Blue keeps the files and
+makes the image about 8 MB bigger. The result must fit within 128 GB.
 
 ### The shared folder
 
@@ -1011,7 +1012,7 @@ Changes cross over each time Mac OS puts the disk away:
   written back to the folder there and then, and a moment later the disk
   comes back, with what's in the folder now, files you added on your
   computer included.
-- **Refresh "Folder"** in [Blue's menu](#blues-menu-f12) (F12) does the same
+- **Refresh Folder** in [Blue's menu](#blues-menu-f12) (F12) does the same
   without your putting the disk away: Mac OS puts it away, and it comes
   back. It's disabled while Mac OS has files open on the disk (quit the
   programs using them first), and the menu says when the folder has
@@ -1053,7 +1054,7 @@ Mac OS sees your computer as 10.0.2.2, and the Mac as 10.0.2.15; DNS is
 **Letting something connect to the Mac,** so that Mac OS can serve (a web
 server, FTP, file sharing over IP, a game's host), is done by forwarding a port
 of your computer to one of the Mac's: a connection to it goes on to the Mac. Add
-them on the launcher's or Settings' [Devices](#devices) page, or give `--forward`
+them on the launcher's or Settings' [Network](#devices) page, or give `--forward`
 for each:
 
 ```
@@ -1149,7 +1150,7 @@ games with a modem link) use it as they would on the iMac.
   ring. Over the internet, the computer listening needs that port open in
   its router; `--modem-listen 127.0.0.1:2323` takes calls from your own
   computer only. The port can be kept with the Mac, in its
-  [Devices](#devices) page (**Modem answers calls on**), and takes effect when the Mac starts.
+  [Modem](#devices) page (**Incoming calls on**), and takes effect when the Mac starts.
 - **The phonebook,** for programs that only dial digits: `--modem-phonebook
   FILE` names a text file of numbers, one a line, such as `5551234
   bbs.example.com:2323` (add `telnet` or `raw` after it if Blue shouldn't
@@ -1169,7 +1170,7 @@ The iMac has no serial port, but its serial controller has a second channel,
 where its infrared port was, and Blue gives that to the Mac as one, on a
 serial device of your computer's: for what used to plug into a Mac's serial
 port, such as a terminal, a MIDI interface or lab equipment. The Mac has it
-when you choose a device, with `--serial` or in the [Devices](#devices) page, and
+when you choose a device, with `--serial` or in [USB & Serial](#devices), and
 it takes effect when the Mac starts.
 
 - **A serial device:** `--serial /dev/cu.usbserial-1410` on a Mac, `--serial
@@ -1180,7 +1181,7 @@ it takes effect when the Mac starts.
 - **A pseudo-terminal:** `--serial pty` makes one, and says its name
   (`/dev/ttys004`). Another program opens it to talk to the Mac as to a serial
   device (`screen /dev/ttys004`, or `socat` to join it to anything else). It keeps
-  its name while Blue runs, through restarts and Apply Now.
+  its name while Blue runs, through restarts and Restart Now.
 - **What Mac OS makes of it:** programs that open the Mac's second serial driver
   (`.BOut` and `.BIn`) are talking to the device. Mac OS's own panels still take it
   for the infrared port: AppleTalk's Connect via lists it as Infrared Port (IrDA),
@@ -1211,7 +1212,7 @@ no drivers; it only passes the device through.
   knows them; Mac OS 8.6 needs Apple's USB Mass Storage Support 1.3.5, and
   8.5 has none), and a device of its maker's own design needs the maker's
   Mac OS drivers, installed in Mac OS as on a real Mac.
-- **Connecting one:** Blue's menu (F12) lists your computer's USB devices
+- **Connecting one:** **F12 > USB Devices…** lists your computer's USB devices
   under the Mac's two ports, with Connect beside each (and why not, if it
   can't be), and Disconnect beside each port; Refresh lists them again.
   `--usb VID:PID` connects a device at startup, by the IDs `lsusb` shows
@@ -1219,7 +1220,7 @@ no drivers; it only passes the device through.
   in (`--usb 1-2.3`); `blue usb` lists them both ways. Put away a device's
   disks in Mac OS before you disconnect it, as on a Mac.
 - **Connecting one each time:** tick it in the launcher's or Settings'
-  [Devices](#devices) page, and the Mac connects it when it starts, if it's
+  [USB & Serial](#devices) page, and the Mac connects it when it starts, if it's
   plugged in then (two at most; kept with the Mac, by its IDs, as `--usb VID:PID`
   gives them). In a Mac that's running, ticking connects it at once and
   unticking lets it go. The menu's Connect is for this run only.
@@ -1240,16 +1241,16 @@ password)**: macOS asks for an administrator's name and password in its
 own dialog ("Blue wants to make changes"), and then Blue's small USB
 helper (`blue-usb-helper`, inside Blue.app) takes the device from macOS
 as root and passes its transfers to Blue, which goes on as an ordinary
-program. `--usb`, and a device ticked in the [Devices](#devices) page,
+program. `--usb`, and a device ticked in [USB & Serial](#devices),
 ask the same way, but **before the Mac starts**: Blue waits for the
 dialog, so that the device is on its port as Mac OS starts up (a startup
 disk, say, that Mac OS would otherwise have looked for too early). The
-password is asked for once while Blue runs, including across Apply Now:
+password is asked for once while Blue runs, including across Restart Now:
 the helper takes any other device macOS drives without asking again, and
 stops when Blue quits. Cancel the dialog and the Mac starts without that
 device (Blue says so in the terminal), and doesn't ask again for the next.
 Connect in the menu asks as the Mac runs, since the Mac is up already. The helper doesn't take keyboards, so that nothing you type goes
-through it, and so Blue doesn't ask for a password for one (the Devices page
+through it, and so Blue doesn't ask for a password for one (USB & Serial
 says why it can't be ticked). (Starting all of Blue with `sudo` still works, and takes
 keyboards too, but runs Mac OS's old software as root, and leaves files
 of root's behind.)
@@ -1349,8 +1350,9 @@ Blue's commands:
 | Command | What it does |
 |---|---|
 | `blue boot [OPTIONS]` | Starts the Mac in a window (see the options below). |
-| `blue disk create [--hfs+] FILE SIZE [NAME]` | Makes a disk image holding an empty HFS volume, or HFS+ (Mac OS Extended) with `--hfs+`. `SIZE` is in bytes, or with `K`, `M` or `G`: 1M to 128G (8M or more for HFS+), or a floppy's size (400K, 720K, 800K or 1440K). The name is Macintosh HD, or Untitled for a floppy, unless you give one. |
+| `blue disk create [--hfs+] FILE SIZE [NAME]` | Makes a disk image holding an empty HFS volume, or HFS+ (Mac OS Extended) with `--hfs+`. `SIZE` is in bytes, or with `K`, `M` or `G`: 1M to 128G (20M or more for HFS+), or a floppy's size (400K, 720K, 800K or 1440K). The name is Macintosh HD, or Untitled for a floppy, unless you give one. |
 | `blue disk resize FILE SIZE` | Makes a disk image bigger, up to 128G, and its HFS+ volume with it (see [Making a disk bigger](#making-a-disk-bigger)). |
+| `blue disk wrap FILE` | Adds an HFS wrapper to an image of a single bare HFS+ volume so [Mac OS 9 can start up from it](#starting-up-from-a-mac-os-extended-disk). |
 | `blue disk toc FILE` | Lists a CD image's tracks, as its CD-ROM drive gives them to Mac OS. |
 | `blue tools create FILE` | Makes a disk of the guest tools, to install them by hand (attach it with `--cdrom`). |
 | `blue ps2pdf IN.ps OUT.pdf` | Makes a PDF of a PostScript file with Ghostscript, as Blue's printer does for a job (see [Printing](#printing)). |
@@ -1559,6 +1561,19 @@ installed on), or an image isn't where it was.
 - If you used `--rom`, leave it out: Blue then uses the CD's own ROM file,
   which is the one that version of Mac OS needs.
 
+### Mac OS Install says “Problems were found on the disk” on a new disk
+
+If Mac OS 9.1 says “the disk cannot be fixed now” on a fresh Mac OS
+Extended disk made by Blue 2026.12.5 or 2026.12.6, leave the disk attached
+and writable. Start from the install CD with a build of Blue that includes
+the fix, then run Mac OS Install again. Blue fills in the missing System
+file in the [HFS wrapper](#starting-up-from-a-mac-os-extended-disk). You
+can keep the same disk and size, even at 128 GB.
+
+If the message persists or the disk already contains files you care about,
+back up the image before attempting repairs. Use Disk First Aid on the CD
+to verify the disk.
+
 ### There's no menu bar after restoring Mac OS 9.2.2
 
 If Blue closed before Apple Software Restore finished (you didn't click
@@ -1636,7 +1651,7 @@ device of its own accord (`blue usb` says "full speed" for it then).
 
 ### The Mac's serial port has no device
 
-Blue says why in the terminal, and in Settings (Devices, with the pointer on
+Blue says why in the terminal, and in Settings (USB & Serial, with the pointer on
 the serial port's field): the device isn't there (is the adapter plugged in?),
 Blue isn't allowed to open it (on Linux, join the group that owns it, `dialout`
 usually, and log in again), or another program has it. Then restart the Mac: it
@@ -1701,7 +1716,7 @@ menu), and if InputSprocket is (it comes with the game); look for the pad
 in the game's controls dialog. Other games get the pad as keys, which
 their own key settings may not use: set the game's keys to the arrows,
 Return, Space and Tab, change the pad's mapping to the game's keys
-(Mappings… under Controllers), or use the keyboard.
+(F12 > Controllers…), or use the keyboard.
 
 ### The CD came out when Mac OS restarted
 
@@ -1835,8 +1850,9 @@ Blue stands on other people's careful work:
 - **[Mesa](https://mesa3d.org),** the reference Blue's OpenGL is tested
   against, and SGI's OpenGL Utility library, which Blue's follows.
 - **[SDL](https://www.libsdl.org)** and **[Dear ImGui](https://github.com/ocornut/imgui)**
-  (Omar Cornut) for the window, and **Robin Casady's ChicagoFLF**, after
-  Susan Kare's Chicago, for its menus.
+  (Omar Cornut) for the window. **Blue Platinum** has original lettering
+  inspired by Mac OS 8 and 9's Charcoal, with other characters from
+  **Robin Casady's ChicagoFLF**, after Susan Kare's Chicago.
 - **Apple's own documentation:** Inside Macintosh, the technotes and
   developer notes, and the headers published with Darwin.
 
