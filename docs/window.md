@@ -93,6 +93,13 @@ status bar are in the window's own units (points), whatever the scale.
   its box in the clickable region without dimming the desktop behind it. Full-screen
   3D contexts, hidden menu bars and mouse capture suspend seamless mode until
   they finish.
+
+  On macOS, `SDL_GetWindowWMInfo` identifies the guest's `NSWindow` for
+  transparency, mouse events and window level. The closed launcher can
+  still be first in `NSApp.windows`. Applying transparency to that window
+  left an opaque black desktop behind the guest windows, even though the
+  Metal renderer had drawn transparent pixels. `tests/test_seamless_mac.m`
+  checks both windows in turn with two hidden SDL windows.
 - **Reverse seamless mode** (`--reverse-seamless`, `[display] reverse-seamless = on`,
   or Settings > Display, mutually exclusive with seamless mode)
   turns Mac OS into the desktop for host applications: Blue keeps its borderless

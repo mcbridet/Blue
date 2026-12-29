@@ -59,7 +59,7 @@ HOST_LIBS := -framework AppKit -framework ApplicationServices -framework AVFound
 USB_HELPER := $(BUILD)/blue-usb-helper
 USB_HELPER_OBJ := $(BUILD)/usbhelper_main.o $(BUILD)/usbhelper.o $(BUILD)/usbproto.o $(BUILD)/usbhost.o $(BUILD)/usb.o \
 		  $(BUILD)/hostlib.o
-TEST_OBJ += $(BUILD)/usbhelper.o
+TEST_OBJ += $(BUILD)/usbhelper.o $(BUILD)/tests/test_seamless_mac.o
 endif
 
 all: $(USB_HELPER)
@@ -119,6 +119,9 @@ $(BUILD)/%.o: src/%.c $(wildcard src/*.h src/*.inc) | $(BUILD)
 	$(CC) $(CFLAGS) -c -o $@ $<
 
 $(BUILD)/%.o: src/%.m $(wildcard src/*.h) | $(BUILD)
+	$(CC) $(OBJCFLAGS) -fobjc-arc -Wall -Wextra -c -o $@ $<
+
+$(BUILD)/tests/%.o: tests/%.m $(wildcard src/*.h tests/*.h) | $(BUILD)/tests
 	$(CC) $(OBJCFLAGS) -fobjc-arc -Wall -Wextra -c -o $@ $<
 
 $(BUILD)/%.o: src/%.cpp $(wildcard src/*.h third_party/imgui/*.h) | $(BUILD)

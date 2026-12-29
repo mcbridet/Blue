@@ -1,6 +1,7 @@
 #import <AppKit/AppKit.h>
 #import <QuartzCore/QuartzCore.h>
 #import <objc/runtime.h>
+#include <dlfcn.h>
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
@@ -8,6 +9,7 @@
 #include "seamless_host.h"
 
 static struct {
+	__weak NSWindow *window;        /* SDL owns the guest's window */
 	bool enabled;
 	bool above;
 	bool accept_all;
@@ -29,7 +31,31 @@ static Class swizzled_view_cls = Nil;
 static void (*orig_update_layer)(id, SEL) = NULL;
 static void (*orig_draw_rect)(id, SEL, NSRect) = NULL;
 
-static NSWindow *sdl_window(void);
+/*
+ * The closed launcher can still be first in NSApp.windows. Ask SDL which
+ * window owns the renderer, so the transparent layers and mouse monitors
+ * follow the same window even after a restart. SDL_SysWMinfo's Cocoa ABI
+ * is shared by SDL2 and sdl2-compat (as on Linux, loaded at run time).
+ */
+static NSWindow *cocoa_window(void *lib, void *window)
+{
+	if (!lib || !window)
+		return nil;
+	enum { SDL_SYSWM_COCOA = 4 };
+	struct wm_info {
+		uint8_t version[3];
+		int subsystem;
+		union { void *window; uint8_t pad[64]; } info;
+	} wm = { 0 };
+	void (*get_version)(void *) = dlsym(lib, "SDL_GetVersion");
+	int (*get_info)(void *, struct wm_info *) = dlsym(lib, "SDL_GetWindowWMInfo");
+	if (!get_version || !get_info)
+		return nil;
+	get_version(wm.version);
+	if (!get_info(window, &wm) || wm.subsystem != SDL_SYSWM_COCOA)
+		return nil;
+	return (__bridge NSWindow *)wm.info.window;
+}
 
 /*
  * SDL3's SDL3View (and SDL2's SDLView) paints an opaque black background in
@@ -40,7 +66,7 @@ static NSWindow *sdl_window(void);
 static void seamless_update_layer(id self, SEL cmd)
 {
 	NSView *v = (NSView *)self;
-	if (mac.enabled && v.window == sdl_window()) {
+	if (mac.enabled && v.window && v.window == mac.window) {
 		if (v.layer) {
 			v.layer.opaque = NO;
 			v.layer.backgroundColor = CGColorGetConstantColor(kCGColorClear);
@@ -54,7 +80,7 @@ static void seamless_update_layer(id self, SEL cmd)
 static void seamless_draw_rect(id self, SEL cmd, NSRect dirty)
 {
 	NSView *v = (NSView *)self;
-	if (mac.enabled && v.window == sdl_window()) {
+	if (mac.enabled && v.window && v.window == mac.window) {
 		[[NSColor clearColor] setFill];
 		NSRectFill(dirty);
 		return;
@@ -82,19 +108,6 @@ static void hook_content_view(NSView *v)
 		method_setImplementation(m_draw, (IMP)seamless_draw_rect);
 	}
 	swizzled_view_cls = cls;
-}
-
-static NSWindow *sdl_window(void)
-{
-	if (!NSApp)
-		return nil;
-	for (NSWindow *w in NSApp.windows)
-		if ([NSStringFromClass([w class]) hasPrefix:@"SDL"])
-			return w;
-	for (NSWindow *w in NSApp.windows)
-		if (w.contentView && ![w isKindOfClass:[NSPanel class]])
-			return w;
-	return nil;
 }
 
 static void set_layer_transparent(CALayer *layer, BOOL transparent)
@@ -199,7 +212,7 @@ static void update_mouse(void)
 {
 	if (!mac.enabled)
 		return;
-	NSWindow *w = sdl_window();
+	NSWindow *w = mac.window;
 	if (!w)
 		return;
 	NSUInteger buttons = [NSEvent pressedMouseButtons];
@@ -228,9 +241,7 @@ static void update_mouse(void)
 
 bool seamless_host_available(void *sdl_lib, void *sdl_window)
 {
-	(void)sdl_lib;
-	(void)sdl_window;
-	return [NSThread isMainThread] && NSApp != nil;
+	return [NSThread isMainThread] && cocoa_window(sdl_lib, sdl_window) != nil;
 }
 
 bool seamless_host_is_wayland(void *sdl_lib, void *sdl_window)
@@ -242,11 +253,9 @@ bool seamless_host_is_wayland(void *sdl_lib, void *sdl_window)
 
 bool seamless_host_enable(void *sdl_lib, void *sdl_win, bool on, void (*wake_fn)(void *), void *wake_arg)
 {
-	(void)sdl_lib;
-	(void)sdl_win;
 	if (![NSThread isMainThread] || !NSApp)
 		return false;
-	NSWindow *w = sdl_window();
+	NSWindow *w = on ? cocoa_window(sdl_lib, sdl_win) : mac.window;
 	if (on && !w)
 		return false;
 	mac.wake_fn = wake_fn;
@@ -265,8 +274,10 @@ bool seamless_host_enable(void *sdl_lib, void *sdl_win, bool on, void (*wake_fn)
 		mac.pointer_inside = true;
 		mac.dragging_inside = mac.dragging_outside = false;
 		configure_window(w, NO);
+		mac.window = nil;
 		return true;
 	}
+	mac.window = w;
 	mac.enabled = true;
 	mac.dragging_inside = mac.dragging_outside = false;
 	configure_window(w, YES);
@@ -325,7 +336,7 @@ void seamless_host_set_rects(void *sdl_lib, void *sdl_win, int ww, int wh,
 		mac.ui = *ui_box;
 	mac.accept_all = accept_all;
 	if (mac.enabled) {
-		configure_window(sdl_window(), YES);
+		configure_window(mac.window, YES);
 		update_mouse();
 	}
 }
@@ -335,7 +346,7 @@ void seamless_host_refresh(void *sdl_lib, void *sdl_win)
 	(void)sdl_lib;
 	(void)sdl_win;
 	if ([NSThread isMainThread] && mac.enabled) {
-		configure_window(sdl_window(), YES);
+		configure_window(mac.window, YES);
 		update_mouse();
 	}
 }
@@ -347,7 +358,7 @@ void seamless_host_set_above(void *sdl_lib, void *sdl_win, bool above)
 	if (![NSThread isMainThread])
 		return;
 	mac.above = above;
-	NSWindow *w = sdl_window();
+	NSWindow *w = mac.window;
 	if (w) {
 		w.level = (mac.enabled && mac.above) ? NSFloatingWindowLevel : NSNormalWindowLevel;
 		if (mac.enabled && mac.above)

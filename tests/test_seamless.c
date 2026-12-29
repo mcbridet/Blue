@@ -6,6 +6,10 @@
 #include "../src/seamless.h"
 #include "test.h"
 
+#ifdef __APPLE__
+void test_seamless_mac(void);
+#endif
+
 #define LM_CUR_LAYER 0x0A90u
 #define LM_MB_SAVE_LOC 0x0B5Cu
 #define LM_MBAR_HEIGHT 0x0BAAu
@@ -51,6 +55,9 @@ static bool bit_at(const struct seamless *s, unsigned x, unsigned y)
 
 void test_seamless(void)
 {
+#ifdef __APPLE__
+	test_seamless_mac();
+#endif
 	struct mem mem;
 	CHECK_EQ(mem_init(&mem), 0);
 	mem_map(&mem, 0, 1u << 20, MEM_RW);
