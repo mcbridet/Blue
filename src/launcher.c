@@ -1055,7 +1055,7 @@ const char *launcher_do(struct launcher *l, enum ui_launch_what what, int index,
 	if (done && !msg)
 		remember(l, what, index);
 	keep(l);
-	snprintf(l->news, sizeof l->news, "%s", msg ? msg : "");
+	say(l->news, sizeof l->news, "%s", msg ? msg : "");
 	return msg;
 }
 
