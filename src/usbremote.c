@@ -288,7 +288,7 @@ static int remote_submit(struct usb_device *d, struct usb_xfer *x)
 	if (x->type == USB_ISO)
 		return iso_packet(rd, x);
 	struct usbproto_msg m = { .type = USBPROTO_SUBMIT, .dev = rd->slot, .ep = x->ep, .xfer = x->type, .len = x->len };
-	m.flags = d->log ? USBPROTO_LOG : 0;
+	m.flags = (d->log ? USBPROTO_LOG : 0) | (x->more && x->type != USB_CONTROL ? USBPROTO_MORE : 0);
 	if (x->type == USB_CONTROL) {
 		if (x->ep & 15)
 			return USB_STALL;

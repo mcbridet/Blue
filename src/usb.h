@@ -52,6 +52,7 @@ struct usb_xfer {
 	uint8_t setup[8];       /* (control) */
 	uint8_t *data;          /* what's sent, or where what's received goes */
 	uint32_t len;           /* bytes to send, or room for those received */
+	bool more;              /* (bulk and interrupt) another TD is queued on the endpoint after this one */
 	/* the answer */
 	int status;             /* enum usb_status */
 	uint32_t actual;        /* bytes moved */

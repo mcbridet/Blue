@@ -858,8 +858,8 @@ static void test_devices(struct launcher *l)
 	CHECK(!strcmp(ui.usb[0].spec, "046d:c077") && !strcmp(ui.usb[0].name, "Logitech USB Receiver") &&
 	      !strcmp(ui.usb[0].about, "046d:c077, low speed") && ui.usb[0].present && !ui.usb[0].saved && !ui.usb[0].why_not[0]);
 	CHECK(ui.usb[1].password == (geteuid() != 0) && !ui.usb[1].why_not[0]);
-	CHECK(strstr(ui.usb[2].why_not, "USB 1.1") && strstr(ui.usb[2].about, "high speed"));
-	/* chosen: kept by VID:PID, with its name (the third can't be, being too fast to take, but isn't stopped from being said) */
+	CHECK(!ui.usb[2].why_not[0] && strstr(ui.usb[2].about, "high speed"));     /* (Mac OS has it at full speed) */
+	/* chosen: kept by VID:PID, with its name */
 	CHECK(launcher_do(l, UI_LAUNCH_USB_SET, 0, 1, "046d:c077") == NULL);
 	CHECK(m->usbs == 1 && !strcmp(m->usb[0].spec, "046d:c077") && !strcmp(m->usb[0].name, "Logitech USB Receiver"));
 	CHECK(file_says(settings, "device = 046d:c077 Logitech USB Receiver"));
@@ -867,7 +867,7 @@ static void test_devices(struct launcher *l)
 	CHECK(ui.usbs_saved == 1 && ui.usb[0].saved && !ui.usb[1].saved);
 	CHECK(launcher_do(l, UI_LAUNCH_USB_SET, 0, 1, "0781:5581") == NULL && m->usbs == 2);
 	launcher_describe(l, &ui);
-	CHECK(ui.usbs_saved == 2 && strstr(ui.usb[2].why_not, "USB 1.1"));          /* (too fast, whatever else) */
+	CHECK(ui.usbs_saved == 2 && strstr(ui.usb[2].why_not, "two USB ports"));    /* (the fast one: no room for it) */
 	msg = launcher_do(l, UI_LAUNCH_USB_SET, 0, 1, "1-5");
 	CHECK(msg && strstr(msg, "two USB ports") && m->usbs == 2);
 	msg = launcher_do(l, UI_LAUNCH_USB_SET, 0, 1, "nonsense");

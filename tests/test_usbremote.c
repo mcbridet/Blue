@@ -82,6 +82,7 @@ static void protocol(void)
 		{ .type = USBPROTO_SUBMIT, .dev = 3, .xfer = USB_CONTROL, .len = 2, .data = 2, .setup = { 0x21, 9, 0, 2, 0, 0, 2 } },
 		{ .type = USBPROTO_SUBMIT, .ep = 0x02, .xfer = USB_BULK, .len = 512, .data = 512 },
 		{ .type = USBPROTO_SUBMIT, .ep = 0x81, .xfer = USB_INTERRUPT, .len = 8, .flags = USBPROTO_LOG },
+		{ .type = USBPROTO_SUBMIT, .ep = 0x02, .xfer = USB_BULK, .len = 8, .data = 8, .flags = USBPROTO_MORE },
 		{ .type = USBPROTO_SUBMIT, .ep = 0x85, .xfer = USB_ISO, .len = 1023 },
 		{ .type = USBPROTO_CANCEL, .dev = 1, .id = 5 },
 		{ .type = USBPROTO_RESET, .dev = 2 },
@@ -100,7 +101,7 @@ static void protocol(void)
 		{ .type = USBPROTO_SUBMIT, .dev = USBPROTO_DEVICES, .ep = 0x81, .xfer = USB_BULK, .len = 8 },
 		{ .type = USBPROTO_SUBMIT, .ep = 0x91, .xfer = USB_BULK, .len = 8 },
 		{ .type = USBPROTO_SUBMIT, .ep = 0x81, .xfer = 4, .len = 8 },
-		{ .type = USBPROTO_SUBMIT, .ep = 0x81, .xfer = USB_BULK, .len = 8, .flags = 2 },
+		{ .type = USBPROTO_SUBMIT, .ep = 0x81, .xfer = USB_BULK, .len = 8, .flags = 4 },
 		{ .type = USBPROTO_SUBMIT, .ep = 0x81, .xfer = USB_BULK, .len = 8, .status = 1 },
 		{ .type = USBPROTO_SUBMIT, .ep = 0x81, .xfer = USB_BULK, .len = 8, .data = 8 },     /* (in, with data) */
 		{ .type = USBPROTO_SUBMIT, .ep = 0x02, .xfer = USB_BULK, .len = 8, .data = 4 },
@@ -451,8 +452,10 @@ static void helper_thread(void)
 	struct usbremote *r = usbremote_connect(sv[0], err, sizeof err);
 	CHECK(r != NULL);
 	if (r) {
-		CHECK(usbremote_open(r, "1209:0002", err, sizeof err) == NULL);        /* (high speed) */
-		CHECK(strstr(err, "high") != NULL);
+		struct usb_device *f = usbremote_open(r, "1209:0002", err, sizeof err);        /* (high speed) */
+		CHECK(f != NULL);
+		if (f)
+			usbhost_test_fast(f);
 		CHECK(usbremote_open(r, "05ac:0201", err, sizeof err) == NULL);        /* (a keyboard) */
 		CHECK(strstr(err, "keyboard") != NULL);
 		struct usb_device *d = usbremote_open(r, "1-3", err, sizeof err);

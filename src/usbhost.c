@@ -161,13 +161,15 @@ struct usbhost {
 struct hostreq {
 	struct libusb_transfer *t;
 	struct usb_xfer *x;             /* the controller's (NULL once given up) */
+	uint32_t at;                    /* (in) where in its data this transfer's goes */
 	struct hostdev *hd;
 	struct hostreq *next;
 };
 
 struct iso_stream {
 	uint8_t ep;
-	unsigned mps;
+	unsigned mps;                   /* bytes an interval (packet) */
+	unsigned per;                   /* intervals (packets) in a frame: Mac OS's packet (a fast device's) */
 	struct libusb_transfer *t[ISO_XFERS];
 	bool busy[ISO_XFERS];           /* submitted */
 	bool started;                   /* (in: the transfers are going round) */
@@ -188,8 +190,14 @@ struct hostdev {
 	uint32_t claimed;               /* interfaces claimed (bit n: number n) */
 	uint32_t detached;              /* ... whose host driver was detached */
 	bool configured;                /* Mac OS has configured it (a bus reset goes on to it) */
+	bool fast;                      /* the host has it at high speed or faster: Mac OS, at full speed (usbhost.h) */
 	uint8_t ep_type[32], ep_iface[32];      /* (index: EP_INDEX) */
 	uint16_t ep_mps[32];
+	uint16_t ep_iso[32];            /* (fast) an isochronous endpoint's bytes an interval ... */
+	uint8_t ep_per[32];             /* ... and its intervals in a frame */
+	uint8_t carry[32][2048];        /* (fast) in: received beyond a TD, for the next; out: held for the next */
+	uint32_t carry_len[32];
+	bool carry_more[32];            /* (in) the transfer it came from was full: the device may have more */
 	pthread_mutex_t lock;           /* its transfers, against libusb's thread */
 	struct hostreq *reqs;           /* in flight */
 	struct iso_stream *iso[32];
@@ -364,13 +372,43 @@ bool usbhost_keyboard_refused(const struct usbhost_info *info, char *out, size_t
 	return true;
 }
 
-bool usbhost_too_fast(const struct usbhost_info *info, char *out, size_t size)
+/* (fast) microframes between an interrupt or isochronous endpoint's packets, from its bInterval */
+static unsigned microframes(uint8_t interval)
 {
-	if (info->speed < USB_SPEED_HIGH)
-		return false;
-	snprintf(out, size, "It's connected to your computer at %s, and the iMac's USB is 1.1: through a USB 1.1 hub, "
-		 "it would connect at full speed", usbhost_speed_name(info->speed));
-	return true;
+	return interval >= 1 && interval <= 16 ? 1u << (interval - 1) : 1;
+}
+
+void usbhost_full_speed(uint8_t type, uint8_t *d, uint32_t n)
+{
+	if (type == USB_DT_DEVICE) {
+		if (n >= 4 && usb_w16(d + 2) > 0x200) {
+			d[2] = 0;
+			d[3] = 2;
+		}
+		if (n >= 8 && d[7] != 8 && d[7] != 16 && d[7] != 32)
+			d[7] = 64;
+		return;
+	}
+	if (type != USB_DT_CONFIG)
+		return;
+	for (uint32_t at = 0; at + 2 <= n && d[at] >= 2; at += d[at]) {
+		uint8_t *e = d + at;
+		if (e[1] != USB_DT_ENDPOINT || e[0] < 7 || at + 7 > n)
+			continue;
+		unsigned kind = e[3] & 3, size = usb_w16(e + 4) & 0x7FF, mult = (usb_w16(e + 4) >> 11 & 3) + 1;
+		unsigned every = microframes(e[6]);
+		if (kind == USB_ISO) {
+			size *= mult * (every < 8 ? 8 / every : 1);
+			e[6] = 1;
+		} else if (kind == USB_INTERRUPT) {
+			e[6] = (uint8_t)(every / 8 > 255 ? 255 : every >= 8 ? every / 8 : 1);
+		} else {
+			e[6] = 0;
+		}
+		size = kind == USB_ISO ? (size < 1023 ? size : 1023) : size < 64 ? size : 64;
+		e[4] = (uint8_t)size;
+		e[5] = (uint8_t)(size >> 8);
+	}
 }
 
 bool usbhost_matches(const struct usbhost_info *info, const char *spec)
@@ -550,6 +588,8 @@ static void learn_endpoints(struct hostdev *hd, int value)
 	struct usbhost *h = hd->h;
 	memset(hd->ep_type, 0, sizeof hd->ep_type);
 	memset(hd->ep_mps, 0, sizeof hd->ep_mps);
+	memset(hd->ep_iso, 0, sizeof hd->ep_iso);
+	memset(hd->ep_per, 0, sizeof hd->ep_per);
 	struct libusb_config_descriptor *c;
 	if (value <= 0 || h->u.get_config_descriptor_by_value(hd->ldev, (uint8_t)value, &c) != 0)
 		return;
@@ -563,10 +603,32 @@ static void learn_endpoints(struct hostdev *hd, int value)
 				hd->ep_iface[k] = id->bInterfaceNumber;
 				if ((ed->wMaxPacketSize & 0x7FF) > hd->ep_mps[k])
 					hd->ep_mps[k] = ed->wMaxPacketSize & 0x7FF;
+				if (!hd->fast || (ed->bmAttributes & 3) != USB_ISO)
+					continue;
+				/* (an interval's bytes: high speed's packets, or SuperSpeed's companion descriptor says) */
+				unsigned bytes = (ed->wMaxPacketSize & 0x7FF) * ((ed->wMaxPacketSize >> 11 & 3) + 1u);
+				for (int x = 0; ed->extra && x + 6 <= ed->extra_length && ed->extra[x] >= 2; x += ed->extra[x])
+					if (ed->extra[x + 1] == 0x30)
+						bytes = (unsigned)(ed->extra[x + 4] | ed->extra[x + 5] << 8);
+				unsigned every = microframes(ed->bInterval);
+				if (bytes > hd->ep_iso[k]) {
+					hd->ep_iso[k] = (uint16_t)(bytes < 0xFFFF ? bytes : 0xFFFF);
+					hd->ep_per[k] = (uint8_t)(every < 8 ? 8 / every : 1);
+				}
 			}
 		}
 	}
 	h->u.free_config_descriptor(c);
+}
+
+/* (fast) forgets what's carried between TDs: on endpoint index `k`, or (k < 0) all */
+static void drop_carry(struct hostdev *hd, int k)
+{
+	pthread_mutex_lock(&hd->lock);
+	for (int n = 0; n < 32; n++)
+		if (k < 0 || n == k)
+			hd->carry_len[n] = 0;
+	pthread_mutex_unlock(&hd->lock);
 }
 
 static void release_all(struct hostdev *hd, bool give_back)
@@ -698,13 +760,6 @@ struct usb_device *usbhost_open(struct usbhost *h, const char *spec, bool *held,
 		snprintf(name, sizeof name, "%s (%04x:%04x)", info.name, info.vendor, info.product);
 	else
 		snprintf(name, sizeof name, "%04x:%04x", info.vendor, info.product);
-	if (info.speed >= USB_SPEED_HIGH) {
-		snprintf(err, size, "%s is connected at %s speed: the iMac's USB is 1.1, so it can't be passed through "
-			 "(through a USB 1.1 hub it would connect at full speed)", name,
-			 info.speed == USB_SPEED_HIGH ? "high (USB 2.0)" : "super (USB 3)");
-		h->u.unref_device(dev);
-		return NULL;
-	}
 	if (h->no_keyboards && is_keyboard(h, dev)) {
 		snprintf(err, size, "%s is a keyboard, which Blue's USB helper doesn't take (Mac OS has yours already; "
 			 "Blue run with sudo would take it)", name);
@@ -739,9 +794,10 @@ struct usb_device *usbhost_open(struct usbhost *h, const char *spec, bool *held,
 	hd->handle = handle;
 	hd->bus = bus;
 	hd->addr = addr;
+	hd->fast = info.speed >= USB_SPEED_HIGH;
 	pthread_mutex_init(&hd->lock, NULL);
 	atomic_init(&hd->gone, false);
-	usb_device_init(&hd->dev, &host_ops, info.speed, name);
+	usb_device_init(&hd->dev, &host_ops, hd->fast ? USB_SPEED_FULL : info.speed, name);
 	int config = 0;
 	if (h->u.get_configuration(handle, &config) != 0)
 		config = 0;
@@ -774,13 +830,26 @@ static void finished(struct libusb_transfer *t)
 	if (t->status == ST_NO_DEVICE)
 		atomic_store(&hd->gone, true);
 	if (x) {
-		uint32_t got = t->actual_length > 0 ? (uint32_t)t->actual_length : 0;
+		uint32_t got = t->actual_length > 0 ? (uint32_t)t->actual_length : 0, room = x->len - r->at;
 		const uint8_t *data = t->buffer + (t->type == XFER_CONTROL ? 8 : 0);
-		if (got > x->len)
-			got = x->len;
-		if (x->ep & USB_DIR_IN)
-			memcpy(x->data, data, got);
-		x->actual = got;
+		bool in = x->ep & USB_DIR_IN;
+		if (got > room) {
+			unsigned k = EP_INDEX(t->endpoint);
+			if (hd->fast && t->type != XFER_CONTROL && in && got - room <= sizeof hd->carry[k]) {
+				memcpy(hd->carry[k], data + room, got - room);         /* (for the next TD) */
+				hd->carry_len[k] = got - room;
+				hd->carry_more[k] = t->actual_length == t->length;
+			}
+			got = room;
+		}
+		if (!in && hd->fast && t->type != XFER_CONTROL && t->status == ST_COMPLETED)
+			got = room;     /* (what was held from the TD before, or is for the next, is sent all the same) */
+		if (in)
+			memcpy(x->data + r->at, data, got);
+		if (in && hd->fast && t->type == XFER_CONTROL && t->buffer[0] == 0x80 &&
+		    t->buffer[1] == USB_REQ_GET_DESCRIPTOR)
+			usbhost_full_speed(t->buffer[3], x->data, got);
+		x->actual = r->at + got;
 		switch (t->status) {
 		case ST_COMPLETED: x->status = USB_OK; break;
 		case ST_STALL: x->status = USB_STALL; break;
@@ -807,7 +876,7 @@ static void finished(struct libusb_transfer *t)
 		h->notify(h->notify_arg);
 }
 
-static int submit(struct hostdev *hd, struct usb_xfer *x, unsigned type, uint8_t *buf, uint32_t len)
+static int submit(struct hostdev *hd, struct usb_xfer *x, unsigned type, uint8_t *buf, uint32_t len, uint32_t at)
 {
 	struct usbhost *h = hd->h;
 	struct hostreq *r = calloc(1, sizeof *r);
@@ -827,6 +896,7 @@ static int submit(struct hostdev *hd, struct usb_xfer *x, unsigned type, uint8_t
 	t->user_data = r;
 	r->t = t;
 	r->x = x;
+	r->at = at;
 	r->hd = hd;
 	pthread_mutex_lock(&hd->lock);
 	int e = h->u.submit_transfer(t);
@@ -859,6 +929,7 @@ static int control(struct hostdev *hd, struct usb_xfer *x)
 	case 0x0009: {                                  /* SET_CONFIGURATION */
 		for (unsigned k = 0; k < 32; k++)
 			stop_iso(hd, k);
+		drop_carry(hd, -1);
 		release_all(hd, false);
 		int now = 0, r = h->u.set_configuration(hd->handle, value);
 		if (r != 0 && (h->u.get_configuration(hd->handle, &now) != 0 || now != value)) {
@@ -875,8 +946,10 @@ static int control(struct hostdev *hd, struct usb_xfer *x)
 	}
 	case 0x010B: {                                  /* SET_INTERFACE */
 		for (unsigned k = 0; k < 32; k++)
-			if (hd->ep_iface[k] == index)
+			if (hd->ep_iface[k] == index) {
 				stop_iso(hd, k);
+				drop_carry(hd, (int)k);
+			}
 		int r = h->u.set_interface_alt_setting(hd->handle, index, value);
 		if (r != 0 && hd->dev.log)
 			printf("usb: %s: interface %u setting %u: %s\n", hd->dev.name, index, value, error_name(h, r));
@@ -884,6 +957,7 @@ static int control(struct hostdev *hd, struct usb_xfer *x)
 	}
 	case 0x0201:                                    /* CLEAR_FEATURE (ENDPOINT_HALT) */
 		if (value == 0) {
+			drop_carry(hd, (int)EP_INDEX(index));
 			int r = h->u.clear_halt(hd->handle, (unsigned char)index);
 			return r == 0 ? USB_OK : r == LIBUSB_ERROR_NO_DEVICE ? USB_NODEV : USB_STALL;
 		}
@@ -895,7 +969,7 @@ static int control(struct hostdev *hd, struct usb_xfer *x)
 	memcpy(buf, s, 8);
 	if (!(s[0] & USB_DIR_IN))
 		memcpy(buf + 8, x->data, x->len < length ? x->len : length);
-	return submit(hd, x, XFER_CONTROL, buf, 8u + length);
+	return submit(hd, x, XFER_CONTROL, buf, 8u + length, 0);
 }
 
 /* libusb's thread: an isochronous transfer is finished. */
@@ -912,18 +986,30 @@ static void iso_finished(struct libusb_transfer *t)
 		atomic_store(&hd->gone, true);
 	if ((t->endpoint & USB_DIR_IN) && t->status == ST_COMPLETED) {
 		unsigned at = 0;
-		for (int p = 0; p < t->num_iso_packets; p++) {
-			const struct libusb_iso_packet_descriptor *d = &t->iso_packet_desc[p];
-			if (d->status == ST_COMPLETED) {
-				if (s->count == ISO_RING) {     /* (Mac OS isn't keeping up: the oldest goes) */
-					s->head = (s->head + 1) % ISO_RING;
-					s->count--;
+		for (int p = 0; p < t->num_iso_packets; p += (int)s->per) {
+			uint8_t frame[1023];    /* (a frame's packets, joined: Mac OS's packet) */
+			unsigned len = 0;
+			bool any = false;
+			for (int q = p; q < p + (int)s->per && q < t->num_iso_packets; q++) {
+				const struct libusb_iso_packet_descriptor *d = &t->iso_packet_desc[q];
+				if (d->status == ST_COMPLETED) {
+					unsigned n = d->actual_length < sizeof frame - len ? d->actual_length :
+						     (unsigned)sizeof frame - len;
+					memcpy(frame + len, t->buffer + at, n);
+					len += n;
+					any = true;
 				}
-				unsigned slot = (s->head + s->count++) % ISO_RING;
-				s->len[slot] = (uint16_t)(d->actual_length < 1023 ? d->actual_length : 1023);
-				memcpy(s->data[slot], t->buffer + at, s->len[slot]);
+				at += d->length;
 			}
-			at += d->length;
+			if (!any)
+				continue;
+			if (s->count == ISO_RING) {     /* (Mac OS isn't keeping up: the oldest goes) */
+				s->head = (s->head + 1) % ISO_RING;
+				s->count--;
+			}
+			unsigned slot = (s->head + s->count++) % ISO_RING;
+			s->len[slot] = (uint16_t)len;
+			memcpy(s->data[slot], frame, len);
 		}
 	}
 	bool again = (t->endpoint & USB_DIR_IN) && !s->stopping && !atomic_load(&hd->gone) &&
@@ -942,10 +1028,11 @@ static struct iso_stream *iso_stream(struct hostdev *hd, uint8_t ep)
 	if (!s)
 		return NULL;
 	s->ep = ep;
-	s->mps = hd->ep_mps[k] ? hd->ep_mps[k] : 1023;
+	s->mps = hd->fast && hd->ep_iso[k] ? hd->ep_iso[k] : hd->ep_mps[k] ? hd->ep_mps[k] : 1023;
+	s->per = hd->fast && hd->ep_per[k] ? hd->ep_per[k] : 1;
 	for (unsigned n = 0; n < ISO_XFERS; n++) {
-		struct libusb_transfer *t = hd->h->u.alloc_transfer(ISO_PACKETS);
-		uint8_t *buf = t ? malloc(s->mps * ISO_PACKETS) : NULL;
+		struct libusb_transfer *t = hd->h->u.alloc_transfer((int)(ISO_PACKETS * s->per));
+		uint8_t *buf = t ? malloc(s->mps * ISO_PACKETS * s->per) : NULL;
 		if (!buf) {
 			if (t)
 				hd->h->u.free_transfer(t);
@@ -983,9 +1070,9 @@ static int iso_packet(struct hostdev *hd, struct usb_xfer *x)
 			s->started = true;
 			for (unsigned n = 0; n < ISO_XFERS; n++) {
 				struct libusb_transfer *t = s->t[n];
-				t->num_iso_packets = ISO_PACKETS;
-				t->length = (int)(s->mps * ISO_PACKETS);
-				for (unsigned p = 0; p < ISO_PACKETS; p++)
+				t->num_iso_packets = (int)(ISO_PACKETS * s->per);
+				t->length = (int)(s->mps * ISO_PACKETS * s->per);
+				for (unsigned p = 0; p < ISO_PACKETS * s->per; p++)
 					t->iso_packet_desc[p].length = s->mps;
 				s->busy[n] = hd->h->u.submit_transfer(t) == 0;
 			}
@@ -1003,13 +1090,17 @@ static int iso_packet(struct hostdev *hd, struct usb_xfer *x)
 		}
 	} else {
 		struct libusb_transfer *t = s->t[s->filling];
-		if (!s->busy[s->filling] && x->len <= s->mps) {
+		if (!s->busy[s->filling] && x->len <= s->mps * s->per) {
 			memcpy(t->buffer + s->fill_len, x->data, x->len);
-			t->iso_packet_desc[s->filled].length = x->len;
+			for (unsigned q = 0, left = x->len; q < s->per; q++) {        /* (a frame's: in its first packets) */
+				unsigned n = left < s->mps ? left : s->mps;
+				t->iso_packet_desc[s->filled++].length = n;
+				left -= n;
+			}
 			s->fill_len += x->len;
 			x->actual = x->len;
-			if (++s->filled == ISO_PACKETS) {
-				t->num_iso_packets = ISO_PACKETS;
+			if (s->filled == ISO_PACKETS * s->per) {
+				t->num_iso_packets = (int)s->filled;
 				t->length = (int)s->fill_len;
 				s->busy[s->filling] = hd->h->u.submit_transfer(t) == 0;
 				s->filling = (s->filling + 1) % ISO_XFERS;
@@ -1063,6 +1154,51 @@ static void stop_iso(struct hostdev *hd, unsigned k)
 	free(s);
 }
 
+/* (fast) a bulk or interrupt TD in: what's carried from the TD before first, then from the device, a whole number of its packets */
+static int fast_in(struct hostdev *hd, struct usb_xfer *x, unsigned type, unsigned k, uint32_t mps)
+{
+	pthread_mutex_lock(&hd->lock);
+	uint32_t n = hd->carry_len[k] < x->len ? hd->carry_len[k] : x->len;
+	bool more = hd->carry_more[k];
+	memcpy(x->data, hd->carry[k], n);
+	memmove(hd->carry[k], hd->carry[k] + n, hd->carry_len[k] - n);
+	hd->carry_len[k] -= n;
+	pthread_mutex_unlock(&hd->lock);
+	if (n && (n == x->len || !more)) {
+		x->actual = n;          /* (the device's transfer ended here: short) */
+		return USB_OK;
+	}
+	uint32_t want = (x->len - n + mps - 1) / mps * mps;
+	uint8_t *buf = malloc(want ? want : 1);
+	if (!buf)
+		return USB_ERROR;
+	return submit(hd, x, type, buf, want, n);
+}
+
+/* (fast) a bulk or interrupt TD out: with more queued behind it, only whole packets of the device's go */
+static int fast_out(struct hostdev *hd, struct usb_xfer *x, unsigned type, unsigned k, uint32_t mps)
+{
+	pthread_mutex_lock(&hd->lock);
+	uint32_t held = hd->carry_len[k], total = held + x->len;
+	uint8_t *buf = malloc(total ? total : 1);
+	if (!buf) {
+		pthread_mutex_unlock(&hd->lock);
+		return USB_ERROR;
+	}
+	memcpy(buf, hd->carry[k], held);
+	memcpy(buf + held, x->data, x->len);
+	uint32_t keep = x->more && x->len && x->len % 64 == 0 ? total % mps : 0;      /* (64: as Mac OS has it) */
+	memcpy(hd->carry[k], buf + total - keep, keep);
+	hd->carry_len[k] = keep;
+	pthread_mutex_unlock(&hd->lock);
+	if (keep == total) {
+		free(buf);
+		x->actual = x->len;
+		return USB_OK;
+	}
+	return submit(hd, x, type, buf, total - keep, 0);
+}
+
 static int host_submit(struct usb_device *d, struct usb_xfer *x)
 {
 	struct hostdev *hd = host_of(d);
@@ -1071,17 +1207,21 @@ static int host_submit(struct usb_device *d, struct usb_xfer *x)
 		return USB_NODEV;
 	if (x->type == USB_CONTROL)
 		return control(hd, x);
-	unsigned type = hd->ep_type[EP_INDEX(x->ep)];
+	unsigned k = EP_INDEX(x->ep), type = hd->ep_type[k];
 	if (type == USB_CONTROL)
 		type = x->type;         /* (not in its descriptors: as the controller found it) */
 	if (type == USB_ISO)
 		return iso_packet(hd, x);
+	unsigned xfer = type == USB_INTERRUPT ? XFER_INTERRUPT : XFER_BULK;
+	uint32_t mps = hd->ep_mps[k];
+	if (hd->fast && mps > 64 && mps <= sizeof hd->carry[k])
+		return x->ep & USB_DIR_IN ? fast_in(hd, x, xfer, k, mps) : fast_out(hd, x, xfer, k, mps);
 	uint8_t *buf = malloc(x->len ? x->len : 1);
 	if (!buf)
 		return USB_ERROR;
 	if (!(x->ep & USB_DIR_IN))
 		memcpy(buf, x->data, x->len);
-	return submit(hd, x, type == USB_INTERRUPT ? XFER_INTERRUPT : XFER_BULK, buf, x->len);
+	return submit(hd, x, xfer, buf, x->len, 0);
 }
 
 static void host_cancel(struct usb_device *d, struct usb_xfer *x)
@@ -1114,6 +1254,7 @@ static void host_reset(struct usb_device *d)
 {
 	struct hostdev *hd = host_of(d);
 	give_up_all(hd);
+	drop_carry(hd, -1);
 	if (!hd->configured || atomic_load(&hd->gone))
 		return;
 	hd->configured = false;

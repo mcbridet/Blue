@@ -2614,15 +2614,15 @@ static void usb_state(struct machine *m)
 		snprintf(d->name, sizeof d->name, "%s", i->name[0] ? i->name : "(no name)");
 		snprintf(d->about, sizeof d->about, "%04x:%04x, %s", i->vendor, i->product, usbhost_speed_name(i->speed));
 		bool taken = false;
-		char fast[200];
+		char why[200];
 		for (unsigned p = 0; p < OHCI_PORTS; p++) {
 			const struct usbhost_info *t = usb_host_info(ohci_device(&m->ohci, p));
 			taken |= t && !strcmp(t->id, i->id);
 		}
 		if (taken)
 			snprintf(d->why_not, sizeof d->why_not, "It's connected to the Mac");
-		else if (usbhost_too_fast(i, fast, sizeof fast) || usbhost_keyboard_refused(i, fast, sizeof fast))
-			snprintf(d->why_not, sizeof d->why_not, "%s", fast);
+		else if (usbhost_keyboard_refused(i, why, sizeof why))
+			snprintf(d->why_not, sizeof d->why_not, "%s", why);
 		else if (!free_port)
 			snprintf(d->why_not, sizeof d->why_not, "Both of the Mac's USB ports are taken: disconnect one first");
 		else if (i->held && asking)

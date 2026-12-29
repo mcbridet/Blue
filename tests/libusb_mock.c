@@ -5,6 +5,12 @@
  * (usbmsd.h; 1209:0001, full speed, at 1-3) whose image is
  * BLUE_LIBUSB_MOCK_IMAGE, a high-speed device (1209:0002, 1-4), a hub,
  * and a low-speed keyboard (05ac:0201, 1-6) whose transfers just finish.
+ * The high-speed device sends back on bulk endpoint 1 what it's sent on
+ * bulk endpoint 2, in 512-byte packets as at high speed (a transfer asking
+ * for less than a packet brings has overflowed, as libusb would say); its
+ * vendor request 1 (in) answers the lengths of the transfers it was sent
+ * since last asked (16 bits each), and its isochronous endpoint 4 (in, 512
+ * bytes a microframe) brings 3 bytes a microframe, each its packet's number.
  * Transfers finish on the thread that handles events, a millisecond or
  * more after they're submitted (bulk in that the disk NAKs waits for data,
  * as on a bus). While a file named as the image with ".unplugged" added is
@@ -175,7 +181,7 @@ API int libusb_get_device_descriptor(libusb_device *d, struct libusb_device_desc
 	memset(dd, 0, sizeof *dd);
 	dd->bLength = 18;
 	dd->bDescriptorType = 1;
-	dd->bcdUSB = d->n == 1 ? 0x200 : 0x110;
+	dd->bcdUSB = d->n == 1 ? 0x210 : 0x110;
 	dd->bDeviceClass = d->n == 2 ? 9 : 0;
 	dd->bMaxPacketSize0 = 64;
 	dd->idVendor = d->n == 2 ? 0x05E3 : d->n == 3 ? 0x05AC : 0x1209;
@@ -196,12 +202,34 @@ static const struct libusb_interface_descriptor keyboard_interface = { 9, 4, 0, 
 								       NULL, 0 };
 static const struct libusb_interface keyboard_interfaces = { &keyboard_interface, 1 };
 static struct libusb_config_descriptor keyboard_config = { 9, 2, 34, 1, 1, 0, 0xA0, 50, &keyboard_interfaces, NULL, 0 };
+static const struct libusb_endpoint_descriptor fast_endpoints[4] = {
+	{ 7, 5, 0x81, 2, 512, 0, 0, 0, NULL, 0 },
+	{ 7, 5, 0x02, 2, 512, 0, 0, 0, NULL, 0 },
+	{ 7, 5, 0x83, 3, 1024, 4, 0, 0, NULL, 0 },
+	{ 7, 5, 0x84, 1, 0x0900, 1, 0, 0, NULL, 0 },  /* (two packets of 256 a microframe) */
+};
+static const struct libusb_interface_descriptor fast_interface = { 9, 4, 0, 0, 4, 0xFF, 0, 0, 0, fast_endpoints, NULL, 0 };
+static const struct libusb_interface fast_interfaces = { &fast_interface, 1 };
+static struct libusb_config_descriptor fast_config = { 9, 2, 46, 1, 1, 0, 0x80, 50, &fast_interfaces, NULL, 0 };
+static const uint8_t fast_device_bytes[18] = { 18, 1, 0x10, 2, 0, 0, 0, 64, 0x09, 0x12, 2, 0, 0, 1, 0, 0, 0, 1 };
+static const uint8_t fast_config_bytes[46] = {
+	9, 2, 46, 0, 1, 1, 0, 0x80, 50,
+	9, 4, 0, 0, 4, 0xFF, 0, 0, 0,
+	7, 5, 0x81, 2, 0x00, 0x02, 0,
+	7, 5, 0x02, 2, 0x00, 0x02, 0,
+	7, 5, 0x83, 3, 0x00, 0x04, 4,
+	7, 5, 0x84, 1, 0x00, 0x09, 1,
+};
+static uint8_t fast_loop[8192];         /* (sent, to come back) */
+static unsigned fast_looped;
+static uint16_t fast_sent[64];          /* (the lengths of the transfers sent, since last asked) */
+static unsigned fast_sends;
 
 API int libusb_get_config_descriptor_by_value(libusb_device *d, uint8_t value, struct libusb_config_descriptor **c)
 {
-	if ((d->n != 0 && d->n != 3) || value != 1)
+	if (d->n == 2 || value != 1)
 		return ERROR_NOT_FOUND;
-	*c = d->n == 3 ? &keyboard_config : &config1;
+	*c = d->n == 3 ? &keyboard_config : d->n == 1 ? &fast_config : &config1;
 	return 0;
 }
 
@@ -384,6 +412,64 @@ static bool run(struct libusb_transfer *t)
 	return true;
 }
 
+/* Carries out a transfer on the high-speed device (the lock held) */
+static void run_fast(struct libusb_transfer *t)
+{
+	t->status = ST_COMPLETED;
+	t->actual_length = 0;
+	if (t->type == 0) {
+		uint8_t *s = t->buffer, *data = t->buffer + 8;
+		unsigned len = (unsigned)t->length - 8, n = 0;
+		if (s[0] == 0x80 && s[1] == 6 && (s[3] == 1 || s[3] == 2)) {
+			n = s[3] == 1 ? sizeof fast_device_bytes : sizeof fast_config_bytes;
+			n = n < len ? n : len;
+			memcpy(data, s[3] == 1 ? fast_device_bytes : fast_config_bytes, n);
+		} else if (s[0] == 0xC0 && s[1] == 1) {
+			for (; n / 2 < fast_sends && n + 2 <= len; n += 2) {
+				data[n] = (uint8_t)fast_sent[n / 2];
+				data[n + 1] = (uint8_t)(fast_sent[n / 2] >> 8);
+			}
+			fast_sends = 0;
+		}
+		t->actual_length = (int)n;
+	} else if (t->type == 1) {
+		unsigned at = 0;
+		for (int p = 0; p < t->num_iso_packets; p++) {
+			struct libusb_iso_packet_descriptor *d = &t->iso_packet_desc[p];
+			d->status = ST_COMPLETED;
+			d->actual_length = d->length < 3 ? d->length : 3;
+			memset(t->buffer + at, p, d->actual_length);
+			at += d->length;
+		}
+	} else if (t->endpoint == 0x02) {
+		unsigned n = (unsigned)t->length;
+		if (n > sizeof fast_loop - fast_looped)
+			n = sizeof fast_loop - fast_looped;
+		memcpy(fast_loop + fast_looped, t->buffer, n);
+		fast_looped += n;
+		if (fast_sends < sizeof fast_sent / sizeof *fast_sent)
+			fast_sent[fast_sends++] = (uint16_t)t->length;
+		t->actual_length = (int)n;
+	} else if (t->endpoint == 0x81) {
+		unsigned sent = 0;
+		while (sent < fast_looped) {    /* (packets: a short one ends the transfer) */
+			unsigned p = fast_looped - sent < 512 ? fast_looped - sent : 512;
+			if (sent + p > (unsigned)t->length) {
+				t->status = ST_OVERFLOW;
+				sent = (unsigned)t->length;
+				break;
+			}
+			sent += p;
+			if (p < 512 || sent == (unsigned)t->length)
+				break;
+		}
+		memcpy(t->buffer, fast_loop, sent);
+		memmove(fast_loop, fast_loop + sent, fast_looped - sent);
+		fast_looped -= sent;
+		t->actual_length = (int)sent;
+	}
+}
+
 API int libusb_handle_events_timeout_completed(libusb_context *ctx, struct timeval *tv, int *completed)
 {
 	(void)ctx;
@@ -415,7 +501,13 @@ API int libusb_handle_events_timeout_completed(libusb_context *ctx, struct timev
 			t->status = ST_CANCELLED;
 			finished = true;
 		} else if (now >= queue[k].at) {
-			finished = t->dev_handle->dev->n != 0 ? (t->status = ST_COMPLETED, true) : run(t);
+			int n = t->dev_handle->dev->n;
+			if (n == 1 && t->endpoint == 0x81 && !fast_looped)
+				finished = false;       /* (nothing to send back yet) */
+			else if (n == 1)
+				finished = (run_fast(t), true);
+			else
+				finished = n != 0 ? (t->status = ST_COMPLETED, true) : run(t);
 		}
 		if (finished) {
 			done[n++] = t;

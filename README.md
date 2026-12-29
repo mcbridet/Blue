@@ -1202,15 +1202,15 @@ and QEMU do: plugged into one of the iMac's two USB ports, a device is
 Mac OS's, and Mac OS's drivers drive it as on a real iMac. Blue supplies
 no drivers; it only passes the device through.
 
-- **Which devices work:** USB 1.1 ones. The iMac's USB is 1.1, so a device
-  your computer connects at high speed (USB 2.0) or faster isn't taken;
-  plugged in through a USB 1.1 hub, most USB 2.0 devices connect at full
-  speed instead, and can be. Mac OS also needs a driver for the device:
-  Mac OS 9 has USB mass storage built in (USB disks and flash drives, and
-  USB floppy drives as far as its driver knows them; Mac OS 8.6 needs
-  Apple's USB Mass Storage Support 1.3.5, and 8.5 has none), and a device
-  of its maker's own design needs the maker's Mac OS drivers, installed in
-  Mac OS as on a real Mac.
+- **Which devices work:** most, at USB 1.1's speed. The iMac's USB is 1.1,
+  so a device your computer connects at high speed (USB 2.0) or faster
+  reaches Mac OS at full speed (USB 1.1's), as through a USB 1.1 hub; a
+  device that only works at high speed may not. Mac OS also needs a
+  driver for the device: Mac OS 9 has USB mass storage built in (USB
+  disks and flash drives, and USB floppy drives as far as its driver
+  knows them; Mac OS 8.6 needs Apple's USB Mass Storage Support 1.3.5, and
+  8.5 has none), and a device of its maker's own design needs the maker's
+  Mac OS drivers, installed in Mac OS as on a real Mac.
 - **Connecting one:** Blue's menu (F12) lists your computer's USB devices
   under the Mac's two ports, with Connect beside each (and why not, if it
   can't be), and Disconnect beside each port; Refresh lists them again.
@@ -1499,10 +1499,11 @@ version runs in Rosetta 2 without the JIT.
 Blue doesn't do everything a Mac of the time could:
 
 - **FireWire devices** of any kind.
-- **USB 2.0 speed:** USB devices go through at USB 1.1's, as on the iMac:
-  a device that only works at high speed, or isochronous transfers at it,
-  can't be passed through; nor can a USB hub, though devices behind one
-  can. A device macOS drives needs an administrator's password (see
+- **USB 2.0 speed:** USB devices go through at USB 1.1's, as on the iMac
+  (about 1 MB/s): a USB 2.0 device reaches Mac OS as a USB 1.1 one, and one
+  that only works at high speed, or streams (sound or video) more than
+  USB 1.1 can carry, may not work. A USB hub can't be passed through,
+  though devices behind one can. A device macOS drives needs an administrator's password (see
   [USB devices](#usb-devices)). Game controllers reach Mac OS as the
   keyboard and mouse, and through InputSprocket (see
   [Game controllers](#game-controllers)).
@@ -1611,15 +1612,16 @@ open one. Mac OS 9.0.x has no sound input.
 ### My USB device can't be connected, or Mac OS does nothing with it
 
 Blue's menu says why beside Connect (point at it), as does `blue boot
---usb` in the terminal. A device connected to your computer at high speed
-(USB 2.0) can't be passed through: plug it in through a USB 1.1 hub. On
-macOS, a device macOS drives itself needs an administrator's password,
-which macOS asks for when you connect it: if that's cancelled, connect it
-again; if the dialog never comes (in a session without a screen, over
-`ssh` say), start Blue with `sudo` instead. On Linux, a device needs a
+--usb` in the terminal. On macOS, a device macOS drives itself needs an
+administrator's password, which macOS asks for when you connect it: if
+that's cancelled, connect it again; if the dialog never comes (in a
+session without a screen, over `ssh` say), start Blue with `sudo` instead. On Linux, a device needs a
 udev rule (see [USB devices](#usb-devices)). If Mac OS gets the
 device but nothing happens, it has no driver for it: install its maker's
 Mac OS drivers in Mac OS (Mac OS 8.5 has no driver for USB disks at all).
+A USB 2.0 device reaches Mac OS at USB 1.1's full speed: if one misbehaves
+there, try it through a USB 1.1 hub, where it describes itself as a USB 1.1
+device of its own accord (`blue usb` says "full speed" for it then).
 
 ### The modem says NO CARRIER
 

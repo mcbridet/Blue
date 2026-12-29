@@ -331,6 +331,7 @@ static int service_td(struct ohci *o, uint32_t ed, uint32_t e[4], unsigned list)
 			a->x.type = list == LIST_PERIODIC ? USB_INTERRUPT : USB_BULK;     /* (Mac OS has bulk EDs on the control list) */
 			a->x.data = a->buf;
 			a->x.len = len;
+			a->x.more = (t[2] & PTR) != (e[1] & PTR);
 			a->x.actual = 0;
 			a->x.status = USB_PENDING;
 			atomic_store_explicit(&a->x.done, false, memory_order_relaxed);

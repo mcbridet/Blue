@@ -1090,9 +1090,9 @@ static int usb_devices(void)
 	if (!n)
 		printf("no USB devices (hubs aren't listed)\n");
 	for (unsigned k = 0; k < n && k < 64; k++) {
-		static const char *const speeds[] = { "low speed", "full speed", "high speed: can't be passed through",
-						      "super speed: can't be passed through" };
-		bool password = info[k].held && info[k].speed < USB_SPEED_HIGH && geteuid() != 0;
+		static const char *const speeds[] = { "low speed", "full speed", "high speed: Mac OS has it at full speed",
+						      "super speed: Mac OS has it at full speed" };
+		bool password = info[k].held && geteuid() != 0;
 		printf("%04x:%04x  %-9s %s (%s%s)\n", info[k].vendor, info[k].product, info[k].id,
 		       info[k].name[0] ? info[k].name : "(no name)", speeds[info[k].speed < 4 ? info[k].speed : 3],
 		       password ? "; macOS's driver has it: Blue asks for your password" : "");

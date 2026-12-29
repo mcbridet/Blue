@@ -45,6 +45,7 @@ enum usbproto_type {
 };
 
 #define USBPROTO_LOG 1u                 /* (SUBMIT's flags) the device's requests and transfers are printed */
+#define USBPROTO_MORE 2u                /* ... another TD is queued behind this one (usb.h's `more`) */
 
 struct usbproto_msg {
 	uint8_t type, dev, ep, xfer, flags;

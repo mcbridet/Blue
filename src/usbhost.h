@@ -15,9 +15,19 @@
  * helper, usbremote.h, which does it as root for Blue). Mac OS's
  * SET_CONFIGURATION and SET_INTERFACE are carried out on the device, so
  * that the host's view of it stays the same, as are CLEAR_FEATURE
- * (ENDPOINT_HALT) and, once Mac OS has configured it, bus resets. The
- * iMac's USB is 1.1: a device connected to the host at high speed (USB 2.0)
- * or faster isn't taken.
+ * (ENDPOINT_HALT) and, once Mac OS has configured it, bus resets.
+ *
+ * The iMac's USB is 1.1: a device connected to the host at high speed
+ * (USB 2.0) or faster is presented to Mac OS at full speed, as it would
+ * be through a USB 1.1 hub. Its configuration descriptors are rewritten
+ * as full speed's (bulk and interrupt packets of 64 bytes at most,
+ * intervals in frames, an isochronous packet a frame), and its data is
+ * moved so that short packets end transfers where they would at full
+ * speed: an IN TD that isn't a whole number of the device's packets asks
+ * for one more, and what doesn't fit is kept for the next TD; an OUT TD
+ * with more queued behind it sends only whole packets, the rest going
+ * with the next. A frame's isochronous packet is a whole frame's
+ * microframes, joined (in) or in the first of them (out).
  */
 #ifndef BLUE_USBHOST_H
 #define BLUE_USBHOST_H
@@ -82,9 +92,11 @@ const char *usbhost_speed_name(unsigned speed);
 bool usbhost_keyboard_refused(const struct usbhost_info *info, char *out, size_t size);
 
 /*
- * Whether the device can't be taken for its speed: the iMac's USB is 1.1, and a device the host has
- * at high speed or faster isn't. If so (true), why, in a sentence, in `out`.
+ * (A device the host has at high speed or faster, presented at full speed) descriptor `d` of type `type`
+ * (its first `n` bytes) as full speed's. A device's: endpoint 0's packets 64 bytes (SuperSpeed's are
+ * 512), USB 2.0 at most. A configuration's: bulk and interrupt packets of 64 bytes at most, interrupt
+ * intervals in frames, and isochronous endpoints a packet a frame (up to 1023 bytes). Others are left.
  */
-bool usbhost_too_fast(const struct usbhost_info *info, char *out, size_t size);
+void usbhost_full_speed(uint8_t type, uint8_t *d, uint32_t n);
 
 #endif

@@ -80,7 +80,7 @@ const char *usbproto_check_request(const struct usbproto_msg *m, const uint8_t *
 	case USBPROTO_SUBMIT: {
 		if (m->dev >= USBPROTO_DEVICES)
 			return "a transfer for no device";
-		if (m->flags & ~USBPROTO_LOG)
+		if (m->flags & ~(USBPROTO_LOG | USBPROTO_MORE))
 			return "a transfer with unknown flags";
 		if (m->ep & 0x70)
 			return "a transfer on no endpoint";

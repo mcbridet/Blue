@@ -142,6 +142,7 @@ static bool submit(struct helper *s, const struct usbproto_msg *m)
 	memcpy(r->x.setup, m->setup, 8);
 	r->x.data = r->buf;
 	r->x.len = m->len;
+	r->x.more = m->flags & USBPROTO_MORE;
 	if (!(m->ep & USB_DIR_IN))
 		memcpy(r->buf, s->data, m->len);
 	atomic_init(&r->x.done, false);

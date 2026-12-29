@@ -82,6 +82,7 @@ bool usbhost_test_mock(void);
 void usbhost_test_unmock(void);
 void usbhost_test_transfers(struct usb_device *d, bool (*gone)(const struct usb_device *));
 void usbhost_test_replug(void);
+void usbhost_test_fast(struct usb_device *d);
 void test_mp(void);
 void test_nvram(void);
 void test_startup(void);

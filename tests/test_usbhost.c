@@ -3,7 +3,8 @@
  * libusb (tests/libusb_mock.c, build/libusb-mock.so beside the tests) whose
  * device is a USB test disk: its transfers finish on libusb's thread, a
  * millisecond or more later, through the controller as Mac OS would make
- * them; and it's unplugged and plugged in again.
+ * them; and it's unplugged and plugged in again. Its high-speed device is
+ * presented at full speed: its descriptors, and its packets' lengths.
  */
 #include <fcntl.h>
 #include <limits.h>
@@ -203,6 +204,117 @@ void usbhost_test_transfers(struct usb_device *d, bool (*gone)(const struct usb_
 	mem_free(&mem);
 }
 
+/* A control request on endpoint 0 (its data at `data`, `len` bytes, in or out), through the controller */
+static bool control(const uint8_t setup[8], uint32_t data, uint32_t len)
+{
+	bool in = setup[0] & USB_DIR_IN;
+	memcpy(mem_ptr(&mem, 0x8000), setup, 8);
+	td(0x5000, TD_FLAGS(0, 2), 0x8000, 8, len ? 0x5040 : 0x5080);
+	td(0x5040, TD_FLAGS(in ? 2 : 1, 3) | 1u << 18, data, len, 0x5080);
+	td(0x5080, TD_FLAGS(in && len ? 1 : 2, 3), 0, 0, 0x50C0);
+	put(0x4004, 0x50C0);
+	put(0x4008, 0x5000);
+	wr(0x08, 2);
+	return until_head(0x4000, 0x50C0);
+}
+
+/* Bulk TDs on the ED at `e` (`n` of them, at `data`, `len[]` bytes each, one after another), through the controller */
+static bool bulk(uint32_t e, uint32_t data, const uint32_t *len, unsigned n)
+{
+	uint32_t at = 0x5400;
+	for (unsigned k = 0; k < n; k++, at += 0x40) {
+		td(at, TD_FLAGS(get(e) & 1u << 12 ? 2 : 1, 0) | 1u << 18, data, len[k], at + 0x40);
+		data += len[k];
+	}
+	put(e + 4, at);
+	put(e + 8, 0x5400 | (get(e + 8) & 2u));
+	wr(0x08, 4);
+	return until_head(e, at);
+}
+
+/* What's moved by the TDs bulk() made: the first TD's data left unmoved (CBP: 0 once all moved) */
+static uint32_t unmoved(unsigned k)
+{
+	uint32_t cbp = get(0x5400 + 0x40 * k + 4), be = get(0x5400 + 0x40 * k + 12);
+	return cbp ? be - cbp + 1 : 0;
+}
+
+void usbhost_test_fast(struct usb_device *d)
+{
+	CHECK_EQ(d->speed, USB_SPEED_FULL);
+	if (mem_init(&mem)) {
+		CHECK(!"mem_init");
+		d->ops->destroy(d);
+		return;
+	}
+	mem_map(&mem, 0, RAM, MEM_RWX);
+	ohci_init(&usb, &mem);
+	wr(0x18, HCCA);
+	wr(0x04, 0x80 | 0x3C);
+	CHECK(ohci_connect(&usb, 0, d));
+	wr(0x54, 0x10);
+	now += 10 * FRAME;
+	ohci_set_time(&usb, now);
+	ed(0x4000, 64u << 16, 0x50C0, 0x50C0, 0);
+	wr(0x20, 0x4000);
+
+	/* its descriptors, as full speed's: USB 2.0 at most, packets of 64 bytes, an interval of a frame */
+	CHECK(control((uint8_t[8]){ 0x80, 6, 0, 1, 0, 0, 18, 0 }, 0x9000, 18));
+	CHECK_EQ(mem_r8(&mem, 0x9000 + 2), 0x00);
+	CHECK_EQ(mem_r8(&mem, 0x9000 + 3), 0x02);
+	CHECK_EQ(mem_r8(&mem, 0x9000 + 7), 64);
+	CHECK(control((uint8_t[8]){ 0x80, 6, 0, 2, 0, 0, 46, 0 }, 0x9000, 46));
+	static const uint8_t endpoints[28] = {
+		7, 5, 0x81, 2, 64, 0, 0,
+		7, 5, 0x02, 2, 64, 0, 0,
+		7, 5, 0x83, 3, 64, 0, 1,                /* (8 microframes: a frame) */
+		7, 5, 0x84, 1, 0xFF, 0x03, 1,           /* (512 bytes a microframe: as many as fit a frame) */
+	};
+	CHECK(!memcmp(mem_ptr(&mem, 0x9000 + 18), endpoints, sizeof endpoints));
+	CHECK(control((uint8_t[8]){ 0, 9, 1, 0, 0, 0, 0, 0 }, 0, 0));
+
+	/* out: with a TD queued behind, only whole packets of 512 go; the rest goes with the next */
+	ed(0x4040, 2u << 7 | 1u << 11 | 64u << 16, 0x5400, 0x5400, 0x4080);
+	ed(0x4080, 1u << 7 | 2u << 11 | 64u << 16, 0x5400, 0x5400, 0);
+	wr(0x28, 0x4040);
+	for (unsigned k = 0; k < 1024; k++)
+		mem_w8(&mem, 0x10000 + k, (uint8_t)(k % 251));
+	CHECK(bulk(0x4040, 0x10000, (uint32_t[]){ 576, 448 }, 2));
+	CHECK(control((uint8_t[8]){ 0xC0, 1, 0, 0, 0, 0, 8, 0 }, 0x9000, 8));
+	CHECK_EQ(mem_r8(&mem, 0x9000) | mem_r8(&mem, 0x9001) << 8, 512);
+	CHECK_EQ(mem_r8(&mem, 0x9002) | mem_r8(&mem, 0x9003) << 8, 512);
+
+	/* in: a TD of less than a packet asks for a packet, the rest coming with the TDs after */
+	memset(mem_ptr(&mem, 0x20000), 0, 1024);
+	CHECK(bulk(0x4080, 0x20000, (uint32_t[]){ 64, 512, 448 }, 3));
+	CHECK(!memcmp(mem_ptr(&mem, 0x20000), mem_ptr(&mem, 0x10000), 1024));
+	CHECK(unmoved(0) == 0 && unmoved(1) == 0 && unmoved(2) == 0);
+	/* ... and where the device's transfer ended (short), so does Mac OS's */
+	CHECK(bulk(0x4040, 0x10000, (uint32_t[]){ 100 }, 1));
+	memset(mem_ptr(&mem, 0x20000), 0, 128);
+	CHECK(bulk(0x4080, 0x20000, (uint32_t[]){ 64, 64 }, 2));
+	CHECK(unmoved(0) == 0 && unmoved(1) == 28);
+	CHECK(!memcmp(mem_ptr(&mem, 0x20000), mem_ptr(&mem, 0x10000), 100));
+	CHECK(control((uint8_t[8]){ 0xC0, 1, 0, 0, 0, 0, 8, 0 }, 0x9000, 8));
+	CHECK_EQ(mem_r8(&mem, 0x9000), 100);
+
+	/* isochronous in: a frame's microframes in one packet */
+	uint8_t frame[1023];
+	struct usb_xfer x = { .ep = 0x84, .type = USB_ISO, .data = frame, .len = sizeof frame };
+	for (int k = 0; k < 500 && !x.actual; k++) {
+		CHECK_EQ(d->ops->submit(d, &x), USB_OK);
+		if (!x.actual)
+			usleep(2000);
+	}
+	CHECK_EQ(x.actual, 24);
+	CHECK(frame[0] % 8 == 0 && frame[3] == frame[0] + 1 && frame[23] == frame[0] + 7);       /* (packets 8n to 8n+7) */
+
+	CHECK(ohci_disconnect(&usb, 0) == d);
+	d->ops->destroy(d);
+	ohci_free(&usb);
+	mem_free(&mem);
+}
+
 void test_usbhost(void)
 {
 	if (!usbhost_test_mock())
@@ -223,7 +335,7 @@ void test_usbhost(void)
 	CHECK(usbhost_matches(&info[1], "1-4"));
 	CHECK(!strcmp(info[2].id, "1-6"));
 	CHECK_EQ(info[2].speed, USB_SPEED_LOW);
-	/* the listing says which is a keyboard (the helper won't take one macOS's driver has) and which is too fast for the iMac */
+	/* the listing says which is a keyboard (the helper won't take one macOS's driver has) */
 	CHECK(info[2].keyboard && !info[0].keyboard && !info[1].keyboard);
 	char why[240];
 	CHECK(!usbhost_keyboard_refused(&info[2], why, sizeof why));    /* (macOS's driver doesn't have it: it's taken as it is) */
@@ -235,15 +347,15 @@ void test_usbhost(void)
 	macs = info[0];
 	macs.held = true;
 	CHECK(!usbhost_keyboard_refused(&macs, why, sizeof why));       /* (a disk) */
-	CHECK(usbhost_too_fast(&info[1], why, sizeof why) && strstr(why, "high speed") && strstr(why, "1.1"));
-	CHECK(!usbhost_too_fast(&info[0], why, sizeof why) && !usbhost_too_fast(&info[2], why, sizeof why));
 	CHECK(!strcmp(usbhost_speed_name(USB_SPEED_LOW), "low speed") && !strcmp(usbhost_speed_name(USB_SPEED_SUPER), "super speed"));
 	struct usb_device *k = usbhost_open(h, "05ac:0201", NULL, err, sizeof err);     /* (a keyboard) */
 	CHECK(k != NULL);
 	if (k)
 		k->ops->destroy(k);
-	CHECK(usbhost_open(h, "1209:0002", NULL, err, sizeof err) == NULL);  /* high speed */
-	CHECK(strstr(err, "high") != NULL);
+	struct usb_device *f = usbhost_open(h, "1209:0002", NULL, err, sizeof err);   /* (high speed: Mac OS's, at full) */
+	CHECK(f != NULL);
+	if (f)
+		usbhost_test_fast(f);
 	CHECK(usbhost_open(h, "2-1", NULL, err, sizeof err) == NULL);
 	struct usb_device *d = usbhost_open(h, "1-3", NULL, err, sizeof err);
 	CHECK(d != NULL);

@@ -706,8 +706,7 @@ static void describe_usb(struct launcher *l, struct ui_launcher *out)
 		snprintf(u->about, sizeof u->about, "%s, %s", vidpid, usbhost_speed_name(i->speed));
 		u->connected = l->usb[k].connected;
 		u->password = i->held && !i->keyboard && geteuid() != 0;
-		if (!u->saved && !usbhost_too_fast(i, u->why_not, sizeof u->why_not) &&
-		    !usbhost_keyboard_refused(i, u->why_not, sizeof u->why_not) && m->usbs >= SETTINGS_USBS)
+		if (!u->saved && !usbhost_keyboard_refused(i, u->why_not, sizeof u->why_not) && m->usbs >= SETTINGS_USBS)
 			snprintf(u->why_not, sizeof u->why_not, "The Mac has two USB ports, and two devices are chosen already: "
 				 "take one away first");
 	}

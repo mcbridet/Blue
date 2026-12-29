@@ -648,7 +648,7 @@ streams going. A transfer given up (CANCEL) gets no answer; one that
 comes anyway is dropped by its ID.
 
 Its security: the helper only does USB. It takes only devices Blue
-names, through usbhost.c's checks (no hubs, nothing at high speed), and
+names, through usbhost.c's checks (no hubs), and
 no keyboards (a device with an interface of HID's boot keyboard, in any
 configuration), so that nothing typed can go through it; at most four at
 once and 64 transfers each, and checks every message
@@ -671,10 +671,34 @@ user, without the dialog, for the tests (with `BLUE_LIBUSB` and
 is how long, in milliseconds, the helper is to be slow to start, as a password is.
 
 **High speed:** the iMac's OHCI is USB 1.1, and a device the host has
-connected at high speed (or faster) isn't taken, as QEMU's OHCI doesn't
-take one: presenting it as full speed would mean rewriting its
-descriptors' packet sizes and polling intervals, and splitting and joining
-transfers, where USB's short packets end transfers at 64 bytes on one side
-and 512 on the other, and a device's protocol may depend on them. Through
-a USB 1.1 hub, a USB 2.0 device connects at full speed, with full-speed
-descriptors of its own, and passes through as it is.
+connected at high speed (or SuperSpeed) is presented to Mac OS at full
+speed, as a USB 1.1 hub would have it connect (QEMU's OHCI refuses one
+instead). Its answers to GET_DESCRIPTOR are rewritten: the device's says
+USB 2.0 at most, with endpoint 0's packets 64 bytes (SuperSpeed's are
+512); the configuration's endpoints have full speed's packet sizes (bulk
+and interrupt 64 bytes at most) and intervals (an interrupt endpoint's
+microframes in frames, at least one; an isochronous endpoint every frame,
+its packet a frame's worth of the device's, up to 1023 bytes).
+
+Its data is then moved so that transfers end where they would at full
+speed, where a short packet ends one: on the host the device's packets
+are 512 bytes (bulk; SuperSpeed's 1024), in Mac OS 64. An IN TD that
+isn't a whole number of the device's packets asks libusb for one more
+(else a packet bigger than the room left would overflow, babble on the
+wire), and what doesn't fit is kept for the endpoint's next TD: that one
+takes it first, and asks the device for the rest only if the transfer it
+came from was full (else the device's transfer ended there, and so does
+Mac OS's, short). An OUT TD whose controller has another queued behind
+it on the endpoint (usb.h's `more`: its NextTD isn't the ED's TailP) and
+that is a whole number of 64-byte packets sends only whole packets of
+the device's, holding the rest for the next TD, since a short packet
+part way would end the transfer on the device; a last TD sends all. What's
+held is forgotten at a reset, SET_CONFIGURATION, SET_INTERFACE (its
+interface's endpoints) and CLEAR_FEATURE (ENDPOINT_HALT, its endpoint).
+Isochronous streams go a frame of microframes at a time: in, a frame's
+packets are joined into Mac OS's one (up to 1023 bytes); out, Mac OS's
+packet goes in the first of the frame's (more only if it doesn't fit),
+so that no sample is split. A stream of more than 1023 bytes a frame
+can't fit full speed, and a device whose own driver needs high speed
+may refuse the rest; neither can be helped. The helper's protocol
+carries `more` as SUBMIT's flag USBPROTO_MORE.
