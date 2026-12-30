@@ -324,6 +324,9 @@ static void say_found(struct install *in)
 		add(line, sizeof line, "; " INSTALL_PREFS_NAME " says %s", ck->never ? "not to offer them" : "to offer them");
 	printf("tools: on \"%s\", %s\n", ck->volume, line);
 	in->never = "Don't Ask Again";
+	in->question[0] = '\0';
+	/* Leave room for the instructions without cutting through a UTF-8 name. */
+	const char *volume = strlen(ck->volume) <= 220 ? ck->volume : "Startup Disk";
 	if (ck->early_version) {
 		if (!todo)
 			return;
@@ -331,7 +334,7 @@ static void say_found(struct install *in)
 		for (unsigned t = 0, k = 0; t < TOOLS_FILES; t++)
 			if (pending[t])
 				add(in->question, sizeof in->question, "%s%s", joint(k++, todo), tool_name(t));
-		add(in->question, sizeof in->question, " on \"%.220s\"?", ck->volume);
+		add(in->question, sizeof in->question, " on \"%s\"?", volume);
 		if (pending[TOOLS_ENHANCEMENTS])
 			add(in->question, sizeof in->question, " Blue Enhancements shares clipboard text and adds scroll wheel "
 			    "support and seamless mode.%s", helper_supports_resize(ck->early_version) ?
@@ -356,20 +359,20 @@ static void say_found(struct install *in)
 	}
 	const char *apple = on && gl_todo ? APPLE_GOES : "";
 	if (!installed) {
-		snprintf(in->question, sizeof in->question,
-			 "Blue's guest tools aren't installed on \"%s\". " ABOUT "%s", ck->volume, apple);
+		add(in->question, sizeof in->question,
+		    "Blue's guest tools aren't installed on \"%s\". " ABOUT "%s", volume, apple);
 		in->yes = "Install and Restart";
 		return;
 	}
 	if (!todo && ck->apple_restore) {
-		snprintf(in->question, sizeof in->question, "Blue's OpenGL libraries aren't on \"%s\", and Apple's are in "
-			 "\"" DISABLED_NAME "\": put Apple's back in \"" EXTENSIONS_NAME "\"?", ck->volume);
+		add(in->question, sizeof in->question, "Blue's OpenGL libraries aren't on \"%s\", and Apple's are in "
+		    "\"" DISABLED_NAME "\": put Apple's back in \"" EXTENSIONS_NAME "\"?", volume);
 		in->yes = "Put Back and Restart";
 		return;
 	}
 	if (!todo) {
-		snprintf(in->question, sizeof in->question, "Apple's OpenGL libraries are in \"" EXTENSIONS_NAME "\" on "
-			 "\"%s\" with Blue's: move Apple's to \"" DISABLED_NAME "\"?", ck->volume);
+		add(in->question, sizeof in->question, "Apple's OpenGL libraries are in \"" EXTENSIONS_NAME "\" on "
+		    "\"%s\" with Blue's: move Apple's to \"" DISABLED_NAME "\"?", volume);
 		in->yes = "Move and Restart";
 		return;
 	}
@@ -378,9 +381,9 @@ static void say_found(struct install *in)
 		if (pending[t])
 			add(what, sizeof what, "%s%s %s", joint(k++, todo), tool_name(t),
 			    ck->tool[t].state == INSTALL_MISSING ? "isn't installed" : "is from another version of Blue");
-	snprintf(in->question, sizeof in->question, "Blue's guest tools on \"%s\" need updating: %s.%s%s", ck->volume,
-		 what, ck->apple_restore ? " Apple's OpenGL libraries go back to \"" EXTENSIONS_NAME "\"." : "",
-		 ck->apple_disable ? " Apple's OpenGL libraries go to \"" DISABLED_NAME "\"." : apple);
+	add(in->question, sizeof in->question, "Blue's guest tools on \"%s\" need updating: %s.%s%s", volume,
+	    what, ck->apple_restore ? " Apple's OpenGL libraries go back to \"" EXTENSIONS_NAME "\"." : "",
+	    ck->apple_disable ? " Apple's OpenGL libraries go to \"" DISABLED_NAME "\"." : apple);
 	in->yes = "Update and Restart";
 }
 
