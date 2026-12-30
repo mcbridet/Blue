@@ -116,9 +116,19 @@ status bar are in the window's own units (points), whatever the scale.
 
 ## Keyboard and mouse
 
-In the window, the GUI key (Command on a Mac keyboard, the Windows or
+By default, the GUI key (Command on a Mac keyboard, the Windows or
 Super key on a PC's) is Mac OS's Command key, Alt is Option, and Control
-is Control. The left mouse button is the Mac's; the right one is a
+is Control. **Input → Swap Option and Command** (`swap-option-command = on`
+in `[machine]` or `[machine NAME]`, off by default) exchanges Alt and GUI
+on each side for the guest keyboard and the controller mapping dialog's
+**Press a Key…**. Existing controller bindings and input scripts keep their
+ADB codes. Both Commands send a single ADB `0x37` press and a release
+when the last one comes up. Left and right Option have independent raw
+codes `0x3A` and `0x7C`. A change takes effect once all four keys are up.
+Physical GUI still drives the macOS shortcut cleanup, and Blue's menu,
+text fields and mouse release shortcut still use the host keys.
+
+The left mouse button is the Mac's; the right one is a
 Control-click (Control pressed, a click, Control let go), for Mac OS 8's
 contextual menus, while the Mac's cursor shows, unless that's turned off
 (Blue's menu, or `--no-right-click`) or a game has the mouse (below): then

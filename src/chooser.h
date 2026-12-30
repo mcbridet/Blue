@@ -2,14 +2,12 @@
  * The host's own file chooser, for the window's menu (a drive's Insert...)
  * and the launcher (disks, CDs, floppies, a folder to share, where a new
  * disk goes): on macOS an NSOpenPanel or NSSavePanel (chooser_mac.m),
- * elsewhere zenity's or kdialog's, whichever is on the PATH. Neither the window's thread, which opens it,
+ * on Haiku filepanel, elsewhere zenity or kdialog. Neither the window's thread, which opens it,
  * nor the machine's waits for it: the window looks again (chooser_poll())
  * when it's woken.
  *
- * It isn't what Blue uses by default: its own file browser (browser.h), in the
- * window, is, so that choosing a file is the same everywhere and needs no
- * other program. BLUE_CHOOSER=host in the environment has display.c use
- * this instead.
+ * BLUE_CHOOSER=host selects this (the default on Haiku).
+ * BLUE_CHOOSER=blue selects Blue's own browser (browser.h).
  */
 #ifndef BLUE_CHOOSER_H
 #define BLUE_CHOOSER_H

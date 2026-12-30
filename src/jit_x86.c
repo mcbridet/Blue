@@ -14,6 +14,8 @@
 #ifdef __APPLE__
 #include <sys/sysctl.h>
 #include <sys/ucontext.h>
+#elif defined(__HAIKU__)
+#include <signal.h>
 #else
 #include <ucontext.h>
 #endif
@@ -3534,6 +3536,8 @@ uintptr_t arch_context_pc(void *ctx)
 	ucontext_t *uc = ctx;
 #ifdef __APPLE__
 	return (uintptr_t)uc->uc_mcontext->__ss.__rip;
+#elif defined(__HAIKU__)
+	return uc->uc_mcontext.rip;
 #else
 	return (uintptr_t)uc->uc_mcontext.gregs[REG_RIP];
 #endif
@@ -3544,6 +3548,8 @@ void arch_set_context_pc(void *ctx, const void *pc)
 	ucontext_t *uc = ctx;
 #ifdef __APPLE__
 	uc->uc_mcontext->__ss.__rip = (uint64_t)(uintptr_t)pc;
+#elif defined(__HAIKU__)
+	uc->uc_mcontext.rip = (uintptr_t)pc;
 #else
 	uc->uc_mcontext.gregs[REG_RIP] = (greg_t)(uintptr_t)pc;
 #endif

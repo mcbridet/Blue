@@ -155,9 +155,22 @@ static void *watch(void *arg)
 
 struct chooser *chooser_spawn(const struct chooser_request *rq, void (*wake)(void *), void *arg)
 {
-	char prog[1024], title[256], start[1024];
-	const char *home = getenv("HOME");
+	char prog[1024], title[256];
 	snprintf(title, sizeof title, "%s", rq->message);
+#ifdef __HAIKU__
+	/* Haiku's filepanel prints one path and returns 1 on Cancel. */
+	if (!on_path("filepanel", prog, sizeof prog))
+		return NULL;
+	char *argv[] = { prog, "--single", "--title", title, "--load", "--kind",
+			 rq->kind == CHOOSER_FOLDER ? "d" : "f", NULL };
+	if (rq->kind == CHOOSER_SAVE) {
+		argv[4] = "--save";
+		argv[5] = rq->name ? "--name" : NULL;
+		argv[6] = (char *)rq->name;
+	}
+#else
+	char start[1024];
+	const char *home = getenv("HOME");
 	snprintf(start, sizeof start, "%s/", home ? home : ".");
 	if (rq->kind == CHOOSER_SAVE && rq->name)
 		snprintf(start + strlen(start), sizeof start - strlen(start), "%s", rq->name);
@@ -175,8 +188,11 @@ struct chooser *chooser_spawn(const struct chooser_request *rq, void (*wake)(voi
 		kdialog[3] = "--getsavefilename";
 	}
 	char **argv = on_path("zenity", prog, sizeof prog) ? zenity : on_path("kdialog", prog, sizeof prog) ? kdialog : NULL;
+	if (!argv)
+		return NULL;
+#endif
 	int fds[2];
-	if (!argv || pipe(fds))
+	if (pipe(fds))
 		return NULL;
 	fcntl(fds[0], F_SETFD, FD_CLOEXEC);
 	fcntl(fds[1], F_SETFD, FD_CLOEXEC);

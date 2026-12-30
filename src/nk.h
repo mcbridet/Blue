@@ -131,6 +131,7 @@ struct nk_boot_options {
 	unsigned scale;         /* the window's scale: display pixels to a screen pixel (0: Auto, display.h) */
 	bool no_status_bar;     /* the window starts without its status bar */
 	bool seamless;          /* seamless mode: Mac OS's windows float over the host desktop */
+	bool swap_option_command; /* swap Alt and GUI on each side of the guest keyboard */
 	bool slow_68k;          /* pace the ROM's 68k emulator after Finder starts */
 	unsigned mhz_68k;
 	bool no_net;            /* no host network behind the guest's Ethernet (real time has one) */

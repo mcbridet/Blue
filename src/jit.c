@@ -28,6 +28,8 @@ const char *jit_unavailable(void)
 #include <pthread.h>
 #include <stdatomic.h>
 #include <time.h>
+#elif defined(__HAIKU__)
+#include <image.h>
 #endif
 
 #include "ppc_fp.h"
@@ -887,9 +889,22 @@ static void prof_start(struct jit *j, const char *window)
 	prof.thread = mach_thread_self();
 	prof.running = !pthread_create(&prof.sampler, NULL, prof_thread, NULL);
 #else
+#ifdef __HAIKU__
+	/* Haiku's linker doesn't supply __executable_start. */
+	image_info image;
+	int32 cookie = 0;
+	while (get_next_image_info(0, &cookie, &image) == B_OK) {
+		if (image.type == B_APP_IMAGE) {
+			prof.text_lo = (uintptr_t)image.text;
+			prof.text_hi = prof.text_lo + image.text_size;
+			break;
+		}
+	}
+#else
 	extern char __executable_start, etext;
 	prof.text_lo = (uintptr_t)&__executable_start;
 	prof.text_hi = (uintptr_t)&etext;
+#endif
 	struct sigaction sa = { 0 };
 	sa.sa_sigaction = prof_signal;
 	sa.sa_flags = SA_SIGINFO | SA_RESTART;

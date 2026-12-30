@@ -555,8 +555,15 @@ static int scan(struct share *s, const struct stat *st)
  */
 static int build(struct share *s)
 {
-	if (hfs_build(&s->layout, s->entries, s->n, DISK_MAX_SIZE, 0, s->entries[0].created) &&
-	    hfs_build(&s->layout, s->entries, s->n, 0, MIN_FREE, s->entries[0].created)) {
+#ifdef __HAIKU__
+	/* BFS allocates the intervening space on a write to the backup MDB
+	 * near the end. Size the volume to the folder plus room for writes. */
+	int rc = hfs_build(&s->layout, s->entries, s->n, 0, 256ull << 20, s->entries[0].created);
+#else
+	int rc = hfs_build(&s->layout, s->entries, s->n, DISK_MAX_SIZE, 0, s->entries[0].created) &&
+		 hfs_build(&s->layout, s->entries, s->n, 0, MIN_FREE, s->entries[0].created);
+#endif
+	if (rc) {
 		fprintf(stderr, "share: %s has too many files for an HFS volume (%u)\n", s->dir, s->n);
 		return -1;
 	}

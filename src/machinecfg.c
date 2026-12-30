@@ -75,6 +75,8 @@ bool machinecfg_from_options(struct settings_machine *m, const struct nk_boot_op
 		m->integer_scale = 1;
 	if (opt->seamless)
 		m->seamless = 1;
+	if (opt->swap_option_command)
+		m->swap_option_command = 1;
 	if (opt->slow_68k)
 		m->slow_68k = 1;
 	m->mhz_68k = opt->mhz_68k;
@@ -134,6 +136,8 @@ void machinecfg_apply(const struct settings_machine *m, struct nk_boot_options *
 	opt->no_status_bar = m->status_bar == 0 ? true : opt->no_status_bar;
 	opt->integer_scale = m->integer_scale == 1 ? true : opt->integer_scale;
 	opt->seamless = m->seamless == 1 ? true : opt->seamless;
+	if (m->swap_option_command >= 0)
+		opt->swap_option_command = m->swap_option_command == 1;
 	if (m->slow_68k >= 0)
 		opt->slow_68k = m->slow_68k == 1;
 	if (m->mhz_68k)
@@ -195,6 +199,7 @@ void machinecfg_reset(struct nk_boot_options *opt)
 	opt->scale = 0;
 	opt->integer_scale = false;
 	opt->seamless = false;
+	opt->swap_option_command = false;
 	opt->slow_68k = false;
 	opt->mhz_68k = 0;
 	opt->no_gpu = opt->no_net = opt->no_modem = opt->no_sound = opt->no_status_bar = false;

@@ -346,7 +346,11 @@ static void test_volume(void)
 	if (!s)
 		goto out;
 	const struct disk_backend *b = share_disk(s);
+#ifdef __HAIKU__
+	CHECK(b->size >= (256ull << 20) && b->size < (512ull << 20));
+#else
 	CHECK(b->size == DISK_MAX_SIZE);                        /* (as big as a disk gets: 128 GB) */
+#endif
 	struct hfsread_volume v;
 	CHECK_EQ(hfsread_open_with(&v, b->read, b->ctx, b->size), 0);
 	CHECK(!v.plus && !v.blessed && (v.attributes & HFS_UNMOUNTED));
@@ -452,7 +456,11 @@ static void test_big_files(void)
 		CHECK(hfsread_open_with(&v, b->read, b->ctx, b->size) == 0 && hfsread_walk(&v, look, &seen) == 0);
 		CHECK_EQ(seen.files, 2);
 		CHECK(seen.found[0].data.size == HFS_MAX_FORK && !seen.found[1].id);
+#ifdef __HAIKU__
+		CHECK(b->size >= HFS_MAX_FORK + (256ull << 20) && b->size < (3ull << 30));
+#else
 		CHECK(b->size == DISK_MAX_SIZE);
+#endif
 		char end[4];
 		CHECK(hfsread_read(&v, &seen.found[0].data, HFS_MAX_FORK - 4, end, 4) == 0 && !memcmp(end, "END!", 4));
 		CHECK(hfsread_read(&v, &seen.found[2].data, 0, end, 4) == 0 && !memcmp(end, "smal", 4));

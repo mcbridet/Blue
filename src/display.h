@@ -297,6 +297,9 @@ bool display_seamless_supported(const struct display *d);
  * hidden (the menu toggles it too); and what it shows.
  */
 void display_status_bar(struct display *d, bool on);
+
+/* Guest keyboard only. A chord already in progress keeps its mapping until all four keys are up. */
+void display_swap_option_command(struct display *d, bool on);
 void display_status(struct display *d, const struct ui_status *s);
 
 /*

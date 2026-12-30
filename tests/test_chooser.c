@@ -83,6 +83,28 @@ void test_chooser(void)
 	/* none on the PATH */
 	CHECK(chooser_spawn(file("Choose a disk image"), wake, NULL) == NULL);
 
+#ifdef __HAIKU__
+	stand_in("filepanel", "[ \"$1\" = --single ] && [ \"$2\" = --title ] || exit 3\n"
+		 "case \"$4 $5 $6\" in\n"
+		 "'--load --kind f') echo '/some/Disk One.img';;\n"
+		 "'--load --kind d') echo /some/Folder;;\n"
+		 "'--save --name Macintosh HD.img') echo /made/Disk.img;;\n"
+		 "*) exit 3;; esac");
+	const char *expected[] = { "/some/Disk One.img", "/some/Folder", "/made/Disk.img" };
+	for (unsigned i = 0; i < 3; i++) {
+		struct chooser *c = chooser_spawn(kind((enum chooser_kind)i, "Choose", "Macintosh HD.img"), wake, NULL);
+		CHECK(c != NULL);
+		if (c) {
+			CHECK_EQ(outcome(c, &path), CHOOSER_CHOSEN);
+			CHECK(path && !strcmp(path, expected[i]));
+			free(path);
+		}
+	}
+	stand_in("filepanel", "exit 1");
+	struct chooser *cancel = chooser_spawn(file("Choose"), wake, NULL);
+	CHECK(cancel && outcome(cancel, &path) == CHOOSER_CANCELLED);
+	stand_in("filepanel", NULL);
+#else
 	/* zenity: asked for a file, titled; what it prints is the file chosen */
 	stand_in("zenity", "[ \"$1\" = --file-selection ] && [ \"$2\" = --title ] && [ \"$3\" = \"Choose a disk image\" ] "
 		 "|| exit 3\necho \"/some/where/Disk One.img\"");
@@ -174,6 +196,7 @@ void test_chooser(void)
 	}
 
 	stand_in("kdialog", NULL);
+#endif
 	rmdir(dir);
 	if (path_was)
 		setenv("PATH", path_was, 1);

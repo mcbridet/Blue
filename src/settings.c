@@ -23,6 +23,10 @@ bool settings_default_path(char *out, size_t size)
 	if (!home || home[0] != '/')
 		return false;
 	return (size_t)snprintf(out, size, "%s/Library/Application Support/Blue/" FILE_NAME, home) < size;
+#elif defined(__HAIKU__)
+	if (!home || home[0] != '/')
+		return false;
+	return (size_t)snprintf(out, size, "%s/config/settings/Blue/" FILE_NAME, home) < size;
 #else
 	const char *config = getenv("XDG_CONFIG_HOME");
 	if (config && config[0] == '/')
@@ -37,7 +41,7 @@ void settings_machine_init(struct settings_machine *m)
 {
 	memset(m, 0, sizeof *m);
 	m->gpu = m->net = m->modem = m->sound = m->status_bar = m->integer_scale = m->seamless =
-		m->old_world = m->slow_68k = m->scale = -1;
+		m->old_world = m->slow_68k = m->swap_option_command = m->scale = -1;
 }
 
 void settings_init(struct settings *s)
@@ -60,7 +64,7 @@ bool settings_machine_given(const struct settings_machine *m)
 {
 	return m->ram_mb || m->rom[0] || m->enabler[0] || m->nvram[0] || m->share[0] || m->phonebook[0] || m->gpu >= 0 || m->net >= 0 ||
 	       m->modem >= 0 || m->sound >= 0 || m->status_bar >= 0 || m->integer_scale >= 0 || m->seamless >= 0 ||
-	       m->old_world >= 0 || m->slow_68k >= 0 || m->mhz_68k || m->boot_floppy ||
+	       m->old_world >= 0 || m->slow_68k >= 0 || m->swap_option_command >= 0 || m->mhz_68k || m->boot_floppy ||
 	       m->scale >= 0 || m->drives || m->floppies || m->forwards || m->modem_listen[0] || m->usbs || m->serial[0];
 }
 
@@ -82,6 +86,7 @@ void settings_machine_overlay(struct settings_machine *base, const struct settin
 	TAKE_SWITCH(gpu);
 	TAKE_SWITCH(old_world);
 	TAKE_SWITCH(slow_68k);
+	TAKE_SWITCH(swap_option_command);
 	TAKE_SWITCH(net);
 	TAKE_SWITCH(modem);
 	TAKE_SWITCH(sound);
@@ -597,7 +602,7 @@ static void named_line(struct settings *s, struct settings_machine *m, char *lin
 	} keys[] = {
 		{ "ram", SEC_MACHINE }, { "rom", SEC_MACHINE }, { "nvram", SEC_MACHINE }, { "gpu", SEC_MACHINE },
 		{ "old-world", SEC_MACHINE }, { "enabler", SEC_MACHINE }, { "slow-68k", SEC_MACHINE },
-		{ "68k-mhz", SEC_MACHINE },
+		{ "68k-mhz", SEC_MACHINE }, { "swap-option-command", SEC_MACHINE },
 		{ "boot-floppy", SEC_DRIVES },
 		{ "disk", SEC_DRIVES }, { "cdrom", SEC_DRIVES }, { "floppy", SEC_DRIVES }, { "share", SEC_DRIVES },
 		{ "scale", SEC_DISPLAY }, { "integer-scale", SEC_DISPLAY }, { "status-bar", SEC_DISPLAY },
@@ -690,6 +695,8 @@ static void section_line(struct settings *s, struct settings_machine *m, enum se
 		flag = &m->old_world;
 	} else if (sec == SEC_MACHINE && !strcasecmp(name, "slow-68k")) {
 		flag = &m->slow_68k;
+	} else if (sec == SEC_MACHINE && !strcasecmp(name, "swap-option-command")) {
+		flag = &m->swap_option_command;
 	} else if (sec == SEC_MACHINE && !strcasecmp(name, "68k-mhz")) {
 		if (!strcmp(value, "8") || !strcmp(value, "16") || !strcmp(value, "40"))
 			m->mhz_68k = (unsigned)strtoul(value, NULL, 10);
@@ -965,7 +972,7 @@ size_t settings_format(const struct settings *s, char *out, size_t size)
 		PUT("\n%.*s\n", (int)other, s->other);
 	const struct settings_machine *m = &s->machine;
 	if (m->name[0] || m->ram_mb || m->rom[0] || m->enabler[0] || m->nvram[0] || m->gpu >= 0 ||
-	    m->old_world >= 0 || m->slow_68k >= 0 || m->mhz_68k) {
+	    m->old_world >= 0 || m->slow_68k >= 0 || m->swap_option_command >= 0 || m->mhz_68k) {
 		PUT("\n[machine]\n"
 		    "# The machine's name; RAM in MB (8 to 1024); a ROM file to start from, instead of the\n"
 		    "# startup disk's; a file to keep the Mac's NVRAM in; whether the 3D engine draws with your GPU\n");
@@ -983,6 +990,8 @@ size_t settings_format(const struct settings *s, char *out, size_t size)
 			PUT("nvram = %s\n", m->nvram);
 		if (m->gpu >= 0)
 			PUT("gpu = %s\n", m->gpu ? "on" : "off");
+		if (m->swap_option_command >= 0)
+			PUT("swap-option-command = %s\n", m->swap_option_command ? "on" : "off");
 		if (m->slow_68k >= 0)
 			PUT("slow-68k = %s\n", m->slow_68k ? "on" : "off");
 		if (m->mhz_68k)
@@ -1098,6 +1107,8 @@ size_t settings_format(const struct settings *s, char *out, size_t size)
 			PUT("nvram = %s\n", sp->nvram);
 		if (sp->gpu >= 0)
 			PUT("gpu = %s\n", sp->gpu ? "on" : "off");
+		if (sp->swap_option_command >= 0)
+			PUT("swap-option-command = %s\n", sp->swap_option_command ? "on" : "off");
 		if (sp->slow_68k >= 0)
 			PUT("slow-68k = %s\n", sp->slow_68k ? "on" : "off");
 		if (sp->mhz_68k)
