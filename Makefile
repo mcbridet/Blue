@@ -11,7 +11,7 @@ IMGUI_FLAGS := -std=c++17 -fno-exceptions -fno-rtti -DIMGUI_DISABLE_OBSOLETE_FUN
 LDFLAGS ?= -g
 BUILD := build
 
-LIB_SRC := src/adb.c src/audio.c src/audiodec.c src/burgundy.c src/bootinfo.c src/browser.c src/raster.c src/rave.c src/cdaudio.c src/cdformats.c src/cdimage.c src/cdrom.c src/chooser.c src/clip.c src/clock.c src/cuda.c src/dbdma.c src/density.c src/devtree.c src/display.c src/disk.c src/dmg.c src/drives.c src/env.c src/floppy.c src/font.c src/gl.c src/glarray.c src/glattrib.c src/gleval.c src/glfront.c src/gllight.c src/gllist.c src/glpixel.c src/glselect.c src/gltest.c src/gltex.c src/glu.c src/glunurbs.c src/glutess.c src/gpu.c src/hfs.c src/hfsplus.c src/hfsread.c src/hostlib.c src/hostwin.c src/hostwin_linux.c src/icon.c src/install.c src/isp.c src/jit.c src/jit_a64.c src/jit_x86.c src/launcher.c src/lpr.c src/lzss.c src/machinecfg.c src/macio.c src/mem.c src/mic.c src/mmio.c src/modem.c src/modemnet.c src/mp.c src/ndrv.c src/net.c src/nk.c src/nvram.c src/ofnvram.c src/ohci.c src/opengl.c src/parcels.c src/pad.c src/pci.c src/perf.c src/physmap.c src/pippin.c src/png.c src/ppc.c src/ppc_fp.c src/printdialog.c src/printer.c src/priv.c src/putaway.c src/region.c src/rom.c src/rsrc.c src/rtas.c src/scc.c src/seamless.c src/seamless_linux.c src/serial.c src/settings.c src/share.c src/startup.c src/surface.c src/tools.c src/usb.c src/usbhost.c src/usbmouse.c src/usbmsd.c src/via.c src/video.c src/welcome.c src/wheel.c
+LIB_SRC := src/adb.c src/audio.c src/audiodec.c src/burgundy.c src/bootinfo.c src/browser.c src/raster.c src/rave.c src/cdaudio.c src/cdformats.c src/cdimage.c src/cdrom.c src/chooser.c src/clip.c src/clock.c src/cuda.c src/dbdma.c src/density.c src/devtree.c src/display.c src/disk.c src/dmg.c src/drives.c src/env.c src/floppy.c src/font.c src/gl.c src/glarray.c src/glattrib.c src/gleval.c src/glfront.c src/gllight.c src/gllist.c src/glpixel.c src/glselect.c src/gltest.c src/gltex.c src/glu.c src/glunurbs.c src/glutess.c src/gpu.c src/hfs.c src/hfsplus.c src/hfsread.c src/hostlib.c src/icon.c src/install.c src/isp.c src/jit.c src/jit_a64.c src/jit_x86.c src/launcher.c src/lpr.c src/lzss.c src/machinecfg.c src/macio.c src/mem.c src/mic.c src/mmio.c src/modem.c src/modemnet.c src/mp.c src/ndrv.c src/net.c src/nk.c src/nvram.c src/ofnvram.c src/ohci.c src/opengl.c src/parcels.c src/pad.c src/pci.c src/perf.c src/physmap.c src/pippin.c src/png.c src/ppc.c src/ppc_fp.c src/printdialog.c src/printer.c src/priv.c src/putaway.c src/region.c src/rom.c src/rsrc.c src/rtas.c src/scc.c src/seamless.c src/seamless_linux.c src/serial.c src/settings.c src/share.c src/startup.c src/surface.c src/tools.c src/usb.c src/usbhost.c src/usbmouse.c src/usbmsd.c src/via.c src/video.c src/welcome.c src/wheel.c
 IMGUI_SRC := third_party/imgui/imgui.cpp third_party/imgui/imgui_draw.cpp third_party/imgui/imgui_tables.cpp third_party/imgui/imgui_widgets.cpp
 # CD and disk image formats: libchdr (MAME's CHD, with the LZMA decoder, miniz and zstd's decoder it carries),
 # bzip2, lzfse's decoder, the LZMA SDK's LZMA2 decoder (for xz), dr_mp3 and stb_vorbis (dr_flac is libchdr's), and
@@ -30,6 +30,7 @@ THIRD_H := $(shell find third_party -name '*.h' -not -path '*/imgui/*')
 # settings, but for dr_flac, which cue sheets' FLAC tracks use too: with its checks and binary-search seeking)
 THIRD_DEFS := -DMINIZ_NO_ARCHIVE_APIS -DMINIZ_NO_DEFLATE_APIS -DMINIZ_NO_STDIO -DMINIZ_NO_TIME \
 	      -DMINIZ_NO_ZLIB_COMPATIBLE_NAMES -DBZ_NO_STDIO
+LIB_SRC += src/oldworld.c src/sound7.c src/imagewriter.c
 LIB_OBJ := $(LIB_SRC:src/%.c=$(BUILD)/%.o) $(BUILD)/ui.o $(IMGUI_SRC:third_party/imgui/%.cpp=$(BUILD)/imgui/%.o) \
 	   $(THIRD_SRC:%.c=$(BUILD)/%.o)
 TEST_SRC := $(filter-out tests/libusb_mock.c,$(wildcard tests/*.c))
@@ -53,8 +54,8 @@ export MACOSX_DEPLOYMENT_TARGET ?= 11.0
 INFO_PLIST := $(BUILD)/Info.plist
 INFO_PLIST_FLAGS := -Wl,-sectcreate,__TEXT,__info_plist,$(INFO_PLIST) -Wl,-rpath,@executable_path/../Frameworks
 OBJCFLAGS ?= -O2 -g
-LIB_OBJ += $(BUILD)/chooser_mac.o $(BUILD)/hostwin_mac.o $(BUILD)/menubar_mac.o $(BUILD)/mic_mac.o $(BUILD)/printdialog_mac.o $(BUILD)/seamless_mac.o $(BUILD)/usbproto.o $(BUILD)/usbremote.o
-HOST_LIBS := -framework AppKit -framework ApplicationServices -framework AVFoundation -framework CoreGraphics -framework IOKit -framework CoreFoundation \
+LIB_OBJ += $(BUILD)/chooser_mac.o $(BUILD)/menubar_mac.o $(BUILD)/mic_mac.o $(BUILD)/printdialog_mac.o $(BUILD)/seamless_mac.o $(BUILD)/usbproto.o $(BUILD)/usbremote.o
+HOST_LIBS := -framework AppKit -framework AVFoundation -framework CoreGraphics -framework IOKit -framework CoreFoundation \
 	     -framework PDFKit -framework QuartzCore -framework Security
 USB_HELPER := $(BUILD)/blue-usb-helper
 USB_HELPER_OBJ := $(BUILD)/usbhelper_main.o $(BUILD)/usbhelper.o $(BUILD)/usbproto.o $(BUILD)/usbhost.o $(BUILD)/usb.o \

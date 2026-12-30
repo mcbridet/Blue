@@ -1,6 +1,7 @@
 /*
- * Ethernet: the built-in controller's "lanLib", and a user-mode network on
- * the host behind it.
+ * Ethernet: the built-in controller's lanLib or classic .ENET0 driver,
+ * and a user-mode network on the host behind it. Old World Mode uses a
+ * resident 68k driver with a VBL receive task (net_install_enet).
  *
  * On New World Macs, the firmware puts a code fragment in the Ethernet
  * node's device-tree property "lanLib,AAPL,MacOS,PowerPC". The ROM
@@ -31,6 +32,7 @@
 #include <sys/types.h>
 
 #include "mem.h"
+#include "mmio.h"
 #include "ndrv.h"
 
 /* The guest's network, as libslirp makes it (for what the window says of it) */
@@ -70,6 +72,16 @@ struct net {
 	/* frames for the guest */
 	struct net_frame queue[NET_QUEUE];
 	unsigned head, count;
+	/* Old World Mode: MACE and its classic .ENET0 driver */
+	struct {
+		bool enabled, installed, classic, ethertalk;
+		uint8_t reg[32], address[6], index;
+		int16_t result;
+		struct { bool attached; uint16_t type; uint32_t handler; } protocol[16];
+		/* EAttachPH with a null handler selects queued ERead instead. */
+		struct { uint32_t pb; uint16_t type; bool cancelled; } read[32];
+		unsigned reads;
+	} mace;
 	/* the host side (libslirp, or the interface bridged to), if any */
 	struct net_backend *backend;
 	char bridged[16];               /* the interface bridged to, else "" */
@@ -88,6 +100,11 @@ struct net {
 
 void net_init(struct net *n, struct mem *mem, const uint8_t mac[6], uint32_t timebase_hz);
 void net_free(struct net *n);
+
+extern const struct mmio_ops mace_mmio_ops;
+void net_install_enet(struct net *n);
+/* Called once Finder is current, after startup's LAP Manager probe. */
+void net_classic_finder(struct net *n);
 
 /* lanLib's code fragment; returns its size (0 if `size` is too small) */
 size_t net_build_lanlib(struct net *n, uint8_t *out, size_t size);

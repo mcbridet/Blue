@@ -19,6 +19,7 @@
 #include <sys/types.h>
 
 #include "lpr.h"
+#include "imagewriter.h"
 #include "net.h"
 
 #define PRINTER_ADDRESS 0x0A000205u     /* 10.0.2.5 */
@@ -91,6 +92,9 @@ void printer_default_folder(char *out, size_t size);
 
 /* Feeds the printer what the guest sent (the service's `receive`); tests use it without a network */
 ssize_t printer_receive(void *ctx, const void *data, size_t len);
+
+/* The serial printer uses the same PDF queue, even without networking. */
+bool printer_imagewriter(struct printer *p, const struct imagewriter *iw);
 
 /* Looks at the converters that are running, and opens what they've made: called every so often while the Mac runs */
 void printer_poll(struct printer *p);

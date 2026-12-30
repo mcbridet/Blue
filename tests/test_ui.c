@@ -232,8 +232,9 @@ static void sample_launcher(struct ui_launcher *l)
 		l->on[k] = true;
 	l->on[UI_SWITCH_INTEGER_SCALE] = false;
 	l->on[UI_SWITCH_SEAMLESS] = false;
-	l->on[UI_SWITCH_REVERSE_SEAMLESS] = false;
 	l->on[UI_SWITCH_SKIP_LAUNCHER] = false;
+	l->on[UI_SWITCH_SLOW_68K] = false;
+	l->on[UI_SWITCH_OLD_WORLD] = false;
 	l->can_start = true;
 	snprintf(l->status, sizeof l->status,
 		 "Starts up from \"Macintosh HD:System Folder:Mac OS ROM\", on drive 1 (Mac OS ROM 10.2f1).");
@@ -373,20 +374,32 @@ static void test_launcher_window(struct scene *c)
 	CHECK(DID(click_launcher(c, &s, 628, 524), UI_LAUNCH_START, 0, 0));
 
 	/* Choose Mac & Startup. The arrow keys change pages. */
-	CHECK(click(c, &s, 80, 190) == UI_NONE);
+	CHECK(click(c, &s, 80, 150) == UI_NONE);
+	press(c, &s, UI_KEY_DOWN);
 	scene_draw(c, &s, 3);
 	shot(c, "launcher-startup");
 	CHECK(DID(click_launcher(c, &s, 387, 175), UI_LAUNCH_RAM, 0, 256));
 	CHECK(DID(click_launcher(c, &s, 180, 200), UI_LAUNCH_SWITCH, UI_SWITCH_NVRAM, 0));
-	CHECK(DID(click_launcher(c, &s, 180, 224), UI_LAUNCH_SWITCH, UI_SWITCH_SKIP_LAUNCHER, 1));
-	CHECK(click(c, &s, 80, 190) == UI_NONE);
-	press(c, &s, UI_KEY_DOWN);
+	CHECK(DID(click_launcher(c, &s, 180, 217), UI_LAUNCH_SWITCH, UI_SWITCH_SKIP_LAUNCHER, 1));
+	CHECK(DID(click_launcher(c, &s, 180, 253), UI_LAUNCH_SWITCH, UI_SWITCH_OLD_WORLD, 1));
+	CHECK(click(c, &s, 80, 230) == UI_NONE);
 	scene_draw(c, &s, 3);
 	shot(c, "launcher-display");
 	CHECK(DID(click_launcher(c, &s, 391, 175), UI_LAUNCH_SCALE, 0, 2));
 	CHECK(DID(click_launcher(c, &s, 180, 200), UI_LAUNCH_SWITCH, UI_SWITCH_INTEGER_SCALE, 1));
 	CHECK(DID(click_launcher(c, &s, 180, 288), UI_LAUNCH_SWITCH, UI_SWITCH_SEAMLESS, 1));
-	CHECK(DID(click_launcher(c, &s, 180, 312), UI_LAUNCH_SWITCH, UI_SWITCH_REVERSE_SEAMLESS, 1));
+	l.on[UI_SWITCH_SEAMLESS] = true;
+	scene_draw(c, &s, 3);
+	CHECK(DID(click_launcher(c, &s, 180, 264), UI_LAUNCH_SWITCH, UI_SWITCH_SEAMLESS, 0));
+	l.on[UI_SWITCH_SEAMLESS] = false;
+	l.on[UI_SWITCH_OLD_WORLD] = true;
+	scene_draw(c, &s, 3);
+	CHECK(DID(click_launcher(c, &s, 180, 344), UI_LAUNCH_SWITCH, UI_SWITCH_GPU, 0));
+	l.gpu_disabled = true;
+	scene_draw(c, &s, 3);
+	CHECK(click_launcher(c, &s, 180, 344).action == UI_NONE);
+	l.gpu_disabled = false;
+	l.on[UI_SWITCH_OLD_WORLD] = false;
 	CHECK(click(c, &s, 80, 346) == UI_NONE);
 	CHECK(DID(click_launcher(c, &s, 180, 175), UI_LAUNCH_SWITCH, UI_SWITCH_NET, 0));
 	CHECK(click(c, &s, 80, 307) == UI_NONE);
@@ -398,16 +411,41 @@ static void test_launcher_window(struct scene *c)
 	shot(c, "launcher-modem");
 	CHECK(DID(click_launcher(c, &s, 520, 216), UI_LAUNCH_CHOOSE_FILE, UI_FILE_PHONEBOOK, 0));
 	CHECK(click(c, &s, 80, 190) == UI_NONE);
-	CHECK(click(c, &s, 180, 264) == UI_NONE);
+	l.on[UI_SWITCH_OLD_WORLD] = true;
+	l.can_start = false;
+	snprintf(l.status, sizeof l.status, "Old World Mode needs a startup ROM. Choose patched Mac OS ROM 1.7.1.");
+	snprintf(l.enabler_hint, sizeof l.enabler_hint, "System 7.5.3: use System.Enabler.356_patched_75x76x.bin");
+	scene_draw(c, &s, 3);
+	shot(c, "launcher-old-world");
+	CHECK(DID(click_launcher(c, &s, 180, 235), UI_LAUNCH_SWITCH, UI_SWITCH_SLOW_68K, 1));
+	l.on[UI_SWITCH_SLOW_68K] = true;
+	scene_draw(c, &s, 3);
+	CHECK(click(c, &s, 400, 235) == UI_NONE);
+	scene_draw(c, &s, 4);
+	shot(c, "launcher-clock");
+	CHECK(DID(click_launcher(c, &s, 395, 265), UI_LAUNCH_68K_MHZ, 0, 16));
+	CHECK(DID(click_launcher(c, &s, 520, 288), UI_LAUNCH_CHOOSE_FILE, UI_FILE_ROM, 0));
+	CHECK(DID(click_launcher(c, &s, 520, 354), UI_LAUNCH_CHOOSE_FILE, UI_FILE_ENABLER, 0));
+	CHECK(DID(click_launcher(c, &s, 520, 404), UI_LAUNCH_CHOOSE_FILE, UI_FILE_NVRAM, 0));
+	snprintf(l.file[UI_FILE_ROM], sizeof l.file[0], "/ROMs/Mac.OS.ROM_1.7.1_patched.bin");
+	snprintf(l.file[UI_FILE_ENABLER], sizeof l.file[0], "/Other Folder/System.Enabler.356_patched_71x.bin");
+	snprintf(l.status, sizeof l.status, "This enabler doesn't match System 7.5.3. Choose System.Enabler.356_patched_75x76x.bin.");
+	scene_draw(c, &s, 2);
+	shot(c, "launcher-enabler-mismatch");
+	struct did cleared_enabler = click_launcher(c, &s, 620, 354);
+	CHECK(DID(cleared_enabler, UI_LAUNCH_SET_FILE, UI_FILE_ENABLER, 0) && !cleared_enabler.e.text[0]);
+	sample_launcher(&l);
+	scene_draw(c, &s, 3);
+	CHECK(click(c, &s, 180, 288) == UI_NONE);
 	scene_draw(c, &s, 4);
 	shot(c, "launcher-files");
-	CHECK(DID(click_launcher(c, &s, 520, 288), UI_LAUNCH_CHOOSE_FILE, UI_FILE_ROM, 0));
-	CHECK(DID(click_launcher(c, &s, 520, 358), UI_LAUNCH_CHOOSE_FILE, UI_FILE_NVRAM, 0));
-	CHECK(click_launcher(c, &s, 620, 288).action == UI_NONE);
-	struct did cleared = click_launcher(c, &s, 620, 358);
+	CHECK(DID(click_launcher(c, &s, 520, 312), UI_LAUNCH_CHOOSE_FILE, UI_FILE_ROM, 0));
+	CHECK(DID(click_launcher(c, &s, 520, 382), UI_LAUNCH_CHOOSE_FILE, UI_FILE_NVRAM, 0));
+	CHECK(click_launcher(c, &s, 620, 312).action == UI_NONE);
+	struct did cleared = click_launcher(c, &s, 620, 382);
 	CHECK(DID(cleared, UI_LAUNCH_SET_FILE, UI_FILE_NVRAM, 0) && !cleared.e.text[0]);
 	/* a path typed in a field, and Return: that's what's set */
-	CHECK(click_launcher(c, &s, 350, 314).action == UI_NONE);
+	CHECK(click_launcher(c, &s, 350, 338).action == UI_NONE);
 	scene_draw(c, &s, 2);
 	type(c, &s, "/some/rom");
 	struct did typed = commit(c, &s);
@@ -428,12 +466,13 @@ static void test_launcher_window(struct scene *c)
 	snprintf(l.drive[0].name, sizeof l.drive[0].name, "A disk image with a rather long name, which has to be \xC3\xA9shortened.img");
 	l.drives = UI_LAUNCH_DRIVES;
 	l.drives_full = true;
-	l.drive[3] = (struct ui_launch_item){ false, false, "Fourth.img", "~/Disks", 0, false };
+	for (unsigned k = 3; k < l.drives; k++)
+		l.drive[k] = (struct ui_launch_item){ true, false, "", "", 0, false };
 	l.share = false;
 	scene_draw(c, &s, 4);
 	shot(c, "launcher-full");
-	CHECK(click_launcher(c, &s, 210, 299).action == UI_NONE);                   /* (Add Disk..., disabled) */
-	CHECK(click_launcher(c, &s, 540, 367).action == UI_NONE);                   /* (the folder's Choose..., too) */
+	CHECK(DID(click_launcher(c, &s, 180, 376), UI_LAUNCH_MOVE_DRIVE, 7, -1));
+	CHECK(click_launcher(c, &s, 210, 403).action == UI_NONE);                   /* (Add Disk..., disabled) */
 
 	/* nothing to start from: Start does nothing, and says why */
 	sample_launcher(&l);
@@ -452,6 +491,10 @@ static void test_launcher_window(struct scene *c)
 	CHECK(click_launcher(c, &s, 628, 524).action == UI_NONE);                   /* (the launcher waits meanwhile) */
 	struct did made = commit(c, &s);
 	CHECK(DID(made, UI_LAUNCH_NEW_DISK, 1, 2048));                              /* (2 GB, Mac OS Extended) */
+	l.on[UI_SWITCH_OLD_WORLD] = true;
+	CHECK(click_launcher(c, &s, 550, 273).action == UI_NONE);
+	scene_draw(c, &s, 3);
+	CHECK(DID(commit(c, &s), UI_LAUNCH_NEW_DISK, 0, 500));                     /* (500 MB, Mac OS Standard) */
 
 	/* a prompt over the launcher: its buttons, not the launcher's */
 	s.prompt = "This computer has no file chooser: drop the image on the window instead.";
@@ -472,7 +515,16 @@ static void test_settings_box(struct scene *c)
 	snprintf(l.kept, sizeof l.kept, "Kept in ~/Library/Application Support/Blue/settings.ini");
 	scene_draw(c, &s, 4);
 	shot(c, "menu-settings");
-	CHECK(click(c, &s, 500, 206) == UI_NONE);               /* Settings... */
+	CHECK(click(c, &s, 134, 282) == UI_SLOW_68K);
+	s.slow_68k = true;
+	scene_draw(c, &s, 3);
+	CHECK(click(c, &s, 330, 282) == UI_NONE);
+	scene_draw(c, &s, 4);
+	shot(c, "menu-clock");
+	CHECK(click(c, &s, 330, 342) == UI_68K_IIFX);
+	CHECK(click(c, &s, 134, 282) == UI_SLOW_68K);
+	s.slow_68k = false;
+	CHECK(click(c, &s, 500, 194) == UI_NONE);               /* Settings... */
 	scene_draw(c, &s, 3);
 	shot(c, "settings-drives");
 	CHECK(DID(click_launcher(c, &s, 180, 220), UI_LAUNCH_MOVE_DRIVE, 1, -1));
@@ -480,7 +532,7 @@ static void test_settings_box(struct scene *c)
 	/* something chosen that needs a restart: the way to it, and what the last thing done said */
 	l.pending = true;
 	snprintf(l.status, sizeof l.status, "Starts up from \"Macintosh HD:System Folder:Mac OS ROM\", on drive 1 (Mac OS ROM 10.2f1).");
-	snprintf(l.news, sizeof l.news, "The Mac has four drives: take one away first.");
+	snprintf(l.news, sizeof l.news, "The Mac has eight drives: take one away first.");
 	scene_draw(c, &s, 4);
 	shot(c, "settings-pending");
 	CHECK(click(c, &s, 80, 180) == UI_NONE);               /* Mac & Startup */
@@ -510,12 +562,10 @@ static void test_settings_box(struct scene *c)
 	CHECK(click(c, &s, 180, 190) == UI_INTEGER_SCALE);
 	CHECK(click(c, &s, 180, 214) == UI_STATUS_BAR);
 	CHECK(click(c, &s, 180, 278) == UI_SEAMLESS);
-	CHECK(click(c, &s, 180, 302) == UI_REVERSE_SEAMLESS);
-	s.reverse_seamless = s.reverse_needs_permission = true;
+	s.seamless = true;
 	scene_draw(c, &s, 3);
-	CHECK(click(c, &s, 180, 328) == UI_REVERSE_PERMISSION);
-	CHECK(click(c, &s, 180, 254) == UI_REVERSE_SEAMLESS);      /* back to the Mac desktop */
-	s.reverse_seamless = s.reverse_needs_permission = false;
+	CHECK(click(c, &s, 180, 254) == UI_SEAMLESS);      /* back to the Mac desktop */
+	s.seamless = false;
 	CHECK(click(c, &s, 80, 337) == UI_NONE);
 	CHECK(DID(click_launcher(c, &s, 180, 166), UI_LAUNCH_SWITCH, UI_SWITCH_NET, 0));
 	CHECK(click(c, &s, 80, 298) == UI_NONE);
@@ -558,8 +608,8 @@ static void test_settings_box(struct scene *c)
 	shot(c, "settings-armed");
 	CHECK(click(c, &s, 68, 533) == UI_NONE);
 	scene_draw(c, &s, 3);
-	CHECK(click(c, &s, 200, 206) == UI_RESUME);
-	CHECK(click(c, &s, 500, 206) == UI_NONE);
+	CHECK(click(c, &s, 200, 194) == UI_RESUME);
+	CHECK(click(c, &s, 500, 194) == UI_NONE);
 	CHECK(click(c, &s, 80, 180) == UI_NONE);
 	CHECK(DID(click_launcher(c, &s, 387, 166), UI_LAUNCH_RAM, 0, 256));
 
@@ -596,9 +646,9 @@ static void test_menu_docs(struct scene *c)
 	scene_draw(c, &s, 4);
 	CHECK(drawn_pixels(c) > 5000);
 	shot(c, "menu-docs");
-	CHECK_EQ(click(c, &s, 350, 150), UI_SCREENSHOT);
-	CHECK_EQ(click(c, &s, 140, 366), UI_MIC);
-	CHECK_EQ(click(c, &s, 190, 342), UI_NONE);
+	CHECK_EQ(click(c, &s, 350, 138), UI_SCREENSHOT);
+	CHECK_EQ(click(c, &s, 140, 378), UI_MIC);
+	CHECK_EQ(click(c, &s, 190, 354), UI_NONE);
 	scene_draw(c, &s, 4);
 	shot(c, "menu-usb");
 	struct ui_rect box;
@@ -607,19 +657,19 @@ static void test_menu_docs(struct scene *c)
 	CHECK_EQ(click(c, &s, box.x + 50, box.y + 149), UI_USB_CONNECT);
 	press(c, &s, UI_KEY_ESCAPE);
 	CHECK(!ui_wants_keys(c->ui));
-	CHECK_EQ(click(c, &s, 350, 342), UI_NONE);
+	CHECK_EQ(click(c, &s, 350, 354), UI_NONE);
 	scene_draw(c, &s, 4);
 	shot(c, "menu-controllers");
 	CHECK(ui_bounds(c->ui, &box) && ui_wants_keys(c->ui));
 	CHECK_EQ(click(c, &s, box.x + 30, box.y + 54), UI_PADS);
 	CHECK_EQ(commit(c, &s).action, UI_NONE);
 	CHECK(!ui_wants_keys(c->ui));
-	CHECK_EQ(click(c, &s, 195, 450), UI_SHUT_DOWN);
-	CHECK_EQ(click(c, &s, 350, 450), UI_NONE);
+	CHECK_EQ(click(c, &s, 195, 462), UI_SHUT_DOWN);
+	CHECK_EQ(click(c, &s, 350, 462), UI_NONE);
 	CHECK_EQ(commit(c, &s).action, UI_NONE);       /* Return cancels rather than losing work */
-	CHECK_EQ(click(c, &s, 350, 450), UI_NONE);
+	CHECK_EQ(click(c, &s, 350, 462), UI_NONE);
 	CHECK_EQ(click(c, &s, 370, 338), UI_RESTART);
-	CHECK_EQ(click(c, &s, 510, 450), UI_NONE);
+	CHECK_EQ(click(c, &s, 510, 462), UI_NONE);
 	CHECK_EQ(click(c, &s, 370, 338), UI_TURN_OFF);
 }
 
@@ -639,7 +689,7 @@ static void test_settings_prompt(struct scene *c)
 	scene_draw(c, &s, 3);
 	s.menu = true;
 	scene_draw(c, &s, 3);
-	CHECK(click(c, &s, 500, 206) == UI_NONE);               /* Settings... */
+	CHECK(click(c, &s, 500, 194) == UI_NONE);               /* Settings... */
 	scene_draw(c, &s, 3);
 	shot(c, "settings-over-prompt");
 	CHECK(click(c, &s, 80, 190) == UI_NONE);
@@ -670,10 +720,10 @@ static void test_settings_tooltip(struct scene *c)
 		return;
 	}
 	scene_draw(c, &s, 3);
-	ui_mouse_move(c->ui, 500, 206);
+	ui_mouse_move(c->ui, 500, 194);
 	scene_draw(c, &s, 90);
 	shot(c, "tooltip-hover");
-	CHECK(click(c, &s, 500, 206) == UI_NONE);
+	CHECK(click(c, &s, 500, 194) == UI_NONE);
 	scene_draw(c, &s, 90);
 	memcpy(rested, c->rgb, bytes);
 	shot(c, "tooltip-after");
@@ -681,7 +731,7 @@ static void test_settings_tooltip(struct scene *c)
 	CHECK(click(c, &s, 68, 524) == UI_NONE);
 	scene_draw(c, &s, 3);
 	CHECK(memcmp(rested, c->rgb, bytes) != 0);              /* (it is the menu that's shown) */
-	CHECK(click(c, &s, 500, 206) == UI_NONE);
+	CHECK(click(c, &s, 500, 194) == UI_NONE);
 	scene_draw(c, &s, 90);
 	CHECK(memcmp(rested, c->rgb, bytes) == 0);
 	free(rested);
@@ -825,7 +875,7 @@ static void test_devices_in_run(struct scene *c)
 	l.machines_edit = false;                                /* (the machine isn't chosen in a run) */
 	struct ui_state s = { .menu = true, .status_bar = UI_STATUS_BAR_HEIGHT, .settings = &l, .scale_auto = 2 };
 	scene_draw(c, &s, 4);
-	CHECK(click(c, &s, 500, 206) == UI_NONE);               /* Settings... */
+	CHECK(click(c, &s, 500, 194) == UI_NONE);               /* Settings... */
 	scene_draw(c, &s, 3);
 	struct did did = click_launcher(c, &s, 80, 385);       /* Devices */
 	CHECK(did.action == UI_LAUNCH && did.e.what == UI_LAUNCH_USB_REFRESH);
@@ -850,9 +900,9 @@ static void test_devices_in_run(struct scene *c)
 	/* Done and Settings... again: the page is there, and lists the devices again as it comes up */
 	CHECK(click(c, &s, 68, 524) == UI_NONE);
 	scene_draw(c, &s, 3);
-	CHECK(click(c, &s, 200, 206) == UI_RESUME);             /* (Done closed Settings) */
+	CHECK(click(c, &s, 200, 194) == UI_RESUME);             /* (Done closed Settings) */
 	scene_draw(c, &s, 3);
-	did = click_launcher(c, &s, 500, 206);
+	did = click_launcher(c, &s, 500, 194);
 	CHECK(did.action == UI_LAUNCH && did.e.what == UI_LAUNCH_USB_REFRESH);
 }
 
@@ -870,7 +920,7 @@ static void test_about_box(struct scene *c)
 	scene_draw(c, &s, 4);
 	shot(c, "menu-about-button");
 	CHECK(!ui_wants_keys(c->ui));
-	CHECK(click(c, &s, 200, 352) == UI_NONE);                               /* About Blue... */
+	CHECK(click(c, &s, 200, 364) == UI_NONE);                               /* About Blue... */
 	scene_draw(c, &s, 4);
 	shot(c, "menu-about");
 	CHECK(ui_wants_keys(c->ui));
@@ -1045,6 +1095,23 @@ static void test_devices_box(struct scene *c)
 	CHECK(did.action == UI_NONE);                                                           /* (no free port) */
 	did = click_launcher(c, &s, 200, 254);
 	CHECK(DID(did, UI_LAUNCH_USB_SET, 0, 0) && !strcmp(did.e.text, "05ac:0221"));
+	/* A stale device list can't attach anything on System 7. */
+	l.usb_disabled = true;
+	l.on[UI_SWITCH_OLD_WORLD] = true;
+	scene_draw(c, &s, 4);
+	shot(c, "launcher-devices-old-world");
+	CHECK(click_launcher(c, &s, 200, 200).action == UI_NONE);
+	CHECK(click_launcher(c, &s, 610, 236).action == UI_NONE);
+	scene_draw(c, &s, 4);
+	did = click_launcher(c, &s, 500, 292);
+	CHECK(DID(did, UI_LAUNCH_SERIAL, 0, 0) && !strcmp(did.e.text, "imagewriter"));
+	l.usb_disabled = false;
+	scene_draw(c, &s, 4);
+	shot(c, "launcher-devices-81");
+	did = click_launcher(c, &s, 200, 236);
+	CHECK(DID(did, UI_LAUNCH_USB_SET, 0, 1) && !strcmp(did.e.text, "0781:5581"));
+	l.on[UI_SWITCH_OLD_WORLD] = false;
+	scene_draw(c, &s, 4);
 	/* a device that's ticked can be unticked when two are chosen (the others can't be ticked, and say why) */
 	l.usb[1].why_not[0] = '\0';
 	snprintf(l.usb[2].why_not, sizeof l.usb[2].why_not, "The Mac has two USB ports, and two devices are chosen already");
@@ -1509,7 +1576,7 @@ static void test_settings_scroll(struct scene *c)
 	l.running = true;
 	struct ui_state s = { .menu = true, .settings = &l, .scale_auto = 2 };
 	scene_draw(c, &s, 4);
-	CHECK(click(c, &s, 490, 56) == UI_NONE);               /* Settings... */
+	CHECK(click(c, &s, 490, 44) == UI_NONE);               /* Settings... */
 	scene_draw(c, &s, 4);
 	shot(c, "settings-scroll");
 	const int start = bar_thumb(c);

@@ -48,10 +48,10 @@ void machinecfg_reset(struct nk_boot_options *opt);
 /*
  * Whether the Mac can start up from the drives of `m`: true, with what from in `what`
  * (the startup disk's ROM file, as `boot` finds it, with the NVRAM file's boot-device), or
- * false, with why not. It opens the images, so it needn't be quick. (`arg` is unused: for
- * launcher.h's check.)
+ * false, with why not. Reports the detected Old World startup version, or zero.
+ * It opens the images, so it needn't be quick.
  */
-bool machinecfg_check(const struct settings_machine *m, char *what, size_t size, void *arg);
+bool machinecfg_check(const struct settings_machine *m, char *what, size_t size, unsigned *early_version, void *arg);
 
 /*
  * Whether `wanted` differs from `running` in what only a restart changes: the memory, the drives

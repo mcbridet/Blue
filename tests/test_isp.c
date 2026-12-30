@@ -67,6 +67,8 @@ static void test_fragment(void)
 
 	/* InputSprocket 1.7's exports, by the hash table */
 	const uint8_t *ld = frag + be32(frag + 40 + 56 + 20);
+	CHECK_EQ(ld[56 + 20], 0x40);       /* InputSprocketLib is optional */
+	CHECK_EQ(ld[56 + 24 + 20], 0);     /* InterfaceLib */
 	unsigned power = be32(ld + 48), nexports = be32(ld + 52);
 	CHECK_EQ(nexports, 4);
 	const uint8_t *names = ld + be32(ld + 40), *hash = ld + be32(ld + 44);
@@ -434,6 +436,19 @@ static void test_driver(void)
 {
 	pad_init(&pads, &(struct pad_output){ NULL, out_key, out_button, out_motion });
 	pad_plug(&pads, 0, "Test Pad");
+	/* A missing InputSprocket function leaves the driver dormant. */
+	load();
+	int push = import_named("ISpElement_PushSimpleData");
+	CHECK(push >= 0);
+	if (push < 0)
+		return;
+	mem_w32(&mem, TOC + layout.import[push], 0);
+	CHECK_EQ(call(ISP_ENTRY_INIT, 0, 0, 0, 0, 0), 0);
+	mem_w8(&mem, BUF, 1);
+	CHECK_EQ(call(ISP_ENTRY_FIND, BUF, 0, 0, 0, 0), 0);
+	CHECK_EQ(mem_r8(&mem, BUF), 0);
+	CHECK_EQ(call(ISP_ENTRY_TERM, 0, 0, 0, 0, 0), 0);
+	CHECK(!os.log[0] && !os.timer && !isp_in_use(&isp, NULL, NULL));
 	load();
 
 	/* loaded: the pad is a device, with its elements, and the task is in */

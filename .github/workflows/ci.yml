@@ -249,6 +249,10 @@ jobs:
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: docs/releases
+          persist-credentials: false
       # (the disk images, the AppImages and Blue-third-party-sources.tar.gz)
       - uses: actions/download-artifact@v8
         with:
@@ -271,6 +275,8 @@ jobs:
           cat SHA256SUMS
           if gh release view "$TAG" > /dev/null 2>&1; then
             gh release upload "$TAG" "$@" SHA256SUMS --clobber
+          elif test -f "../docs/releases/$TAG.md"; then
+            gh release create "$TAG" "$@" SHA256SUMS --title "$TAG" --notes-file "../docs/releases/$TAG.md" --verify-tag
           else
             gh release create "$TAG" "$@" SHA256SUMS --title "$TAG" --generate-notes --verify-tag
           fi

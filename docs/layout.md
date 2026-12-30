@@ -12,7 +12,10 @@ src/      be.h, lzss.c, rom.c + parcels.c, mem.c (flat 4 GB guest space, its pag
           physmap.c (pages the VM Manager calls point at other physical pages),
           bootinfo.c + devtree.c (Trampoline replacement, device tree),
           rtas.c (clock/NVRAM/power/PCI configuration), mmio.c, macio.c,
-          dbdma.c, via.c, cuda.c, adb.c, scc.c (serial), serial.c (the Mac's serial port, on the host's), burgundy.c (sound), ohci.c (USB), usbmouse.c (the built-in USB mouse), pci.c
+          dbdma.c, via.c, cuda.c, adb.c, scc.c (serial), serial.c (the Mac's serial port, on the host's),
+          burgundy.c (Burgundy and AWACS codecs), sound7.c + sound7.inc + sound7input.inc
+          (System 7 audio; 68k source in tools/sound7.s and tools/sound7input.s),
+          ohci.c (USB), usbmouse.c (the built-in USB mouse), pci.c
           (configuration space), nvram.c (devices), pad.c (game
           controllers as the keyboard and mouse), settings.c (Blue's
           settings file: the pads' mappings, sound input, the right button), mouse.h
@@ -26,15 +29,18 @@ src/      be.h, lzss.c, rom.c + parcels.c, mem.c (flat 4 GB guest space, its pag
           (Nero, Alcohol, CloneCD and CHD images), audiodec.c (FLAC, MP3
           and Ogg Vorbis tracks), dmg.c (compressed Mac images: UDIF and
           NDIF), cdaudio.c (the drive's player),
-          net.c (Ethernet's lanLib,
+          net.c (Ethernet's lanLib, MACE and classic Ethernet driver,
           libslirp), modem.c (the internal modem: AT commands, telnet),
           modemnet.c (its calls over TCP), lpr.c (the line printer daemon's
-          protocol), printer.c (the virtual printer: jobs, Ghostscript, the viewer),
+          protocol), imagewriter.c (System 7 serial graphics to PostScript),
+          printer.c (the virtual printer: jobs, Ghostscript, the viewer),
           printdialog.c + printdialog_mac.m (the host's print dialog for a job's PDF),
           hfs.c (HFS volume writer), hfsplus.c (HFS+ volumes: made, and
           made bigger), hfsread.c (HFS and HFS+
           reader: the startup disk's ROM file), startup.c (which disk is
-          the startup disk, and a Pippin disc's without one), ofnvram.c (Open Firmware's variables in
+          the startup disk, and a Pippin disc's without one), oldworld.c
+          (early System Folder detection and private HFS startup copies),
+          ofnvram.c (Open Firmware's variables in
           NVRAM: boot-device), share.c (shared folder),
           rsrc.c (resource forks), tools.c (guest tools, and Blue Printer's files), pippin.c (their
           PippinPPC, for Pippin titles), isp.c (their InputSprocket driver,
@@ -51,8 +57,7 @@ src/      be.h, lzss.c, rom.c + parcels.c, mem.c (flat 4 GB guest space, its pag
           drawing, in software and with OpenGL, and presenting),
           seamless.c + seamless_host.h + seamless_mac.m + seamless_linux.c
           (seamless mode: guest window/menu mask and host cutouts),
-          hostwin.c + hostwin_host.h + hostwin_mac.m + hostwin_linux.c
-          (reverse seamless mode: host window tracking and Blue Host Windows guest proxy), display.c (SDL2
+          display.c (SDL2
           window, on the main thread, and what the Mac hands it), density.c (displays'
           pixels per inch, for its scale), ui.cpp (its menu and prompts, with Dear ImGui),
           browser.c (Blue's own file browser: its model; ui.cpp draws it), chooser.c, chooser_mac.m
@@ -80,11 +85,11 @@ tools/    qemu-ref/ reference-boot scripts, pef.py (PEF inspector),
 art/      blue.svg (the icon's master), finder-icons.txt (the Finder
           icons' pixel art), png/ (the icon at each size), Info.plist
           (macOS: the executable's and Blue.app's), blue.desktop (Linux)
-docs/     the documentation (README.md lists it): how Blue works,
+docs/     the documentation (README.md lists it): guide.md (user guide), how Blue works,
           building, debugging, findings.md (what was found along the way),
           roadmap.md (what's next), nk2-reference.md (Mac OS
           9.1 under QEMU: what Apple's NanoKernel 2 does), images/ (the
-          README's screenshots)
+          user guide's screenshots)
 site/     the website (index.html, style.css, main.js, its icons)
 .github/  workflows/ci.yml (build, test, package, the sources archive,
           and release),
@@ -103,6 +108,8 @@ tests/fixtures/  small images the tests read (README there: how each was made)
 ROMs and OS images are user-supplied and ignored by git: `MOS.rom` (a 1.x Mac OS ROM
 file: see [architecture.md](architecture.md#what-blue-targets)) and `85.iso` (retail Mac OS 8.5 CD, a bare bootable HFS volume);
 `MOS91.rom` and `91.iso` for Mac OS 9.1 (see
-[bring-up.md](bring-up.md#mac-os-91-from-its-cd)); `922.iso` for 9.2.2. The ROM files are only
-needed with `--rom` (and for the ROM test and tools): otherwise Blue takes
-the one in the startup disk's System Folder.
+[bring-up.md](bring-up.md#mac-os-91-from-its-cd)); `922.iso` for 9.2.2.
+For Mac OS 8.5 to 9.2.2, Blue uses the ROM in the startup disk's System
+Folder unless you supply `--rom`. [Old World Mode](../README.md#old-world-mode)
+requires a separate ROM and, for System 7, a matching enabler. Each can
+be selected in Mac & Startup or supplied with `--rom` and `--enabler`.

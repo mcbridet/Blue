@@ -6,9 +6,20 @@ clipboard, the scroll wheel, seamless mode's Finder **Go** menu), Blue 3D Engine
 and Blue Game Controllers. The installer also puts a desktop printer, Blue Printer, on the
 Desktop (below), which is no code. This document describes how Blue offers and installs
 them, and how each works. How to use them is in the
-[README](../README.md#the-guest-tools).
+[user guide](guide.md#the-guest-tools).
 
 ## Offering and installing them
+
+Blue offers the full set on Mac OS 8.5 to 9.2.2. In
+[Old World Mode](../README.md#old-world-mode) the automatic offer, F12's
+Install Guest Tools and scripted installation all select **Blue Enhancements**
+and **Blue Game Controllers**. They add **Blue 3D Engine** from 7.1.2 and
+**Blue Pippin Library** from 7.5.3. They leave Apple's OpenGL libraries alone. On 8.1
+the installer also creates **Blue Printer** if it finds LaserWriter 8 and
+Desktop Printer Spooler in Extensions. On System 7 the automatic offer waits for Finder to be
+current with no visible dialog in front and for two seconds of idle time
+without disk transfers. Finder can idle at the improper-shutdown warning
+before rebuilding its desktop. A restart queued there can interrupt the rebuild.
 
 In a window, Blue offers to install them: before Mac OS
 starts it looks in the startup disk's System Folder (its folders,
@@ -66,7 +77,11 @@ read-only, or a locked volume, nor without a window (`--headless`): an input scr
 answer instead (`tools install`, `tools later`, `tools never`), and that
 turns the check on; `tools install` restarts Mac OS too, and
 instruction-time runs stay reproducible. The startup disk is the partition
-the ROM file came from (with `--rom`, the first with boot blocks).
+the ROM file came from (with `--rom`, the first with boot blocks). In Old
+World Mode Blue checks the actual startup volume, including a writable
+`.old-world.img` copy if one was prepared. When comparing resource forks,
+Blue skips only the system-reserved bytes 16–127: older HFS File Managers
+write the temporary file's name and Finder information there.
 
 The offer has a third button, on its left: Don't Ask Again. Blue then
 doesn't offer the tools by itself on that disk again, whatever version
@@ -89,7 +104,8 @@ tools: not offered (Blue Preferences: Don't Ask Again; Blue's menu, F12, offers 
 They can still be installed by hand: `blue tools create FILE` writes a
 small volume, "Blue Tools", holding them, which `--cdrom FILE` attaches
 (read-only); drag them onto the System Folder (the Finder puts them in
-Extensions) and restart, as Blue's installer does. The Finder shows each
+Extensions) and restart, as Blue's installer does. In Old World Mode copy
+only the files listed [above](#offering-and-installing-them) for that system. The Finder shows each
 tool with an icon of Blue's (custom icons: resource ID -16455 in each
 file, with the Finder flag that says so), and the volume too (an
 invisible file at its top, `Icon\r`). Each is described below.
@@ -100,7 +116,52 @@ which only says where its AppleJack is).
 
 ## Blue Enhancements
 
-With Blue Enhancements installed, resizing the window changes the
+We tested two-way text transfer, native Finder scroll bars and seamless mode
+on System 7.1.2, System 7.5.3 and retail Mac OS 8.1, and resolution changes on
+System 7.1.2 (15 in a row), 7.5.3 and 8.1. Other Old World releases use host
+scaling until verified. **Known bug, 7.5.3:** the fourth switch of a run
+faults in its Display Manager at `0xFFC8F512`, after it disposes handle
+`0x5B3C`: it dereferences a stale pointer at `0xFFC8F510` (reading
+`0xC1000129`). That happens at any spacing, on any sizes, with or without
+Blue's repaint. It is left enabled, with a warning in the README.
+
+On both tested System 7 releases, `DMSetDisplayMode` opens a colour port in
+the calling process. Blue Enhancements runs in the background and had never
+called `InitGraf`. In patched ROM 1.7.1 the port setup at `0xFFC90A84` reads
+the source of `CopyRgn` from 130 bytes before the address stored at `A5`.
+With that pointer zero, the address
+wraps to `0xFFFFFF7E`, where four ROM bytes (`0xD74480BF`) became an invalid
+region handle. The fault occurred before the driver changed the screen.
+
+Blue Enhancements now locks a temporary handle for its lifetime, calls
+`InitGraf` with the address of `QDGlobals.thePort` and checks the pointer
+in its A5 world before allowing a switch. It also supplies a `VDSwitchInfoRec`
+in the fourth argument of these systems' `DMSetDisplayMode`. Otherwise the
+Slot Manager lookup leaves the depth at zero and the driver returns
+`paramErr` (−50). Later systems keep the usual zero fourth argument.
+
+On System 7.1.2 with patched ROM 1.7.1, opening the Sound control panel
+also exposed stale 68k translations after a code resource was reloaded.
+The reproduced fault was in `GetDialogItem`, reading `0x61BA61B8`, while
+`AppendDITL` was loading `proc` −32511. It occurred with Enhancements
+removed and with Blue's PowerPC JIT bypassed too. Flushing the ROM's
+code cache after `LoadResource` allowed Sound to open. The wrapper checks
+the caller's resource type and ID so it flushes only for that `proc` load.
+Enhancements installs it on 7.1.2 in its locked temporary block, preserves
+the call's registers and stack, and restores the previous trap on exit
+unless another extension has patched over it. The guest file layout is
+unchanged; an existing compatible Enhancements copy gets the workaround
+when started with the updated Blue. The separate **Sound Out** crash on
+both tested System 7 releases occurred without an output device. Blue
+adds [Blue Audio](devices.md#sound) when preparing the HFS startup copy,
+independently of the Blue Enhancements offer.
+
+On all three systems a successful mode change can leave `GrayRgn` covering the menu
+bar and open windows blank. On the front application's next event, Blue
+intersects the desktop region with the screen below `MBarHeight`, calls
+`PaintBehind` from the first window and redraws the menu bar.
+
+With Blue Enhancements installed on a supported system, resizing the window changes the
 screen's resolution to match once the window has stopped changing (its
 size in the display's pixels over the window's scale, see [the window's
 scale](window.md#the-scale); while it's being dragged, the window scales the screen), and the
@@ -246,7 +307,9 @@ online volumes in `VCBQHdr` (`0x0356`, named with `SetMenuItemText` so
 meta-characters in volume names are shown literally), followed by a separator
 and **Trash**; choosing an item unhilites the menu bar and sends an `'aevt'`
 `'odoc'` AppleEvent (`FSMakeFSSpec`, `FindFolder` for `'trsh'`, `AESend` to
-`'MACS'`) on the helper's next wake. When seamless mode engages, or when the
+`'MACS'`) on the helper's next wake. System 7.1's Finder ignores that event,
+so Blue sends `'aevt' 'open'` with an alias made by `NewAlias` there.
+When seamless mode engages, or when the
 Finder comes to the front or Blue regains host focus while the Finder has no
 visible windows, `nk.c` likewise asks the helper to open the startup disk
 (never on `⌘W` while already focused in the Finder).
@@ -383,15 +446,15 @@ How they work, and how they're tested, is in [3d.md](3d.md#blues-opengl).
 
 Blue Pippin Library is PippinPPC, the Bandai Pippin's library, for
 Pippin titles (below; and [software.md](software.md#pippin-titles)), put in Extensions. Unlike the
-others its code is its own, calling Mac OS through InterfaceLib and
-AppearanceLib; its only host calls tell Blue of the title's AppleJack
+others its code is its own, calling Mac OS through InterfaceLib and an
+optional AppearanceLib; its only host calls tell Blue of the title's AppleJack
 (below).
 
 Discs for the Bandai Pippin (Apple's 1996 console design, System 7.5) are
 HFS CDs, and many of their programs run on a Mac, but some link to the
 Pippin's own library, PippinPPC, which Mac OS hasn't got ("could not be
 opened because "PippinPPC" could not be found"). Blue Pippin Library is Blue's own PippinPPC, with the Pippin's
-twelve functions mapped onto Mac OS 8.5 to 9.2.2 (`src/pippin.c`; [findings.md](findings.md), "PippinPPC
+twelve functions mapped onto System 7.5.3 and later (`src/pippin.c`; [findings.md](findings.md), "PippinPPC
 on a Pippin", has what each does on a Pippin):
 
 - The Pippin's file dialogs are Standard File's, starting in the title's
@@ -403,7 +466,8 @@ on a Pippin", has what each does on a Pippin):
   since titles such as Marathon take the folder from that.
   `PippinStandardDeleteFile`, the Pippin's "make room" dialog, is a file
   chosen in the title's folder, deleted once a caution alert is answered
-  Delete. `MakeWritesPermanent` (writing the flash) flushes the volume;
+  Delete. `StandardAlert` is a weak import: without AppearanceLib, deletion
+  returns `userCanceledErr` and zero bytes freed. `MakeWritesPermanent` (writing the flash) flushes the volume;
   there's no floppy dock; the soft keyboard and the Pippin's extra PRAM do
   nothing.
 - While a title that links to it runs, Gestalt answers `pipn` (titles
@@ -483,7 +547,7 @@ isp: the guest's Blue Game Controllers is from another version of Blue: update i
 
 ## Blue Printer
 
-A desktop printer for Desktop Printing (Mac OS 8.5 to 9.2.2): LaserWriter 8's, an LPR printer at
+A desktop printer for Desktop Printing (Mac OS 8.1 to 9.2.2): LaserWriter 8's, an LPR printer at
 Blue's virtual printer (`10.0.2.5`, queue `blue`; see [printing.md](printing.md)), named Blue
 Printer. The installer makes what Desktop Printer Utility makes for such a printer, through the File
 Manager (`src/install.c`, `tools_printer()` in `src/tools.c`): a folder, Blue Printer, on the Desktop

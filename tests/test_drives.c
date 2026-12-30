@@ -148,6 +148,35 @@ static uint32_t blocks(struct mem *mem, const struct disk *d, unsigned k)
 	return mem_r16(mem, el + 12) | (uint32_t)mem_r16(mem, el + 14) << 16;
 }
 
+static void test_fixed_icon(struct mem *mem)
+{
+	char path[256];
+	make_image(path, sizeof path, 4u << 20, "Macintosh HD");
+	static struct disk d;
+	CHECK_EQ(disk_open(&d, mem, path, false, false), 0);
+	uint8_t driver[8192];
+	size_t ordinary = disk_build_ndrv(&d, driver, sizeof driver, 0);
+	CHECK(ordinary > 0);
+	CHECK_EQ(io(&d, mem, NDRV_CONTROL, 22, 8), -17);  /* later Finder supplies its own */
+	d.fixed_icon = true;
+	CHECK_EQ(disk_build_ndrv(&d, driver, sizeof driver, 0), ordinary);
+	load_driver(&d, mem);
+	mem_w16(mem, PB, 0xFFD0);
+	CHECK_EQ(io(&d, mem, NDRV_INITIALIZE, 0, 0), 0);
+	CHECK_EQ(io(&d, mem, NDRV_CONTROL, 21, 8), 0);
+	uint32_t icon = mem_r32(mem, PB + 28);
+	CHECK(icon >= TOC + d.layout.extra && icon + 288 <= TOC + be32(driver + 40 + 28 + 8));
+	CHECK(!memcmp(mem_ptr(mem, icon + 256), "\016Blue hard disk", 15));
+	CHECK_EQ(io(&d, mem, NDRV_CONTROL, 22, 8), 0);
+	CHECK_EQ(mem_r32(mem, PB + 28), icon);
+	CHECK_EQ(mem_r32(mem, icon + 15 * 4), UINT32_MAX);
+	for (unsigned y = 0; y < 32; y++)
+		CHECK_EQ(mem_r32(mem, icon + 4 * y) & ~mem_r32(mem, icon + 128 + 4 * y), 0);
+	CHECK_EQ(io(&d, mem, NDRV_CONTROL, 7, 8), -17);
+	disk_close(&d);
+	unlink(path);
+}
+
 /* A swappable CD-ROM drive: its disc in at startup, Mac OS's Eject, another put in */
 static void test_cdrom(struct mem *mem)
 {
@@ -874,6 +903,14 @@ static void test_routing(struct mem *mem)
 	disk_eject(&c1);
 	drives_menu(&dr, NULL, 0, &ui, order);
 	CHECK(!ui.drive[1].in[0] && !ui.next[0]);
+	/* Eight CD-ROM drives still leave the ordinary floppy drive available. */
+	struct disk empty[8] = { 0 };
+	struct drives full = { .floppy = &f, .cds = 8 };
+	for (unsigned k = 0; k < 8; k++)
+		full.cd[k] = &empty[k];
+	drives_menu(&full, NULL, 0, &ui, order);
+	CHECK(ui.count == 9 && order[0] == &f && order[8] == &empty[7]);
+	CHECK(!strcmp(ui.drive[8].name, "CD-ROM drive 8"));
 
 	/* one CD-ROM drive, no floppy drive */
 	struct drives one = { .cd = { &c2 }, .cds = 1 };
@@ -902,6 +939,7 @@ void test_drives(void)
 		return;
 	}
 	mem_map(&mem, 0, 0x40000, MEM_RW);
+	test_fixed_icon(&mem);
 	memset(mem_ptr(&mem, 0), 0, 0x40000);
 	test_cdrom(&mem);
 	test_cd_calls(&mem);

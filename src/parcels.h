@@ -1,5 +1,5 @@
 /*
- * Parcels: how "Mac OS ROM" files from Mac OS 9.1 on hold their contents. A
+ * Parcels: how newer "Mac OS ROM" files hold their contents. A
  * chain of records (magic 'prcl'), each of a type and with blobs (stored or
  * LZSS-compressed):
  *

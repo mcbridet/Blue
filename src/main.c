@@ -19,6 +19,7 @@
 #include "nk.h"
 #include "ppc.h"
 #include "printer.h"
+#include "oldworld.h"
 #include "rom.h"
 #include "rtas.h"
 #include "serial.h"
@@ -40,7 +41,7 @@ static int usage(void)
 		"                               Ghostscript it finds\n"
 		"  rom info <file>              describe a Mac OS ROM file or 4 MB ROM image\n"
 		"  rom config <file>            show the NanoKernel ConfigInfo and memory map\n"
-		"  rom parcels <file>           list the parcels of a Mac OS 9.1-or-later ROM file\n"
+		"  rom parcels <file>           list the parcels in a Mac OS ROM file\n"
 		"  rom extract <file> <out>     write the decoded 4 MB Toolbox ROM image\n"
 		"  rom trampoline <file> <out>  write the NewWorld Trampoline (ELF)\n"
 		"                               (the file may be a disk or CD image: then the Mac OS\n"
@@ -65,6 +66,11 @@ static int usage(void)
 		"                               With no options, it starts the machine saved in the\n"
 		"                               settings file (--save), if there is one\n"
 		"      --rom <file>             use this Mac OS ROM file or 4 MB ROM image instead\n"
+		"      --old-world              experimental System 7.1 to 8.1 support (requires --rom)\n"
+		"                               offers Blue Enhancements, Game Controllers,\n"
+		"                               RAVE from 7.1.2 and Pippin from 7.5.3; resizing\n"
+		"                               on 7.1.2, 7.5.3 (see the README) and 8.1\n"
+		"      --enabler <file>         MacBinary System Enabler for Old World Mode\n"
 		"      --ram <MB>               RAM size (default 128)\n"
 		"      --headless               no window: guest time counts instructions (runs are\n"
 		"                               reproducible) unless --realtime, until --max\n"
@@ -98,12 +104,10 @@ static int usage(void)
 		"                               and the processor's speed; F12's menu shows it)\n"
 		"      --seamless               seamless mode: Mac OS's windows float over your\n"
 		"                               desktop once the Finder and Blue Enhancements run\n"
-		"      --reverse-seamless       reverse seamless mode: host windows appear inside\n"
-		"                               Mac OS with Platinum window decorations\n"
 		"      --usb <VID:PID>|<BUS-PORT>\n"
-		"                               in real time, pass this USB device of the host's\n"
-		"                               through to Mac OS, into one of the Mac's two USB\n"
-		"                               ports (repeatable; lsusb's IDs, in hex, or where it's\n"
+		"                               in real time, pass this device to Mac OS 8.1 or later\n"
+		"                               (8.1 requires USB extensions), into one of the Mac's\n"
+		"                               two USB ports (repeatable; lsusb's IDs, or where it's\n"
 		"                               plugged in, as 1-2.3; F12's menu lists them)\n"
 		"      --usb-test-disk <file>   plug the USB test disk into a USB port: a USB mass\n"
 		"                               storage device whose medium is this image (for tests\n"
@@ -117,9 +121,8 @@ static int usage(void)
 		"                               0.0.0.0 is all of them; repeatable, up to 16)\n"
 		"      --no-modem               no internal modem (a window or real time has one,\n"
 		"                               whose calls go over TCP: ATDT host:port)\n"
-		"      --no-printer             no printer at 10.0.2.5 for Mac OS to print to over LPR\n"
-		"                               (queue \"blue\"): its jobs are kept as PostScript, made\n"
-		"                               into PDFs with Ghostscript if there is one\n"
+		"      --no-printer             disable the LPR printer (10.0.2.5, queue \"blue\")\n"
+		"                               and the virtual ImageWriter\n"
 		"      --modem-listen [<address>:]<port>\n"
 		"                               in real time, a connection to this port is a call\n"
 		"                               to the modem: it rings (ATA, or S0 answers)\n"
@@ -128,7 +131,8 @@ static int usage(void)
 		"      --serial <device>        in real time, the Mac has a serial port (where the iMac's\n"
 		"                               infrared port was) on this host serial device, as\n"
 		"                               /dev/cu.usbserial-1410 or /dev/ttyUSB0; \"pty\" makes\n"
-		"                               a pseudo-terminal for other programs to open\n");
+		"                               a pseudo-terminal for other programs to open;\n"
+		"                               \"imagewriter\" prints to PDF from System 7\n");
 	fprintf(stderr,
 		"      --no-gpu                 the guest tools' 3D engine draws in software (in real\n"
 		"                               time it draws with the GPU, if there's OpenGL 3.3)\n"
@@ -165,18 +169,19 @@ static int usage(void)
 		"      --disk <image>           attach a disk image (writable if the file is; a\n"
 		"                               compressed one, .dmg or Disk Copy 6, read-only);\n"
 		"                               drives are numbered, and tried for startup, in\n"
-		"                               command-line order\n"
+		"                               command-line order. Eight slots total for disks, CDs,\n"
+		"                               the shared folder and a boot floppy.\n"
 		"      --cdrom <image>          attach an image read-only, in a CD-ROM drive (whose\n"
 		"                               disc can be swapped in a window: drop an image on it,\n"
 		"                               or Insert... in the menu, F12)\n"
-		"      --cdrom-drive            an empty CD-ROM drive (a window or real time has one\n"
-		"                               without a CD-ROM drive given)\n"
+		"      --cdrom-drive            an empty CD-ROM drive (add explicitly in Old World Mode)\n"
 		"      --floppy <image>         a floppy image for the floppy drive (raw 400K, 720K,\n"
 		"                               800K, 1440K or 2880K, Disk Copy 4.2, or compressed:\n"
 		"                               .dmg, Disk Copy 6); the first is in it at startup, the\n"
 		"                               others go in, in turn, as Mac OS ejects the one in\n"
-		"      --floppy-drive           a floppy drive, empty at startup (a window or real time\n"
-		"                               always has one)\n"
+		"      --boot-floppy            start from a temporary copy of the first --floppy\n"
+		"                               (System 7, requires --old-world); others stay removable\n"
+		"      --floppy-drive           an empty floppy drive (add explicitly in Old World Mode)\n"
 		"      --share <folder>         show a host folder to Mac OS as a volume; what Mac OS\n"
 		"                               changes on it is written back when it shuts down\n"
 		"      --nvram <file>           keep NVRAM (PRAM, settings) in this file; Mac OS 9.1\n"
@@ -209,9 +214,6 @@ static int usage(void)
 		"                               as Mac OS 9 makes them) with --hfs+ (size in bytes,\n"
 		"                               or with K, M or G; 1M to 128G, or a floppy's: 400K,\n"
 		"                               720K, 800K or 1440K)\n"
-		"  disk wrap <file>             put a disk image's HFS+ volume in an HFS wrapper, so\n"
-		"                               that Mac OS 9 starts up from it (the image is made\n"
-		"                               again, 4M bigger)\n"
 		"  disk resize <file> <size>    make a disk image bigger, up to 128G, and its HFS+\n"
 		"                               volume with it (the volume fills the image, or the\n"
 		"                               last partition of its Apple partition map)\n"
@@ -240,10 +242,12 @@ static int write_file(const char *path, const void *data, size_t size)
 static bool is_rom_file(const char *path)
 {
 	FILE *f = fopen(path, "rb");
-	char head[11];
+	char head[128];
 	if (!f)
 		return true;            /* rom_load() says why */
-	bool rom = fread(head, 1, sizeof head, f) == sizeof head && memcmp(head, "<CHRP-BOOT>", sizeof head) == 0;
+	size_t n = fread(head, 1, sizeof head, f);
+	bool rom = (n >= 11 && !memcmp(head, "<CHRP-BOOT>", 11)) ||
+		   (n == sizeof head && !head[0] && !memcmp(head + 65, "tbxi", 4));
 	if (!rom && fseek(f, 0, SEEK_END) == 0)
 		rom = ftell(f) == ROM_IMAGE_SIZE;
 	fclose(f);
@@ -492,6 +496,32 @@ static int saved_file_missing(const char *path, const char *what, const char *se
 	return 1;
 }
 
+/* Check the combined drive list before saving it or opening any images. */
+static bool drives_fit(const struct nk_boot_options *opt, const char *share)
+{
+	if (opt->disks + (share != NULL) + opt->boot_floppy <= NK_MAX_DISKS)
+		return true;
+	fprintf(stderr, "at most %d drives, including CD-ROM drives, the shared folder and a boot floppy\n", NK_MAX_DISKS);
+	return false;
+}
+
+/* Check explicit --usb requests against the effective drives before --save.
+ * Saved choices stay on disk when starting a system without USB. */
+static int check_usb_startup(const struct nk_boot_options *opt, const char *rom)
+{
+	if (!opt->usbs || !opt->old_world)
+		return 0;
+	struct nk_boot_options check = *opt;
+	check.rom_file = rom;
+	struct oldworld_startup early;
+	char why[256];
+	if (!opt->boot_floppy && oldworld_start(&check, &early, NULL, NULL, why, sizeof why) == 1 &&
+	    oldworld_usb(true, early.version))
+		return 0;
+	fprintf(stderr, "--usb: Old World Mode needs a Mac OS 8.1 startup disk and USB extensions for passthrough.\n");
+	return 2;
+}
+
 /*
  * The machine the settings file saves (settings.h), under the options given:
  * what they say comes first, field by field, and their drives (or their
@@ -506,12 +536,13 @@ static int saved_machine(struct nk_boot_options *opt, const char **rom, const ch
 	static struct settings_machine given, whole;     /* (what the options point into stays) */
 	char path[SETTINGS_PATH], why[1200];
 
+	bool explicit_usb = opt->usbs != 0;
 	settings_run_path(opt->settings, opt->window, opt->realtime, opt->input_script != NULL, path, sizeof path);
 	if (!path[0]) {
 		if (save || machine)
 			fprintf(stderr, "%s: this run keeps no settings file (it isn't a window in real time, or "
 				"has --settings none): --settings FILE names one\n", save ? "--save" : "--machine");
-		return save || machine ? 2 : 0;
+		return save || machine ? 2 : check_usb_startup(opt, *rom);
 	}
 	bool fits = machinecfg_from_options(&given, opt, *rom, *share, ram_given, scale_given);
 	/* (a file that can't be read is said by the run: it goes by its options and Blue's own settings) */
@@ -541,7 +572,7 @@ static int saved_machine(struct nk_boot_options *opt, const char **rom, const ch
 		}
 	}
 	if (unread || !fits)
-		return 0;
+		return check_usb_startup(opt, *rom);
 	whole = file.machine;
 	settings_machine_overlay(&whole, &given);
 	if (settings_machine_given(&file.machine)) {
@@ -564,8 +595,12 @@ static int saved_machine(struct nk_boot_options *opt, const char **rom, const ch
 		    (!given.rom[0] && saved_file_missing(file.machine.rom, "ROM file", path)))
 			return 1;
 	}
+	if (explicit_usb && check_usb_startup(opt, *rom))
+		return 2;
 	if (save) {
 		char err[1200];
+		if (!drives_fit(opt, *share))
+			return 2;
 		file.machine = whole;
 		if (!settings_machine_absolute(&file.machine)) {
 			fprintf(stderr, "--save: a path is too long for the settings file\n");
@@ -591,13 +626,16 @@ static int saved_machine(struct nk_boot_options *opt, const char **rom, const ch
 static int start_machine(struct nk_boot_options *opt, const char *rom_path, const char *share_dir, bool headless,
 			 bool in_window, int argc, char **argv)
 {
+	if (!drives_fit(opt, share_dir))
+		return 2;
 	/*
 	 * Where someone can put discs in as Mac OS runs (a window, real time), an
 	 * empty CD-ROM drive and floppy drive if none was given, as with
 	 * --cdrom-drive and --floppy-drive. (Not in instruction-time runs without
-	 * a window: they stay as they were, the same instruction for instruction.)
+	 * a window: they stay as they were, the same instruction for instruction.
+	 * Old World Mode also keeps the drive list exactly as supplied.)
 	 */
-	if (opt->window || opt->realtime) {
+	if ((opt->window || opt->realtime) && !opt->old_world) {
 		bool cd = false;
 		for (unsigned k = 0; k < opt->disks; k++)
 			cd |= opt->cdrom[k];
@@ -615,8 +653,16 @@ static int start_machine(struct nk_boot_options *opt, const char *rom_path, cons
 	struct rom rom;
 	char err[256], version[64];
 	int found = 0;
-	if (rom_path) {
-		found = rom_load(rom_path, &rom, err, sizeof err);
+	struct startup start = { 0 };
+	if (opt->boot_floppy && !opt->old_world) {
+		snprintf(err, sizeof err, "Floppy startup needs Old World Mode.");
+		goto need_old_world;
+	}
+	if (rom_path && oldworld_required(opt, NULL, err, sizeof err))
+		goto need_old_world;
+	if (rom_path || opt->old_world) {
+		found = opt->old_world ? oldworld_rom(rom_path, &rom, err, sizeof err) :
+					rom_load(rom_path, &rom, err, sizeof err);
 		if (found)
 			fprintf(stderr, "%s\n", err);
 	} else {
@@ -626,10 +672,14 @@ static int start_machine(struct nk_boot_options *opt, const char *rom_path, cons
 		bool have_nvram = f && fread(nvram, 1, sizeof nvram, f) == sizeof nvram;
 		if (f)
 			fclose(f);
-		struct startup start;
 		char note[HFSREAD_PATH_MAX + 512];
 		found = startup_rom(opt->disk, opt->disks, have_nvram ? nvram : NULL, sizeof nvram, &rom, &start, note,
 				    sizeof note);
+		if (oldworld_required(opt, start.chosen ? &start : NULL, err, sizeof err)) {
+			if (!found)
+				rom_free(&rom);
+			goto need_old_world;
+		}
 		opt->rom_from_disk = !found;
 		opt->rom_disk = start.drive;
 		opt->rom_part = start.part;
@@ -650,10 +700,7 @@ static int start_machine(struct nk_boot_options *opt, const char *rom_path, cons
 	}
 	struct share *share = NULL;
 	if (!found && share_dir) {
-		if (opt->disks >= NK_MAX_DISKS)
-			fprintf(stderr, "at most %d disks, the shared folder's included\n", NK_MAX_DISKS);
-		else
-			share = share_open(share_dir, opt->fixed_time);
+		share = share_open(share_dir, opt->fixed_time);
 		if (!share) {
 			rom_free(&rom);
 			found = 1;
@@ -673,6 +720,12 @@ static int start_machine(struct nk_boot_options *opt, const char *rom_path, cons
 		return display_main(boot_machine, &boot);
 	}
 	return run_once(opt, &rom, share);
+
+need_old_world:
+	fprintf(stderr, "%s\nUse --old-world --rom FILE and, if needed, --enabler FILE.\n", err);
+	if (!headless && !in_window)
+		welcome_notice(err, NULL);
+	return 1;
 }
 
 static int cmd_boot(int argc, char **argv)
@@ -689,6 +742,10 @@ static int cmd_boot(int argc, char **argv)
 	for (int k = 0; k < argc; k++) {
 		if (strcmp(argv[k], "--rom") == 0 && k + 1 < argc) {
 			rom_path = argv[++k];
+		} else if (strcmp(argv[k], "--old-world") == 0) {
+			opt.old_world = true;
+		} else if (strcmp(argv[k], "--enabler") == 0 && k + 1 < argc) {
+			opt.enabler = argv[++k];
 		} else if (strcmp(argv[k], "--ram") == 0 && k + 1 < argc) {
 			unsigned long mb = strtoul(argv[++k], NULL, 0);
 			if (mb < 8 || mb > 1024) {
@@ -752,10 +809,6 @@ static int cmd_boot(int argc, char **argv)
 			opt.no_status_bar = true;
 		} else if (strcmp(argv[k], "--seamless") == 0) {
 			opt.seamless = true;
-			opt.reverse_seamless = false;
-		} else if (strcmp(argv[k], "--reverse-seamless") == 0) {
-			opt.reverse_seamless = true;
-			opt.seamless = false;
 		} else if (strcmp(argv[k], "--usb") == 0 && k + 1 < argc) {
 			if (opt.usbs >= NK_MAX_USB) {
 				fprintf(stderr, "at most %d USB devices (the Mac has %d ports)\n", NK_MAX_USB, NK_MAX_USB);
@@ -846,6 +899,8 @@ static int cmd_boot(int argc, char **argv)
 				return 2;
 			}
 			opt.floppy[opt.floppies++] = argv[++k];
+		} else if (strcmp(argv[k], "--boot-floppy") == 0) {
+			opt.boot_floppy = true;
 		} else if (strcmp(argv[k], "--floppy-drive") == 0) {
 			opt.floppy_drive = true;
 		} else if (strcmp(argv[k], "--share") == 0 && k + 1 < argc && !share_dir) {
@@ -1037,14 +1092,6 @@ static int cmd_disk(int argc, char **argv)
 {
 	if (argc == 2 && strcmp(argv[0], "toc") == 0)
 		return cmd_toc(argv[1]);
-	if (argc == 2 && strcmp(argv[0], "wrap") == 0) {
-		char why[400];
-		if (disk_wrap(argv[1], why, sizeof why)) {
-			fprintf(stderr, "%s: can't wrap it: %s\n", argv[1], why);
-			return 1;
-		}
-		return 0;
-	}
 	if (argc == 3 && strcmp(argv[0], "resize") == 0) {
 		uint64_t size = size_arg(argv[2]);
 		char why[400];

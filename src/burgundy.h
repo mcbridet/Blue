@@ -1,7 +1,9 @@
 /*
  * The sound chip: the iMac's Burgundy codec on the Mac I/O "davbus", which
  * Mac OS drives with its own sound driver (.DAVAudio in the System file, and
- * SndHWLib's BurgundyPlugin).
+ * SndHWLib's BurgundyPlugin). Old World Mode with 8.1 uses an AWACS on
+ * the same bus: whole 12-bit codec writes, and a fixed status identifying
+ * the codec (revision 2) instead of Burgundy's byte reads.
  *
  * The davbus's registers are little-endian, 0x10 apart, at Mac I/O + 0x14000:
  *
@@ -31,6 +33,8 @@
  */
 #ifndef BLUE_BURGUNDY_H
 #define BLUE_BURGUNDY_H
+
+#include "sound7.h"
 
 #include <stdbool.h>
 #include <stdint.h>
@@ -65,6 +69,8 @@ struct burgundy_input {
 };
 
 struct burgundy {
+	struct sound7 s7;
+	bool awacs;                             /* earlier 12-bit codec on the same davbus and DMA channels */
 	uint32_t control;
 	uint32_t codec_control;                 /* last write */
 	uint32_t reg[BURGUNDY_REGS];            /* the codec's registers (up to 4 bytes each) */

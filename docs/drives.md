@@ -2,7 +2,7 @@
 
 How Blue's drives work: the disk driver, the removable drives (floppy
 and CD-ROM), CD images with audio, compressed images, and floppy images. How to use them is
-in the [README](../README.md#disks-cds-and-floppies); the shared folder,
+in the [user guide](guide.md#disks-cds-and-floppies); the shared folder,
 which is a drive too, is in [shared-folder.md](shared-folder.md).
 
 ## The disk driver
@@ -60,13 +60,19 @@ that's empty (else one whose disc Mac OS isn't using). Mac OS learns of a disc g
 from a real drive, by a disk-inserted event, so whatever application is in
 front and waiting for one (an installer, Disk Copy) gets it, and mounts it.
 
-In a window or real time there's always a floppy drive, and a CD-ROM drive
+In normal mode, a window or real-time run has a floppy drive and a CD-ROM drive
 unless one was given: Blue adds an empty one of each (as `--floppy-drive`
 and `--cdrom-drive` do), so a disc can go in whatever Mac OS started with.
-The CD-ROM drive is one of the four disks: with four already, there's none
-(Blue says so, `drives: no CD-ROM drive: all 4 drives are taken`).
+Disks and CD-ROM drives share eight slots. A shared folder and a temporary
+startup floppy each take one slot. The ordinary floppy drive is separate.
+When all eight slots are taken and none is a CD-ROM drive, Blue says
+`drives: no CD-ROM drive: all 8 drives are taken`.
 Instruction-time runs without a window (`--headless`) have only the
-drives given, as before, so they stay reproducible.
+drives given, as before, so they stay reproducible. In Old World Mode,
+configure empty drives explicitly. [Floppy startup](#starting-from-a-system-7-floppy)
+provides a removable floppy drive alongside the startup copy. System 7.1.2
+also gets an empty floppy drive with a single disk and no modem to prevent
+a restart fault.
 
 ```
 build/blue boot --disk hd.img
@@ -87,16 +93,15 @@ and the menu says to put it away in Mac OS); one that isn't mounted
 place. If an image can't go in (no empty drive, a drive Mac OS is using, not
 an image Blue takes), the menu opens to say why.
 
-`--floppy IMAGE` puts a floppy disk image in the floppy drive; given
+By default `--floppy IMAGE` puts a floppy disk image in the floppy drive; given
 several times, for a set of disks, the first is in the drive at startup
 and the others go in, in turn, as Mac OS ejects the one in (a second
 later, as from a quick hand): a multi-disk installer that ejects disk 1 and
 asks for disk 2 gets it with nothing to do, and the menu lists what's still
 to come. Dropping an image puts that one in instead (when the drive is
 free), and the rest follow as before. `--floppy-drive` gives a floppy drive
-with nothing in it, `--cdrom-drive` an empty CD-ROM drive (one of the four
-disks): in a window or real time only for a second empty CD-ROM drive, say,
-as there's one of each anyway. Input scripts have `floppy insert FILE` and
+with nothing in it, `--cdrom-drive` an empty CD-ROM drive (one of the eight
+slots). Input scripts have `floppy insert FILE` and
 `cdrom insert FILE` (the rest of the line), `floppy eject` and `cdrom
 eject` (the first CD-ROM drive whose disc Mac OS isn't using), which follow
 the same rules, and `eject`, the eject key.
@@ -325,10 +330,56 @@ ejectable. As the CD-ROM drives do, it tells Mac OS to leave the disk in
 when it restarts or shuts down (DriverGestalt 'ejec'), and the disk is
 mounted again after a restart (checked on 8.5, 8.6, 9.1 and 9.2.2):
 Command-E, Put Away and the Trash eject it (and the next of several
-`--floppy` images goes in), a restart doesn't. A floppy is never the
-startup disk: the drive is empty as far as Mac OS knows until applications
-run (see [findings.md](findings.md), "Media changes"), and Blue doesn't look for a ROM file on it.
+`--floppy` images goes in), a restart doesn't. The removable drive is empty
+as far as Mac OS knows until applications run (see [findings.md](findings.md),
+"Media changes"). Blue doesn't look for a ROM file on it. For an explicit
+System 7 startup from a copy of a floppy, see below.
 Transfers take guest time at the disks' rate. The status bar's floppy light
 (with a floppy drive only) is dimmed while it's empty. Disk Copy can't
 make floppies from images in this drive (it looks for Apple's floppy
 drives): put the image in instead, or a copy of it.
+
+### Starting from a System 7 floppy
+
+In **Mac & Startup**, turn on **Old World Mode** and choose your patched
+New World Mac OS ROM (tested with 1.7.1) and matching patched System
+Enabler 356 in MacBinary format. Use the 7.1.x enabler for 7.1.2 and the
+7.5/7.6 one for 7.5.3. In **Drives**, add the startup image first under
+**Floppy disks**, then select **Start from a temporary copy of the first
+floppy**. The setting is `boot-floppy = on` under `[drives]`. From the
+command line:
+
+```
+build/blue boot --old-world --rom ROM.bin --enabler Enabler71.bin \
+    --boot-floppy --floppy "Disk Tools.image" --disk work.img
+build/blue boot --old-world --rom ROM.bin --enabler Enabler75.bin \
+    --boot-floppy --floppy "Disk Tools 2.image"
+```
+
+Blue opens the first image read-only. It needs HFS boot blocks and a
+blessed System Folder with a Power Mac System and Finder. Blue checks this
+image first even with other startup disks attached, and reports a failed
+check without trying the next disk. **Changes to the startup copy disappear
+on restart or quit.** Save work on another disk. Other attached disks and
+removable images retain their usual write permissions.
+
+The iMac ROM starts the copy as a fixed HFS disk on Blue's PCI driver.
+It uses one of the eight disk slots, with extra space for the enabler and
+Finder. It can't be ejected. A second `--floppy` goes in the ordinary
+removable drive; subsequent images follow as Mac OS ejects them. Without
+`--boot-floppy` a new list of `--floppy` images is entirely removable.
+Turn off the checkbox to start from a hard disk or CD again. Blue skips
+guest tools installation and adding Blue Audio on these minimal systems.
+
+Checked with original Disk Copy images from the Power Macintosh System
+7.1.2 CD (**Disk Tools**) and System 7.5.3 CD (**Disk Tools 2**): both
+reached Finder, also with another bootable disk attached. System 7.5.3
+**Install Disk 1** reached the Installer welcome screen; a full floppy
+installation and disk utilities requiring real Apple hardware are unverified.
+**Disk Tools 1** from that set is for 68K Macs and is rejected. Other
+versions and customized systems may fail even if they pass the checks.
+
+On those minimal 7.5.3 systems the enabler checks for Apple's built-in
+floppy driver. In the temporary copy Blue adapts the known `boot` 3 check
+to recognize its first drive and moves Disk Tools 2's incompatible Apple
+CD-ROM extension to **Disabled by Blue**. The supplied files stay unchanged.

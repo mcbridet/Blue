@@ -10,6 +10,7 @@
 #include "../src/burgundy.h"
 #include "../src/be.h"
 #include "../src/mem.h"
+#include "../src/rsrc.h"
 #include "test.h"
 
 #define RAM 0x100000u
@@ -172,6 +173,165 @@ static void test_registers(void)
 	wr(0x00, 0x00000200);                           /* at 22.05 kHz: half as fast */
 	burgundy_set_time(&snd, 2500);
 	CHECK_EQ(rd(0x50), 1000);
+}
+
+static void test_awacs(void)
+{
+	reset();
+	snd.awacs = snd.valid = true;
+	CHECK_EQ(rd(0x20), 0x402100);
+	wr(0x10, 0x0222);                      /* 8.1's CD monitoring setup */
+	wr(0x10, 0x1840);
+	CHECK(burgundy_through(&snd));
+	wr(0x10, 0x4100);                      /* speaker left down four steps */
+	wr(0x10, 0x2004);                      /* headphones right down four */
+	unsigned l, r;
+	burgundy_gain(&snd, &l, &r);
+	CHECK(l > 32800 && l < 32900 && r == 65536);
+	wr(0x10, 0x1A00);                      /* speaker only, no loop through */
+	CHECK(!burgundy_through(&snd));
+	burgundy_gain(&snd, &l, &r);
+	CHECK(l > 32800 && l < 32900 && r == 65536);
+	wr(0x10, 0x4004);
+	burgundy_gain(&snd, &l, &r);
+	CHECK(l == 65536 && r > 32800 && r < 32900);
+	wr(0x10, 0x18C0);                      /* Monitors & Sound: Mute */
+	burgundy_gain(&snd, &l, &r);
+	CHECK(!l && !r);
+	CHECK_EQ(rd(0x20), 0x402100);           /* status stays the codec ID */
+	CHECK_EQ(snd.codec_writes, 7);
+	wr(0x10, 0x1840);
+	start_ring(BURGUNDY_DMA_OUT, DBDMA_OUTPUT_MORE);
+	burgundy_set_time(&snd, 512);
+	CHECK_EQ(played_frames, 512);
+	CHECK_EQ(played_rate, 44100);
+	CHECK_EQ(pulses[BURGUNDY_DMA_OUT], 2);
+	CHECK(!memcmp(played, mem_ptr(&mem, BUF), 2048));
+	reset();
+	snd.awacs = true;
+	start_ring(BURGUNDY_DMA_IN, DBDMA_INPUT_MORE);
+	wr(0x10, 0x0200);
+	CHECK_EQ(burgundy_recording(&snd), BURGUNDY_IN_CD);
+	wr(0x10, 0x0400);
+	CHECK_EQ(burgundy_recording(&snd), BURGUNDY_IN_MIC);
+	wr(0x10, 0x0800);
+	CHECK_EQ(burgundy_recording(&snd), BURGUNDY_IN_LINE);
+}
+
+/* Blue Audio uses big-endian longwords. The guest component and its
+ * mixer communicate through Sound Manager's actual record layouts. */
+static uint32_t s7_read(unsigned offset)
+{
+	return burgundy_mmio_ops.read(&snd, offset, 4);
+}
+
+static void s7_write(unsigned offset, uint32_t value)
+{
+	burgundy_mmio_ops.write(&snd, offset, 4, value);
+}
+
+static uint32_t s7_call(unsigned sel, unsigned size, uint32_t arg, uint32_t arg2, uint32_t arg3)
+{
+	mem_w32(&mem, LIST, size << 16 | sel);
+	mem_w32(&mem, LIST + 4, arg);
+	mem_w32(&mem, LIST + 8, arg2);
+	mem_w32(&mem, LIST + 12, arg3);
+	s7_write(0x810, LIST);
+	return s7_read(0x810);
+}
+
+static void test_sound7(void)
+{
+	uint8_t fork[SOUND7_FORK_SIZE];
+	struct rsrc r;
+	CHECK_EQ(sound7_fork(fork, 16), 0);
+	size_t len = sound7_fork(fork, sizeof fork);
+	CHECK(len && !rsrc_find(fork, len, 0x74686E67, 0, &r) && r.len == 58 &&
+	      !memcmp(r.data, "sdevawgcappl", 12) && !memcmp(r.data + 20, "sift", 4) && be16(r.data + 24) == 128);
+	CHECK(!rsrc_find(fork, len, 0x73696674, 0, &r) && r.id == 128 && r.len > 0);
+	CHECK(!rsrc_find(fork, len, 0x49434F4E, 0, &r) && r.id == 128 && r.len == 128);
+	CHECK(!rsrc_find(fork, len, 0x53545220, 0, &r) && r.id == 128 && r.len == sizeof SOUND7_NAME &&
+	      r.data[0] == sizeof SOUND7_NAME - 1 && !memcmp(r.data + 1, SOUND7_NAME, sizeof SOUND7_NAME - 1));
+	CHECK(sound7_supported(0x712) && sound7_supported(0x753) && !sound7_supported(0x810) && !sound7_supported(0));
+	reset();
+	CHECK_EQ(s7_read(0x80C), 0);
+	snd.s7.enabled = true;
+	CHECK_EQ(s7_read(0x80C), 0x426C7537);
+	/* GetInfo('hwfm') supplies the same format the 7.5 mixer submits. */
+	mem_w32(&mem, LIST, 0x000C0103);
+	mem_w32(&mem, LIST + 4, BUF);
+	mem_w32(&mem, LIST + 8, 0x6877666D);
+	s7_write(0x800, LIST);
+	CHECK_EQ(s7_read(0x800), 0);
+	CHECK_EQ(mem_r32(&mem, BUF + 12), 44100u << 16);
+	mem_w32(&mem, LIST, 0x000C0104);
+	mem_w32(&mem, LIST + 8, 0x73766F6C);     /* svol: left half, right clamped to unity */
+	mem_w32(&mem, LIST + 4, 0x00800180);
+	s7_write(0x800, LIST);
+	unsigned l, h;
+	burgundy_gain(&snd, &l, &h);
+	CHECK(l == 32768 && h == 65536);
+	mem_w32(&mem, LIST + 8, 0x736D7574);     /* smut */
+	mem_w32(&mem, LIST + 4, 1);
+	s7_write(0x800, LIST);
+	burgundy_gain(&snd, &l, &h);
+	CHECK(!l && !h);
+	mem_w32(&mem, LIST + 4, 0);
+	s7_write(0x800, LIST);
+	mem_w32(&mem, BUF + 16, 1);
+	mem_w32(&mem, BUF + 20, BUF + 64);
+	mem_w32(&mem, BUF + 64, 0x0102FEFF);
+	s7_write(0x808, BUF);
+	CHECK_EQ(played_frames, 1);
+	CHECK_EQ(played_rate, 44100);
+	CHECK_EQ(be32(played), 0x0102FEFF);
+	CHECK(burgundy_playing(&snd));
+	burgundy_set_time(&snd, 44100);
+	CHECK(!burgundy_playing(&snd));
+	mem_w32(&mem, BUF + 20, RAM - 2);
+	s7_write(0x808, BUF);
+	s7_write(0x808, 0xFFFFFFF0);
+	CHECK_EQ(played_frames, 1);
+	/* 7.1.2: two 22.05 kHz unsigned mono samples last four stereo
+	 * frames. Pause, start, consume a completion once and chain a buffer. */
+	uint32_t id = LIST + 32;
+	CHECK_EQ(s7_call(0x101, 4, id, 0, 0), 0);
+	CHECK_EQ(mem_r32(&mem, id), 1);
+	mem_w32(&mem, BUF, 62);
+	mem_w32(&mem, BUF + 4, 0);
+	mem_w32(&mem, BUF + 8, 0x72617720);
+	mem_w32(&mem, BUF + 12, 0x00010008);
+	mem_w32(&mem, BUF + 16, 22050u << 16);
+	mem_w32(&mem, BUF + 20, 2);
+	mem_w32(&mem, BUF + 24, BUF + 64);
+	mem_w32(&mem, BUF + 32, 65536);
+	mem_w16(&mem, BUF + 64, 0x00FF);
+	CHECK_EQ(s7_call(0x108, 12, 0, BUF, 1), 0);
+	CHECK_EQ(s7_call(0x107, 6, id, 1u << 16, 0), 0);
+	s7_write(0x814, 0);
+	CHECK_EQ(played_frames, 1);
+	CHECK_EQ(s7_call(0x105, 6, id, 1u << 16, 0), 0);
+	s7_write(0x814, 0);
+	CHECK_EQ(played_frames, 5);
+	CHECK_EQ(be32(played + 4), 0x80008000);
+	CHECK_EQ(be32(played + 16), 0x7F007F00);
+	CHECK_EQ(s7_read(0x814), 1);
+	CHECK_EQ(s7_read(0x818), BUF);
+	CHECK_EQ(s7_read(0x814), 0);
+	s7_write(0x818, BUF);
+	s7_write(0x81C, 1);
+	CHECK_EQ(s7_call(0x101, 4, id + 4, 0, 0), 0);
+	CHECK_EQ(s7_call(0x108, 12, 0, BUF, 2), 0);
+	s7_write(0x814, 0);
+	CHECK_EQ(played_frames, 9);
+	CHECK_EQ(be32(played + 20), 0x80008000); /* simultaneous sources saturate */
+	CHECK_EQ(be32(played + 32), 0x7FFF7FFF);
+	CHECK_EQ(s7_call(0x102, 4, 1, 0, 0), 0);
+	CHECK_EQ(s7_read(0x814), 2);
+	mem_w32(&mem, BUF + 24, 0xFFFFFFFF);
+	CHECK(s7_call(0x108, 12, 0, BUF, 2) != 0);
+	CHECK(s7_call(0x108, 12, 0, BUF, 1) != 0);
+	CHECK(s7_call(0x101, 4, RAM - 1, 0, 0) != 0);
 }
 
 static void test_output(void)
@@ -403,6 +563,100 @@ static int16_t rec(unsigned frame, unsigned c)
 	return (int16_t)be16(mem_ptr(&mem, BUF + 4 * frame + 2 * c));
 }
 
+static void test_early_input(void)
+{
+	/* 8.1's Sound In setting: 22.05 kHz, mono microphone, 3 dB gain. */
+	reset();
+	snd.awacs = true;
+	snd.mic = (struct burgundy_input){ NULL, mic_pull, NULL, NULL };
+	mic.on = true;
+	mic.next = 1000;
+	mic.taken = 0;
+	wr(0, 0x4200);
+	wr(0x10, 0x0422);
+	start_ring(BURGUNDY_DMA_IN, DBDMA_INPUT_MORE);
+	burgundy_set_time(&snd, 20);
+	CHECK_EQ(mic.rate, 22050);
+	CHECK_EQ(mic.taken, 10);
+	CHECK(rec(0, 0) == rec(0, 1) && rec(0, 0) > 2100 && rec(0, 0) < 2130);
+	wr(0x10, 0x0222);                 /* switching back to CD leaves the microphone alone */
+	burgundy_set_time(&snd, 40);
+	CHECK_EQ(mic.taken, 10);
+
+	/* Synthetic unit table, DCE and signature words for each supported
+	 * resident driver. Only an exact match gets the input timer. */
+	for (unsigned version = 0; version < 2; version++) {
+		reset();
+		snd.s7.enabled = true;
+		enum { DRIVER = 0x3000, STORAGE = 0x7000 };
+		unsigned irq = version ? 0xAAE : 0x892, start = version ? 0xD3C : 0xAD4, stop = version ? 0xDFC : 0xB80;
+		mem_w32(&mem, 0x11C, LIST);
+		mem_w16(&mem, 0x1D2, 2);
+		mem_w32(&mem, LIST + 4, LIST + 8);
+		mem_w32(&mem, LIST + 8, LIST + 16);
+		mem_w32(&mem, LIST + 16, DRIVER);
+		mem_w16(&mem, LIST + 20, 0x4D20);
+		mem_w32(&mem, LIST + 36, STORAGE);
+		mem_w32(&mem, DRIVER + 8, version ? 0x003A018E : 0x002A00BE);
+		memcpy(mem_ptr(&mem, DRIVER + 18), "\020.AppleSoundInput", 17);
+		mem_w32(&mem, DRIVER + irq, 0x48E71F3C);
+		mem_w32(&mem, DRIVER + irq + 48, 0x26780CC0);
+		mem_w32(&mem, DRIVER + irq + 56, 0x24D351C8);
+		mem_w32(&mem, DRIVER + irq + 62, 0x94FC0200);
+		mem_w32(&mem, DRIVER + start, 0x40E7007C);
+		s7_write(0x804, 1);
+		CHECK_EQ(snd.s7.input_storage, 0);
+		CHECK_EQ(mem_r32(&mem, DRIVER + start), 0x40E7007C);
+		mem_w32(&mem, DRIVER + stop, 0x40E7007C);
+		s7_write(0x804, 1);
+		CHECK_EQ(snd.s7.input_storage, STORAGE);
+		CHECK_EQ(mem_r32(&mem, DRIVER + irq + 50), 0x81094824);
+		CHECK_EQ(start + 54 + (int16_t)mem_r16(&mem, DRIVER + start + 54), irq);
+		CHECK_EQ(stop + 2 + (int16_t)mem_r16(&mem, DRIVER + stop + 2), start + 136);
+		snd.mic = (struct burgundy_input){ NULL, mic_pull, NULL, NULL };
+		snd.recorded = sink;
+		mic.taken = 0;
+		mic.on = true;
+		mic.next = 1024;
+		mem_w32(&mem, STORAGE + 0x1C, 0x56EE8BA3);
+		s7_write(0x820, STORAGE);
+		s7_write(0x824, BUF);          /* just the meter */
+		CHECK_EQ(mem_r8(&mem, BUF), 128);
+		CHECK_EQ(mic.taken, 0);
+		mem_w16(&mem, STORAGE + 0x42, 1);
+		s7_write(0x824, RAM - 1);      /* invalid destination */
+		CHECK_EQ(mic.taken, 0);
+		s7_write(0x824, BUF);
+		CHECK(!sound7_recording(&snd));
+		CHECK_EQ(mic.taken, 512);
+		CHECK_EQ(mic.rate, 22255);
+		CHECK_EQ(mem_r8(&mem, BUF), 134);
+		CHECK_EQ(be32(played), 0x06000600);
+		for (unsigned k = 1; k <= 5; k++) {
+			burgundy_set_time(&snd, k * 1015);
+			s7_write(0x824, BUF);
+		}
+		CHECK(sound7_recording(&snd));
+		mem_w16(&mem, STORAGE + 0x8A, 1); /* pause */
+		s7_write(0x824, BUF);
+		CHECK(!sound7_recording(&snd));
+		CHECK_EQ(mic.taken, 6 * 512);
+		CHECK_EQ(mem_r8(&mem, BUF), 128);
+		mem_w16(&mem, STORAGE + 0x8A, 0);
+		mem_w32(&mem, STORAGE + 0x1C, 0x2B7745D1);
+		mic.on = false;
+		s7_write(0x824, BUF);
+		CHECK_EQ(mic.rate, 11127);
+		CHECK_EQ(mem_r8(&mem, BUF), 128);
+		CHECK_EQ(snd.frames_recorded, 7 * 512);
+		CHECK_EQ(snd.frames_heard, 6 * 512);
+		burgundy_set_time(&snd, 15000);
+		CHECK(!sound7_recording(&snd)); /* the guest abandoned the task */
+		s7_write(0x820, 0);
+		CHECK_EQ(s7_read(0x820), 0);
+	}
+}
+
 /* The sources Mac OS's BurgundyPlugin picks: channel 1 the CD, 2 the sound-in jack, 3 the built-in microphone */
 static void pick(unsigned inpsel21, unsigned inpsel3, uint32_t captures, unsigned gain_reg, unsigned gain,
 		 unsigned vol_reg, uint32_t vol)
@@ -537,9 +791,12 @@ void test_burgundy(void)
 		return;
 	mem_map(&mem, 0, RAM, MEM_RWX);
 	test_registers();
+	test_awacs();
+	test_sound7();
 	test_output();
 	test_input();
 	test_analog_input();
 	test_recording();
+	test_early_input();
 	mem_free(&mem);
 }

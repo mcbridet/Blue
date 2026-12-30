@@ -24,13 +24,12 @@ struct seamless_rect {
 };
 
 struct seamless {
+	bool early;                     /* System 7 through 8.1: shorter LayerRecord */
 	unsigned width, height, bpp;
 	size_t row_words, rb;
 	uint64_t *mask;                 /* current frame's 1-bit-per-pixel opacity mask */
 	uint64_t *prev;                 /* previous frame's mask, to mark rows whose alpha changed */
-	uint64_t *occ;                  /* scratch row buffer for reverse seamless occlusion */
 	size_t mask_cap;                /* uint64_t words allocated in each */
-	size_t occ_cap;                 /* uint64_t words allocated in `occ` */
 	bool has_valid;                 /* `mask` holds a validated walk */
 	bool was_masked;                /* previous frame used the mask (false: all rows need alpha applied) */
 
@@ -63,16 +62,6 @@ int seamless_mbar_height(struct mem *m);
 void seamless_update(struct seamless *s, struct mem *m, const uint8_t *fb, uint8_t *row_changed, bool all_changed,
 		     unsigned width, unsigned height, unsigned bpp, size_t rb, bool host_focused, bool mouse_down,
 		     bool show_desktop);
-
-/*
- * Reverse seamless mode: opaque everywhere (Classic Mac OS desktop, menu bar,
- * real Mac OS windows, Platinum title bars and grow boxes) except transparent
- * cutout holes inside the unoccluded content region of each window in
- * `proxy_wins[0..nproxy-1]`.
- */
-void seamless_update_reverse(struct seamless *s, struct mem *m, const uint8_t *fb, uint8_t *row_changed,
-			     bool all_changed, unsigned width, unsigned height, unsigned bpp, size_t rb,
-			     bool mouse_down, const uint32_t *proxy_wins, unsigned nproxy);
 
 /* Applies a 1-bit-per-pixel mask row (`row_words` words) to `width` ARGB8888 pixels, zeroing masked-out pixels to 0. */
 void seamless_apply_row(uint32_t *argb, const uint64_t *mask_row, unsigned width);

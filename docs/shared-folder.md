@@ -3,7 +3,7 @@
 How `--share DIR` works: a folder of yours shown to Mac OS as a disk, what
 Mac OS changes on it written back when it puts the disk away or shuts
 down, and the disk offered again with the folder as it is then. The short
-version is in the [README](../README.md#the-shared-folder).
+version is in the [user guide](guide.md#the-shared-folder).
 
 `--share DIR` shows a host folder to Mac OS as a volume of its own, named
 after the folder, with the files and folders in it: the way to move files
@@ -23,7 +23,7 @@ as a disk gets in Blue, 128 GB (`DISK_MAX_SIZE`), the folder's files and the
 rest free (if they don't fit in that, as big as they need with 1 GB free):
 what Mac OS writes goes to a sparse temporary file, so the room is only
 taken as it's used (but the host's disk must have it). It is attached after the other
-drives, as one of the four, and is never the startup disk (no boot blocks,
+drives, as one of the eight, and is never the startup disk (no boot blocks,
 no System Folder). Names become Mac OS Roman, with `/` for `:` as macOS
 shows them; one longer than 31 characters, or the same as another's to
 Mac OS (which ignores case), is shortened with the item's ID, as Mac OS 9

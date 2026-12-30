@@ -364,11 +364,10 @@ made to start up.
   "Play sound through output device" and a gain; Alerts' New Sound records
   "from Built-in Mic (Built-in)". SimpleSound (8.5) records with Alert
   Sounds' Add...
-- **Sound input on Mac OS 9.0.x:** its input component's close routine
-  corrupts the system heap whenever it finds a chip with input
-  ([bring-up.md](bring-up.md#mac-os-9)), so Blue says output only there. 9.1 and 9.2.2 (CD
-  boots, an installed 9.2.2) start up with input declared. 9.0.x with the
-  Burgundy is untested.
+- **Sound input on Mac OS 9.0.x:** earlier tests found heap corruption
+  when the sound input component closed at startup. With Burgundy, both
+  9.0 and 9.0.4 started with input enabled and recorded and replayed a
+  523 Hz tone. See [Mac OS 9](bring-up.md#mac-os-9).
 
 - **ID format:** slot << 16 | the slot's use count; the first ID made is
   1 (the blue process). Classes (`NKOpaque.a`): process 1, task 2, timer

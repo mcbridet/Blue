@@ -12,6 +12,7 @@
 #include <stdio.h>
 
 #include "disk.h"
+#include "drive_slots.h"
 #include "mem.h"
 #include "net.h"
 #include "ppc.h"
@@ -101,11 +102,11 @@ struct nk_boot_options {
 	uint64_t trap_log_from; /* ... starting at this instruction count */
 	bool log_hostcalls;     /* log calls from the generated drivers */
 	const char *screenshot; /* save the screen here (PNG) when the run ends */
-#define NK_MAX_DISKS 4
+#define NK_MAX_DISKS DRIVE_SLOTS
 	const char *disk[NK_MAX_DISKS];         /* disk images, in drive order (NULL: an empty CD-ROM drive) */
 	bool cdrom[NK_MAX_DISKS];               /* ... attached read-only as CDs (see cd_swap in nk.c) */
 	unsigned disks;
-	struct share *share;    /* a shared folder, its drive after the disks (counts towards the 4) */
+	struct share *share;    /* a shared folder, its drive after the disks (uses one slot) */
 	bool rom_from_disk;     /* the ROM file came from a drive's System Folder: ... */
 	unsigned rom_disk, rom_part;    /* ... this drive's, this partition (the startup disk) */
 	bool rom_chosen;        /* ... which Open Firmware's boot-device names (see startup.h), or C held */
@@ -113,6 +114,7 @@ struct nk_boot_options {
 #define NK_MAX_FLOPPIES 16
 	const char *floppy[NK_MAX_FLOPPIES];    /* floppy images (floppy.h): the first is in the drive at startup */
 	unsigned floppies;
+	bool boot_floppy;       /* use the first image as a private Old World startup volume */
 	bool floppy_drive;      /* a floppy drive, even without images (see disk.h) */
 	const char *dump_ram;   /* write guest RAM here when the run ends */
 	const char *nvram;      /* NVRAM file: loaded at start (if present), saved at the end */
@@ -129,10 +131,11 @@ struct nk_boot_options {
 	unsigned scale;         /* the window's scale: display pixels to a screen pixel (0: Auto, display.h) */
 	bool no_status_bar;     /* the window starts without its status bar */
 	bool seamless;          /* seamless mode: Mac OS's windows float over the host desktop */
-	bool reverse_seamless;  /* reverse seamless mode: host windows appear inside Mac OS with Platinum frames */
+	bool slow_68k;          /* pace the ROM's 68k emulator after Finder starts */
+	unsigned mhz_68k;
 	bool no_net;            /* no host network behind the guest's Ethernet (real time has one) */
 	bool no_modem;          /* no internal modem (a window or real time has one) */
-	bool no_printer;        /* no virtual printer on the guest's network (real time, with the network, has one) */
+	bool no_printer;        /* disable the LPR printer and the serial ImageWriter */
 	const char *usb_disk;   /* the USB test disk's image (usbmsd.h), plugged in at startup, or NULL */
 #define NK_MAX_USB 2
 	const char *usb[NK_MAX_USB];    /* the host's USB devices to pass through (real time): VID:PID or BUS-PORT */
@@ -141,7 +144,7 @@ struct nk_boot_options {
 	struct net_forward forward[NET_MAX_FORWARDS];   /* host ports forwarded to the guest (real time) */
 	unsigned forwards;
 	const char *modem_phonebook;    /* numbers the modem dials: lines of "NUMBER HOST:PORT", or NULL */
-	const char *serial;     /* the Mac has a serial port, on this host device (real time; serial.h: "pty" makes one), or NULL */
+	const char *serial;     /* host device, "pty", "imagewriter" (serial.h), or NULL */
 	bool no_gpu;            /* the 3D engine never draws with the host's GPU (real time does, if it can) */
 	double max_seconds;     /* stop after this much host time (0: no limit) */
 	int64_t fixed_time;     /* real-time clock starts here (Unix time) instead of the host's */
@@ -154,6 +157,8 @@ struct nk_boot_options {
 	 * chosen there then changes (else it's the run's only)
 	 */
 	const char *rom_file;
+	const char *enabler;    /* MacBinary System Enabler for an early System Folder that needs one */
+	bool old_world;         /* earlier System Folders with a user-supplied New World ROM */
 	bool auto_cdrom;
 	bool saved_machine;
 	/*

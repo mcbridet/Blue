@@ -8,6 +8,7 @@
 #include "be.h"
 #include "disk.h"
 #include "hfs.h"
+#include "oldworld.h"
 #include "ppc.h"
 #include "printer.h"
 
@@ -32,7 +33,7 @@ static int fail(char *err, size_t errlen, const char *fmt, ...)
 /* What each tool's code calls (installed copies keep these numbers, see tools.h) */
 static const uint32_t tool_hostcall[TOOLS_FILES] = { HOSTCALL_TOOLS_HELPER, HOSTCALL_TOOLS_RAVE, HOSTCALL_TOOLS_GL,
 						     HOSTCALL_TOOLS_GLM, HOSTCALL_TOOLS_GLU, HOSTCALL_TOOLS_PIPPIN,
-						     HOSTCALL_TOOLS_ISP, HOSTCALL_TOOLS_HOSTWIN };
+						     HOSTCALL_TOOLS_ISP };
 
 /* Apple's OpenGL libraries (see install.h), and the folders the check knows */
 static const char *const apple_names[INSTALL_APPLE_GL] = { "OpenGLLibrary", "OpenGLMemory", "OpenGLUtility" };
@@ -75,10 +76,17 @@ static bool is_gl(unsigned t)
 	return t >= TOOLS_GL_FIRST && t < TOOLS_GL_FIRST + TOOLS_GL_FILES;
 }
 
+static bool supported(const struct install_check *ck, unsigned t)
+{
+	return !ck->early_version || t == TOOLS_ENHANCEMENTS || t == TOOLS_ISP ||
+	       (t == TOOLS_3D_ENGINE && oldworld_rave(true, ck->early_version)) ||
+	       (t == TOOLS_PIPPIN && ck->early_version >= 0x753);
+}
+
 /* Whether a tool is to be installed or updated, if it isn't current: not Blue's OpenGL when Apple's go back */
 static bool wanted(const struct install_check *ck, unsigned t)
 {
-	return !((ck->apple_restore || ck->apple_kept) && is_gl(t));
+	return supported(ck, t) && !((ck->apple_restore || ck->apple_kept) && is_gl(t));
 }
 
 struct look {
@@ -123,7 +131,15 @@ static int which_copy(struct look *l, const struct hfsread_file *e, unsigned t)
 		return 0;
 	if (size != f->data_len || memcmp(l->buf, f->data, size) != 0 || e->rsrc.size != f->rsrc_len)
 		return 1;
-	return hfsread_read(l->v, &e->rsrc, 0, l->buf, f->rsrc_len) == 0 && memcmp(l->buf, f->rsrc, f->rsrc_len) == 0 ? 2 : 1;
+	if (hfsread_read(l->v, &e->rsrc, 0, l->buf, f->rsrc_len))
+		return 1;
+	/* The first 16 bytes are the resource header. The next 112 are
+	 * reserved for the system: on HFS the File Manager writes the name
+	 * and Finder info of the temporary file there. Compare everything
+	 * else, including the application's reserved bytes and the map. */
+	if (f->rsrc_len >= 128 && be32(f->rsrc) >= 128)
+		return !memcmp(l->buf, f->rsrc, 16) && !memcmp(l->buf + 128, f->rsrc + 128, f->rsrc_len - 128) ? 2 : 1;
+	return !memcmp(l->buf, f->rsrc, f->rsrc_len) ? 2 : 1;
 }
 
 static int look_at_file(void *ctx, const struct hfsread_file *e)
@@ -134,6 +150,12 @@ static int look_at_file(void *ctx, const struct hfsread_file *e)
 	unsigned in = 0;
 	while (in < l->subs && l->sub[in].id != e->parent)
 		in++;
+	if (!e->folder && in < l->subs && !strcmp(l->sub[in].name, EXTENSIONS_NAME)) {
+		l->ck->laserwriter |= e->type == FOURCC('P', 'R', 'E', 'R') && e->creator == FOURCC('v', 'g', 'r', 'd') &&
+				      !strcmp(e->name, "LaserWriter 8");
+		l->ck->spooler |= e->type == FOURCC('a', 'p', 'p', 'e') && e->creator == FOURCC('d', 't', 'p', 's') &&
+				  !strcmp(e->name, "Desktop Printer Spooler");
+	}
 	if (!e->folder && in < l->subs && e->type == PREFS_TYPE && e->creator == PREFS_CREATOR &&
 	    !strcmp(e->name, INSTALL_PREFS_NAME) && e->data.size <= INSTALL_PREFS_MAX && !l->ck->prefs_found &&
 	    hfsread_read(l->v, &e->data, 0, l->buf, (size_t)e->data.size) == 0 &&
@@ -225,7 +247,7 @@ bool install_needed(const struct install_check *ck)
 	for (unsigned t = 0; t < TOOLS_FILES; t++)
 		if (ck->tool[t].state != INSTALL_CURRENT && wanted(ck, t))
 			return true;
-	return ck->apple_disable || ck->apple_restore;
+	return !ck->early_version && (ck->apple_disable || ck->apple_restore);
 }
 
 /* ---- telling the user ------------------------------------------------------------- */
@@ -234,7 +256,7 @@ static const char *tool_name(unsigned t)
 {
 	static const char *const names[TOOLS_FILES] = { "Blue Enhancements", "Blue 3D Engine", "Blue OpenGL Library",
 							"Blue OpenGL Memory", "Blue OpenGL Utility", "Blue Pippin Library",
-							"Blue Game Controllers", "Blue Host Windows" };
+							"Blue Game Controllers" };
 	return names[t];
 }
 
@@ -261,13 +283,28 @@ static const char *joint(unsigned k, unsigned n)
 	      INSTALL_PRINTER_NAME ", goes on the Desktop for printing from Mac OS."
 #define APPLE_GOES " Apple's OpenGL libraries go to \"" DISABLED_NAME "\": Blue's take their place."
 
+static bool include_printer(const struct install_check *ck)
+{
+	return !ck->early_version || (ck->early_version == 0x810 && ck->laserwriter && ck->spooler);
+}
+
 static void say_found(struct install *in)
 {
 	const struct install_check *ck = &in->check;
 	char line[1024] = "";
+	unsigned count = 0, todo = 0;
+	bool pending[TOOLS_FILES], update = false;
 	for (unsigned t = 0; t < TOOLS_FILES; t++) {
+		count += supported(ck, t);
+		pending[t] = ck->tool[t].state != INSTALL_CURRENT && wanted(ck, t);
+		todo += pending[t];
+		update |= pending[t] && ck->tool[t].state == INSTALL_DIFFERS;
+	}
+	for (unsigned t = 0, k = 0; t < TOOLS_FILES; t++) {
+		if (!supported(ck, t))
+			continue;
 		const struct install_copy *c = &ck->tool[t];
-		add(line, sizeof line, "%s%s %s", joint(t, TOOLS_FILES), tool_name(t),
+		add(line, sizeof line, "%s%s %s", joint(k++, count), tool_name(t),
 		    c->state == INSTALL_MISSING ? "isn't installed" :
 		    c->state == INSTALL_DIFFERS ? "differs from this version's" : "is current");
 		if (c->state != INSTALL_MISSING)
@@ -278,7 +315,7 @@ static void say_found(struct install *in)
 		on |= ck->apple[k].found[0];
 		off |= ck->apple[k].found[1];
 	}
-	if (on || off)
+	if (!ck->early_version && (on || off))
 		add(line, sizeof line, "; Apple's OpenGL libraries are in %s%s%s", on ? "\"" EXTENSIONS_NAME "\"" : "",
 		    on && off ? " and " : "", off ? "\"" DISABLED_NAME "\"" : "");
 	if (ck->apple_kept)
@@ -287,13 +324,35 @@ static void say_found(struct install *in)
 		add(line, sizeof line, "; " INSTALL_PREFS_NAME " says %s", ck->never ? "not to offer them" : "to offer them");
 	printf("tools: on \"%s\", %s\n", ck->volume, line);
 	in->never = "Don't Ask Again";
+	if (ck->early_version) {
+		if (!todo)
+			return;
+		add(in->question, sizeof in->question, "%s ", update ? "Update" : "Install");
+		for (unsigned t = 0, k = 0; t < TOOLS_FILES; t++)
+			if (pending[t])
+				add(in->question, sizeof in->question, "%s%s", joint(k++, todo), tool_name(t));
+		add(in->question, sizeof in->question, " on \"%.220s\"?", ck->volume);
+		if (pending[TOOLS_ENHANCEMENTS])
+			add(in->question, sizeof in->question, " Blue Enhancements shares clipboard text and adds scroll wheel "
+			    "support and seamless mode.%s", helper_supports_resize(ck->early_version) ?
+			    " It also resizes the Mac's screen with the window." : "");
+		if (pending[TOOLS_3D_ENGINE])
+			add(in->question, sizeof in->question, " The 3D engine requires QuickDraw 3D RAVE.");
+		if (pending[TOOLS_PIPPIN])
+			add(in->question, sizeof in->question, " Pippin support is experimental.");
+		if (pending[TOOLS_ISP])
+			add(in->question, sizeof in->question, " The controller driver requires InputSprocket.");
+		if (include_printer(ck))
+			add(in->question, sizeof in->question, " Blue Printer goes on the Desktop.");
+		in->yes = update ? "Update and Restart" : "Install and Restart";
+		return;
+	}
 
-	unsigned installed = 0, todo = 0;
+	unsigned installed = 0;
 	bool gl_todo = false;
 	for (unsigned t = 0; t < TOOLS_FILES; t++) {
 		installed += ck->tool[t].state != INSTALL_MISSING;
-		todo += ck->tool[t].state != INSTALL_CURRENT && wanted(ck, t);
-		gl_todo |= is_gl(t) && ck->tool[t].state == INSTALL_MISSING && wanted(ck, t);
+		gl_todo |= is_gl(t) && ck->tool[t].state == INSTALL_MISSING && pending[t];
 	}
 	const char *apple = on && gl_todo ? APPLE_GOES : "";
 	if (!installed) {
@@ -316,7 +375,7 @@ static void say_found(struct install *in)
 	}
 	char what[512] = "";
 	for (unsigned t = 0, k = 0; t < TOOLS_FILES; t++)
-		if (ck->tool[t].state != INSTALL_CURRENT && wanted(ck, t))
+		if (pending[t])
 			add(what, sizeof what, "%s%s %s", joint(k++, todo), tool_name(t),
 			    ck->tool[t].state == INSTALL_MISSING ? "isn't installed" : "is from another version of Blue");
 	snprintf(in->question, sizeof in->question, "Blue's guest tools on \"%s\" need updating: %s.%s%s", ck->volume,
@@ -581,7 +640,7 @@ void install_init(struct install *in)
 	memset(in, 0, sizeof *in);
 }
 
-void install_begin(struct install *in, const char *path, unsigned part, bool read_only)
+static void begin(struct install *in, const char *path, unsigned part, bool read_only, unsigned early_version)
 {
 	char err[HFSREAD_PATH_MAX + 128];
 	bool apple_kept = in->check.apple_kept;
@@ -593,6 +652,7 @@ void install_begin(struct install *in, const char *path, unsigned part, bool rea
 		return;
 	}
 	int checked = install_check(path, part, &in->check, err, sizeof err);
+	in->check.early_version = early_version;
 	in->check.apple_kept = apple_kept;
 	if (checked) {
 		printf("tools: %s\n", err);
@@ -608,6 +668,16 @@ void install_begin(struct install *in, const char *path, unsigned part, bool rea
 		printf("tools: not offered (" INSTALL_PREFS_NAME ": Don't Ask Again; Blue's menu, F12, offers them)\n");
 	else if (install_needed(&in->check))
 		in->phase = INSTALL_WAIT_FINDER;
+}
+
+void install_begin(struct install *in, const char *path, unsigned part, bool read_only)
+{
+	begin(in, path, part, read_only, 0);
+}
+
+void install_begin_early(struct install *in, const char *path, bool read_only, unsigned version)
+{
+	begin(in, path, 0, read_only, version);
 }
 
 /*
@@ -627,10 +697,25 @@ static bool finder_up(struct install *in, const struct install_idle *w)
 		install_finder(in, w->tb);
 	if (!in->finder_tb)
 		return false;
+	/* System 7 can idle indefinitely in its improper-shutdown alert. A
+	 * restart queued there interrupts the desktop rebuild after dismissal. */
+	bool system7 = in->check.early_version && in->check.early_version < 0x800;
+	if (system7 && w->finder) {
+		uint32_t window = mem_r32(w->mem, 0x09D6);     /* WindowList */
+		if (window && mem_ok(w->mem, window, 111, MEM_R) && mem_r16(w->mem, window + 108) == 2 &&
+		    mem_r8(w->mem, window + 110)) {            /* visible dialogKind */
+			in->quiet_tb = w->tb;
+			return false;
+		}
+	}
 	if (w->disk_bytes != in->disk || w->tb - in->idle_tb > FINDER_BUSY_TB(w->tb_hz))
 		in->quiet_tb = w->tb;
 	in->disk = w->disk_bytes;
 	in->idle_tb = w->tb;
+	/* System 7 idles while rebuilding its desktop database. Restarting
+	 * the Finder in the middle of that rebuild can leave it stuck. */
+	if (system7)
+		return w->tb - in->quiet_tb >= 2 * FINDER_QUIET_TB(w->tb_hz) && w->finder;
 	return w->tb - in->quiet_tb >= FINDER_QUIET_TB(w->tb_hz) || w->tb - in->finder_tb >= FINDER_LONGEST_TB(w->tb_hz);
 }
 
@@ -1048,15 +1133,15 @@ static void next_tool(struct install *in, struct ndrv_call *c)
 	       (in->check.tool[in->tool].state == INSTALL_CURRENT || !wanted(&in->check, in->tool)))
 		in->tool++;
 	in->replacing = in->temp_made = in->temp_open = in->old_deleted = false;
-	if (in->tool == TOOLS_FILES && !in->apple_done) {
-		apple_begin(in, c);
-		return;
-	}
-	if (in->tool == TOOLS_FILES && in->job == INSTALL_JOB_TOOLS && !in->error && !in->printer_started) {
-		printer_begin(in, c);
-		return;
-	}
 	if (in->tool == TOOLS_FILES) {
+		if (!in->check.early_version && !in->apple_done) {
+			apple_begin(in, c);
+			return;
+		}
+		if (include_printer(&in->check) && in->job == INSTALL_JOB_TOOLS && !in->error && !in->printer_started) {
+			printer_begin(in, c);
+			return;
+		}
 		/* all in place: Blue's preferences forgotten (the offer comes again when needed), on the disk, then
 		 * a restart, as Special > Restart (programs can save their work) */
 		if (all_done(in) && in->check.prefs_found && !in->prefs_forgotten) {

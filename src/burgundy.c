@@ -25,6 +25,7 @@ enum {
 
 /* Codec status */
 #define STATUS_VALID 0x00400000u
+#define AWACS_STATUS 0x2100u            /* revision 2, manufacturer 1, no jacks occupied */
 #define STATUS_DATA_SHIFT 4             /* the byte read (bits 4-11), ... */
 #define STATUS_BYTE_SHIFT 12            /* ... which of its register's (12-13), ... */
 #define STATUS_COUNT_SHIFT 14           /* ... and a count of the bytes read (14-15) */
@@ -85,6 +86,19 @@ static int64_t steps(unsigned n, bool up)
 
 void burgundy_gain(const struct burgundy *a, unsigned *left, unsigned *right)
 {
+	if (a->s7.enabled) {
+		*left = a->s7.mute ? 0 : (a->s7.volume >> 16) * 256;
+		*right = a->s7.mute ? 0 : (a->s7.volume & 0xFFFF) * 256;
+		return;
+	}
+	if (a->awacs) {
+		/* No headphones plugged in. Monitors & Sound mutes only output C
+		 * (speaker); mixing in output A would defeat the mute. */
+		bool mute = a->reg[1] & 0x80;
+		*left = mute ? 0 : (unsigned)steps(a->reg[4] >> 6 & 15, false);
+		*right = mute ? 0 : (unsigned)steps(a->reg[4] & 15, false);
+		return;
+	}
 	/* the host gets the louder of the outputs that are on */
 	int64_t g[2] = { 0, 0 };
 	for (unsigned k = 0; k < 3; k++)
@@ -417,6 +431,7 @@ void burgundy_init(struct burgundy *a, struct dbdma *dma, uint64_t time_hz)
 	memset(a, 0, sizeof *a);
 	a->dma = dma;
 	a->time_hz = time_hz;
+	a->s7.volume = 0x01000100;
 	a->rec_at = FRAME_BYTES;
 	/*
 	 * Until Mac OS sets the codec up, the DMA's frames and the CD play
@@ -441,7 +456,7 @@ static bool input_active(const struct burgundy *a)
 
 bool burgundy_playing(const struct burgundy *a)
 {
-	return channel_moving(a, BURGUNDY_DMA_OUT) || input_active(a);
+	return channel_moving(a, BURGUNDY_DMA_OUT) || input_active(a) || a->time < a->s7.playing_until;
 }
 
 bool burgundy_moving(const struct burgundy *a)
@@ -498,6 +513,29 @@ void burgundy_set_time(struct burgundy *a, uint64_t time)
  */
 static void command(struct burgundy *a, uint32_t v)
 {
+	if (a->awacs) {
+		/* AWACS has whole 12-bit register writes. Keep its four registers
+		 * in the low slots and route the mux through the existing mixer. */
+		unsigned addr = v >> 12 & 0x3FF;
+		if ((v >> 22 & 3) || (addr > 2 && addr != 4))
+			return;
+		a->codec_writes++;
+		a->reg[addr] = v & 0xFFF;
+		if (addr == 0 || addr == 1) {
+			/* CD, microphone and line in are bits 9, 10, 11 respectively. */
+			unsigned mux = a->reg[0] >> 9;
+			unsigned channels = (mux & 1) | (mux & 2) << 1 | (mux & 4) >> 1;
+			a->reg[R_INPSEL21] = 0x11;
+			a->reg[R_INPSEL3] = 1;
+			a->reg[R_CAPTURESELECTS] = channels * 0x10001u;
+			a->reg[R_OUTPUTSELECTS] = SELECT_DMA | ((a->reg[1] & 0x40) ? a->reg[R_CAPTURESELECTS] : 0);
+			for (unsigned n = 0; n < 3; n++) {
+				a->reg[R_VOLCH1 + n] = 0x00DF00DF;
+				a->reg[R_GAINCH1 + n] = (a->reg[0] >> 4 & 15) | (a->reg[0] & 15) << 4;
+			}
+		}
+		return;
+	}
 	unsigned r = (v >> 12) & (BURGUNDY_REGS - 1), k = (v >> 8) & 3, last = (v >> 10) & 3;
 	if (v & CTRL_WRITE) {
 		a->reg[r] = (a->reg[r] & ~(0xFFu << 8 * k)) | (v & 0xFF) << 8 * k;
@@ -524,7 +562,7 @@ static uint32_t reg_value(struct burgundy *a, unsigned reg)
 	case REG_CODEC_CONTROL:
 		return a->codec_control & ~CTRL_BUSY;
 	case REG_CODEC_STATUS:
-		return (a->valid ? STATUS_VALID : 0) | a->status;
+		return (a->valid ? STATUS_VALID : 0) | (a->awacs ? AWACS_STATUS : a->status);
 	case REG_CLIP_COUNT: {
 		uint32_t v = a->clip_count;
 		a->clip_count = 0;
@@ -568,18 +606,24 @@ static void reg_store(struct burgundy *a, unsigned reg, uint32_t v)
 static uint32_t burgundy_read(void *ctx, uint32_t offset, unsigned size)
 {
 	struct burgundy *a = ctx;
+	if (a->s7.enabled && size == 4 && offset >= SOUND7_BASE)
+		return sound7_read(a, offset);
 	unsigned reg = offset & 0xFF0, b = offset & 3;
 	uint32_t r = (offset & 0xC) ? 0 : reg_value(a, reg), v = 0;
 	for (unsigned k = 0; k < size && b + k < 4; k++)
 		v = v << 8 | ((r >> (8 * (b + k))) & 0xFF);
 	if (a->log)
-		printf("burgundy: read %02x (%u) = %0*x\n", offset, size, 2 * size, v);
+		printf("%s: read %02x (%u) = %0*x\n", a->awacs ? "awacs" : "burgundy", offset, size, 2 * size, v);
 	return v;
 }
 
 static void burgundy_write(void *ctx, uint32_t offset, unsigned size, uint32_t value)
 {
 	struct burgundy *a = ctx;
+	if (a->s7.enabled && size == 4 && offset >= SOUND7_BASE) {
+		sound7_write(a, offset, value);
+		return;
+	}
 	unsigned reg = offset & 0xFF0, b = offset & 3;
 	if (offset & 0xC)
 		return;
@@ -589,7 +633,8 @@ static void burgundy_write(void *ctx, uint32_t offset, unsigned size, uint32_t v
 		r = (r & ~(0xFFu << shift)) | ((value >> (8 * (size - 1 - k))) & 0xFF) << shift;
 	}
 	if (a->log)
-		printf("burgundy: write %02x (%u) = %08x @%llu\n", offset, size, r, (unsigned long long)a->time);
+		printf("%s: write %02x (%u) = %08x @%llu\n", a->awacs ? "awacs" : "burgundy", offset, size, r,
+		       (unsigned long long)a->time);
 	reg_store(a, reg, r);
 }
 

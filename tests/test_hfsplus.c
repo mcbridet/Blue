@@ -263,35 +263,6 @@ static void test_wrapper(void)
 	close(fd);
 	CHECK(disk_grow(path, 4ull << 30, false, why, sizeof why) != 0 && strstr(why, "made by Mac OS"));
 	unlink(path);
-
-	/* a disk of one HFS+ volume put in a wrapper: made again, a little bigger, its boot blocks the wrapper's */
-	CHECK_EQ(bare(path, sizeof path, 32 * MB, "Old Disk"), 0);
-	CHECK_EQ(disk_wrap(path, why, sizeof why), 0);
-	struct stat st;
-	CHECK(stat(path, &st) == 0 && (uint64_t)st.st_size > 32 * MB);
-	fd = open(path, O_RDONLY);
-	uint64_t size = (uint64_t)st.st_size;
-	CHECK_EQ(wrapper_of(fd, size, mdb), HFS_WRAPPER_OFFSET);
-	CHECK(mdb[36] == 8 && !memcmp(mdb + 37, "Old Disk", 8));
-	uint8_t b[2];
-	CHECK(pread(fd, b, 2, 0) == 2 && be16(b) == 0x4C4B);
-	CHECK(pread(fd, b, 2, HFS_WRAPPER_OFFSET) == 2 && be16(b) == 0);
-	vol = hfs_wrapper_fit(size, HFS_WRAPPER_OFFSET);
-	CHECK(vol >= 32 * MB);
-	check_volume(fd, HFS_WRAPPER_OFFSET, vol);
-	close(fd);
-	CHECK(disk_wrap(path, why, sizeof why) != 0 && strstr(why, "already"));
-	unlink(path);
-	CHECK_EQ(bare(path, sizeof path, 32 * MB, "Unclean"), 0);
-	fd = open(path, O_RDWR);
-	uint8_t vh[512];
-	CHECK(pread(fd, vh, 512, 1024) == 512);
-	put_be32(vh + 4, 0);
-	CHECK(pwrite(fd, vh, 512, 1024) == 512);
-	close(fd);
-	CHECK(disk_wrap(path, why, sizeof why) != 0 && strstr(why, "put away cleanly"));
-	CHECK(stat(path, &st) == 0 && st.st_size == (off_t)(32 * MB));  /* (left as it was) */
-	unlink(path);
 }
 
 /* A resource fork with what hfs_wrapper_system() takes from the System file, and more */

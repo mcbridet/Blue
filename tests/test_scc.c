@@ -364,6 +364,14 @@ static void fresh_b(void)
 static void test_channel_b(void)
 {
 	fresh_b();
+	/* SerialDMA opens channel B through the legacy addresses. */
+	scc_mmio_ops.write(&scc, 0x80, 1, 5);
+	wr(LEGACY_B_CTRL, 14, 1);
+	wr(LEGACY_B_CTRL, 3, 0xC1);
+	CHECK_EQ(scc.ch[SCC_B].wr[14], 1);
+	CHECK_EQ(scc.ch[SCC_B].wr[3], 0xC1);
+	CHECK_EQ(scc.ch[SCC_B].wr[5], 0);
+	fresh_b();
 	CHECK(!scc.ch[SCC_A].attached && scc.ch[SCC_B].attached);
 	/* A has nothing: it's as it was; B has the port, its inputs asserted */
 	CHECK_EQ(rr(A_CTRL, 0), 0x7C);

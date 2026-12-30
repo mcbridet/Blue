@@ -145,10 +145,10 @@ Settings > Privacy & Security (macOS 15 and later). After that it opens
 from the Finder or Terminal. (`xattr -dr com.apple.quarantine
 /Applications/Blue.app` does the same from Terminal.) Opened from the
 Finder, Blue opens its launcher, a window for choosing the Mac's disks and
-CDs (see the [README](../README.md#opening-blue-from-the-desktop)). In
+CDs (see the [user guide](guide.md#opening-blue-from-the-desktop)). In
 Terminal, Blue is
 `/Applications/Blue.app/Contents/MacOS/blue`, with the commands and
-options in the [README](../README.md#command-line-reference); a link to it in your PATH works too (`ln -s
+options in the [command-line reference](guide.md#command-line-reference); a link to it in your PATH works too (`ln -s
 /Applications/Blue.app/Contents/MacOS/blue /usr/local/bin/blue`).
 
 **Linux** (x86_64 or AArch64, glibc 2.35 or later): `chmod +x Blue-x86_64.AppImage` (or

@@ -916,6 +916,29 @@ static void beside_buttons(void)
 
 #define ELLIPSIS "\xE2\x80\xA6"
 #define MENU_BUTTON 144.0f
+#define SLOW_68K_LABEL "Slow 68k instructions"
+
+static int clock_68k(bool enabled, unsigned mhz)
+{
+	static const char *const names[] = { "SE / 8MHz", "II / 16MHz", "IIfx / 40MHz" };
+	static const int rates[] = { 8, 16, 40 };
+	int selected = mhz == 40 ? 2 : mhz == 16 ? 1 : 0;
+	ImGui::SameLine(0, 16);
+	ImGui::BeginDisabled(!enabled);
+	ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(6, 3));
+	ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 0);
+	ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, 1);
+	ImGui::PushStyleColor(ImGuiCol_FrameBg, WHITE);
+	ImGui::PushStyleColor(ImGuiCol_Button, PLATINUM);
+	ImGui::PushStyleColor(ImGuiCol_Header, ACCENT_LIGHT);
+	ImGui::PushStyleColor(ImGuiCol_HeaderHovered, ACCENT_LIGHT);
+	ImGui::SetNextItemWidth(136);
+	bool changed = ImGui::Combo("##68k-clock", &selected, names, 3);
+	ImGui::PopStyleColor(4);
+	ImGui::PopStyleVar(3);
+	ImGui::EndDisabled();
+	return changed ? rates[selected] : 0;
+}
 #define MENU_WIDTH (3 * MENU_BUTTON + 16)
 
 static const char *fit(char *out, size_t size, const char *text, float width, size_t tail);
@@ -1063,8 +1086,8 @@ static enum ui_action scale_menu(const struct ui_state *s)
 			snprintf(label, sizeof label, "Auto (%u" TIMES ")", s->scale_auto);
 			snprintf(why, sizeof why,
 				 "The whole number of the display's pixels to a Mac pixel that makes Mac OS about 80 pixels "
-				 "to the inch, as a 1999 Mac's screen was: %u on this display. With Blue Enhancements, Mac "
-				 "OS's resolution changes to fill the window (as Mac OS resumes); without, the window's size "
+				 "to the inch, as a 1999 Mac's screen was: %u on this display. With Blue Enhancements on "
+				 "supported systems, the resolution changes to fill the window. Otherwise the window's size "
 				 "changes", s->scale_auto);
 		}
 		ImGui::SameLine(0, k ? 12 : 10);
@@ -1085,7 +1108,7 @@ static bool browsing(const struct ui_state *s)
 
 static void backdrop(const struct ui_state *s)
 {
-	if (!s->seamless_active && !s->reverse_seamless_active) {
+	if (!s->seamless_active) {
 		const ImGuiViewport *vp = ImGui::GetMainViewport();
 		ImGui::GetBackgroundDrawList()->AddRectFilled(vp->Pos, ImVec2(vp->Pos.x + vp->Size.x, vp->Pos.y + vp->Size.y),
 							      IM_COL32(0, 0, 0, 110));
@@ -1148,23 +1171,19 @@ static enum ui_action menu(struct ui *u, const struct ui_state *s, const struct 
 	enum ui_action scale = scale_menu(s);
 	if (scale != UI_NONE)
 		action = scale;
+	if (s->settings) {
+		bool slow = s->slow_68k;
+		if (checkbox(SLOW_68K_LABEL, &slow))
+			action = UI_SLOW_68K;
+		tip("Approximate speeds for older games until restart. Finder and native PowerPC code stay at full speed.");
+		int rate = clock_68k(slow, s->mhz_68k);
+		if (rate)
+			action = rate == 8 ? UI_68K_SE : rate == 16 ? UI_68K_II : UI_68K_IIFX;
+	}
 	if (!s->settings) {         /* runs without a settings model still have the live switches */
-		bool bar = s->status_bar > 0, reverse = s->reverse_seamless;
+		bool bar = s->status_bar > 0;
 		if (checkbox("Status bar", &bar))
 			action = UI_STATUS_BAR;
-		ImGui::SameLine(0, 24);
-		ImGui::BeginDisabled(s->reverse_seamless_why_not && !reverse);
-		if (checkbox("Reverse seamless mode (alpha)", &reverse))
-			action = UI_REVERSE_SEAMLESS;
-		ImGui::EndDisabled();
-		if (s->reverse_seamless_why_not)
-			tip(s->reverse_seamless_why_not);
-	}
-	if (!s->settings && s->reverse_needs_permission) {
-		ImGui::SameLine(0, 14);
-		if (button("Grant permission" ELLIPSIS, 0))
-			action = UI_REVERSE_PERMISSION;
-		tip("Ask macOS for Accessibility access so Blue can move, resize, raise and close host windows");
 	}
 	if (s->drives) {
 		enum ui_action chosen = drives_menu(s->drives);
@@ -1755,8 +1774,9 @@ static void launch_drives(struct ui *u, const struct ui_launcher *l)
 	const float change = small ? 64 : LAUNCH_CHANGE, resize = small ? 60 : LAUNCH_RESIZE;
 	const float remove = small ? 58 : LAUNCH_REMOVE, gap = small ? 4 : 8;
 	const float drive_buttons = x0 + page_width() - change - resize - remove - 2 * gap;
-	ImGui::TextUnformatted("Startup order");
-	if (l->on[UI_SWITCH_NVRAM] && l->drives > 1) {
+	const bool floppy_start = l->on[UI_SWITCH_BOOT_FLOPPY];
+	ImGui::TextUnformatted(floppy_start ? "Drive 1: temporary copy of the first floppy" : "Startup order");
+	if (!floppy_start && l->on[UI_SWITCH_NVRAM] && l->drives > 1) {
 		ImGui::SameLine();
 		ImGui::TextDisabled("Mac OS's Startup Disk choice takes priority.");
 	}
@@ -1768,7 +1788,7 @@ static void launch_drives(struct ui *u, const struct ui_launcher *l)
 		ImGui::SameLine(0, 4);
 		drive_arrow(u, k, false, k + 1 == l->drives);
 		line_text_at(x0 + 52, y);
-		ImGui::Text("%u  %s", k + 1, d->cdrom ? "CD" : "Disk");
+		ImGui::Text("%u  %s", k + 1 + floppy_start, d->cdrom ? "CD" : "Disk");
 		const float first = drive_buttons + (small && d->cdrom ? resize + gap : 0);
 		launch_line(d, "empty", x0 + (small ? 96 : 104), y, first);
 		ImGui::SetCursorPos(ImVec2(first, y));
@@ -1796,33 +1816,34 @@ static void launch_drives(struct ui *u, const struct ui_launcher *l)
 		ImGui::SetCursorPos(ImVec2(x0, y + step));
 		ImGui::PopID();
 	}
-	if (!l->drives)
+	if (!l->drives && !floppy_start)
 		ImGui::TextDisabled("No drives yet: add a disk Mac OS is installed on, or a Mac OS CD.");
 	ImGui::BeginDisabled(l->drives_full);
+	const char *full = "All eight drives are taken. A shared folder and a boot floppy each use one.";
 	if (button("Add Disk" ELLIPSIS, small ? 78 : 88))
 		launch(u, UI_LAUNCH_ADD_DISK);
-	tip(l->drives_full ? "The Mac has four drives (a shared folder takes one)" :
+	tip(l->drives_full ? full :
 			     "A disk image, to install Mac OS on or with Mac OS installed: .img, .dsk, .dmg and the like");
 	ImGui::SameLine();
 	if (button("Add CD" ELLIPSIS, small ? 70 : 80))
 		launch(u, UI_LAUNCH_ADD_CDROM);
-	tip(l->drives_full ? "The Mac has four drives (a shared folder takes one)" :
+	tip(l->drives_full ? full :
 			     "A CD image (.iso, .toast, .cue/.bin, .dmg and more), in a CD-ROM drive of its own: a Mac OS "
 			     "CD starts the Mac up, and installs Mac OS");
 	ImGui::SameLine();
 	if (button("Empty CD-ROM Drive", small ? 130 : 144))
 		launch(u, UI_LAUNCH_ADD_EMPTY_CDROM);
-	tip(l->drives_full ? "The Mac has four drives (a shared folder takes one)" :
+	tip(l->drives_full ? full :
 			     "A CD-ROM drive with no disc: put one in later (the menu's Insert... in the window, or drop an "
 			     "image on it)");
 	ImGui::SameLine();
 	if (button("New Disk" ELLIPSIS, small ? 82 : 90)) {
 		u->new_disk = true;
-		u->new_size = 2;
-		u->new_standard = false;
+		u->new_standard = l->on[UI_SWITCH_OLD_WORLD];
+		u->new_size = u->new_standard ? 0 : 2;
 		snprintf(u->new_other, sizeof u->new_other, "16");
 	}
-	tip(l->drives_full ? "The Mac has four drives (a shared folder takes one)" :
+	tip(l->drives_full ? full :
 			     "Makes an empty disk image for Mac OS to be installed on, and adds it");
 	ImGui::EndDisabled();
 
@@ -1845,7 +1866,8 @@ static void launch_drives(struct ui *u, const struct ui_launcher *l)
 	if (button("Add" ELLIPSIS, LAUNCH_CHANGE))
 		launch(u, UI_LAUNCH_ADD_FLOPPY);
 	ImGui::EndDisabled();
-	tip("A floppy image: the first is in the floppy drive when the Mac starts up, the rest go in, one after "
+	tip(floppy_start ? "Add an image to the removable floppy drive's queue after the startup image" :
+	    "A floppy image: the first is in the floppy drive when the Mac starts up, the rest go in, one after "
 	    "another, as Mac OS ejects the one in (for a program on several disks)");
 	ImGui::SameLine(0, 8);
 	ImGui::BeginDisabled(!l->floppies);
@@ -1871,7 +1893,7 @@ static void launch_drives(struct ui *u, const struct ui_launcher *l)
 	if (button(l->share ? "Change" ELLIPSIS : "Choose" ELLIPSIS, LAUNCH_CHANGE))
 		launch(u, UI_LAUNCH_SHARE);
 	ImGui::EndDisabled();
-	tip(!l->share && l->drives_full ? "The Mac has four drives (the shared folder takes one)" :
+	tip(!l->share && l->drives_full ? full :
 					  "A folder on your computer, shown to Mac OS as a disk: what Mac OS changes on it is "
 					  "written back when it puts the disk away or shuts down");
 	ImGui::SameLine(0, 8);
@@ -1882,7 +1904,17 @@ static void launch_drives(struct ui *u, const struct ui_launcher *l)
 	tip("The folder stays where it is");
 	ImGui::PopID();
 	ImGui::SetCursorPos(ImVec2(x0, y2 + step));
-	ImGui::TextDisabled("You can also drop disk and CD images here.");
+	if ((l->on[UI_SWITCH_OLD_WORLD] && l->floppies) || floppy_start) {
+		bool boot = floppy_start;
+		ImGui::BeginDisabled(!floppy_start && l->drives_full);
+		if (checkbox("Start from a temporary copy of the first floppy", &boot))
+			launch(u, UI_LAUNCH_SWITCH, UI_SWITCH_BOOT_FLOPPY, boot);
+		ImGui::EndDisabled();
+		tip(!floppy_start && l->drives_full ? full :
+		    "System 7 only. Uses one disk drive. Changes to the copy are lost on restart or quit. Other floppies stay removable.");
+	} else {
+		ImGui::TextDisabled("You can also drop disk and CD images here.");
+	}
 }
 
 /* A label and a row of radio buttons after it, `on` the one chosen (-1: none): the number clicked, or -1 */
@@ -2366,32 +2398,38 @@ static void launch_resize(struct ui *u, const struct ui_launcher *l, const struc
 }
 
 /*
- * The ROM file (to start from instead of the startup disk's), the file Mac OS's settings
- * are kept in, and the modem's phone book. Each is a path to type, or to choose, or to clear.
+ * The startup files, NVRAM and the modem's phone book. Each is a path to type, choose or clear.
  */
 static void launch_file(struct ui *u, const struct ui_launcher *l, unsigned k)
 {
-	static const char *const names[UI_FILES] = { "Startup ROM file", "Mac OS's settings file", "Modem phone book" };
+	static const char *const names[UI_FILES] = { "Startup ROM file", "Mac OS's settings file", "Modem phone book", "System Enabler" };
 	static const char *const help[UI_FILES] = {
 		"Leave blank to use the ROM on the startup disk.",
 		"NVRAM stores the startup disk, time zone and volume.",
 		"One number per line: NUMBER HOST:PORT.",
+		"Use the original MacBinary (.bin) file. Leave blank if the System Folder already has the enabler.",
 	};
+	const bool compact = l->on[UI_SWITCH_OLD_WORLD] && k != UI_FILE_PHONEBOOK;
+	const char *label = compact && k == UI_FILE_ROM ? "Startup ROM (required)" : names[k];
 	if (strcmp(l->file[k], u->file_seen[k])) {      /* (the machine's changed: the field follows it) */
 		snprintf(u->file_seen[k], sizeof u->file_seen[k], "%s", l->file[k]);
 		snprintf(u->file_text[k], sizeof u->file_text[k], "%s", l->file[k]);
 	}
 	ImGui::PushID((int)k);
-	const float choose = 108, clear = 76;
+	const float choose = 108, clear = 76, y = ImGui::GetCursorPosY();
 	line_text_at(ImGui::GetCursorPosX(), ImGui::GetCursorPosY());
-	ImGui::TextUnformatted(names[k]);
+	ImGui::TextUnformatted(label);
+	if (compact)
+		tip(k == UI_FILE_ROM ? "Choose a New World Mac OS ROM compatible with the original iMac G3. "
+		                       "Patched 1.7.1 was tested with System 7.1.2, 7.5.3 and Mac OS 8.1." : help[k]);
 	ImGui::SameLine();
 	ImGui::SetCursorPosY(ImGui::GetCursorPosY() - (BUTTON_HEIGHT - ImGui::GetFontSize()) / 2);
 	ImGui::SetCursorPosX(ImGui::GetCursorPosX() + page_width() - choose - clear - 8 -
-			     ImGui::CalcTextSize(names[k]).x - ImGui::GetStyle().ItemSpacing.x);
+			     ImGui::CalcTextSize(label).x - ImGui::GetStyle().ItemSpacing.x);
 	if (button("Choose" ELLIPSIS, choose))
 		launch(u, UI_LAUNCH_CHOOSE_FILE, (int)k);
 	ImGui::SameLine();
+	ImGui::SetCursorPosY(y);
 	ImGui::BeginDisabled(!l->file[k][0] && !u->file_text[k][0]);
 	if (button("Clear", clear)) {
 		u->file_text[k][0] = '\0';
@@ -2404,7 +2442,12 @@ static void launch_file(struct ui *u, const struct ui_launcher *l, unsigned k)
 		launch(u, UI_LAUNCH_SET_FILE, (int)k, 0, u->file_text[k]);
 	if (l->file_missing[k])
 		ImGui::PopStyleColor();
-	ImGui::TextDisabled("%s", l->file_missing[k] ? "It isn't there: choose another, or clear it." : help[k]);
+	if (compact && k == UI_FILE_ROM)
+		ImGui::TextDisabled("iMac G3: use patched Mac OS ROM 1.7.1.");
+	else if (compact && k == UI_FILE_ENABLER)
+		ImGui::TextDisabled("%s", l->enabler_hint);
+	else if (!compact)
+		ImGui::TextDisabled("%s", l->file_missing[k] ? "It isn't there: choose another, or clear it." : help[k]);
 	ImGui::PopID();
 }
 
@@ -2504,7 +2547,8 @@ static void serial_row(struct ui *u, const struct ui_launcher *l)
 	char about[700];
 	snprintf(about, sizeof about, "%s%sThe Mac's serial port, where the iMac had its infrared port, is on this serial device of "
 		 "your computer's (a USB serial adapter: /dev/cu.usbserial-1410, /dev/ttyUSB0), or \"pty\": a pseudo-terminal Blue makes "
-		 "for other programs to open. Empty: the Mac has no serial port. Takes effect when the Mac restarts",
+		 "for other programs to open. For System 7, choose ImageWriter to print to PDF (Faster or Best, Automatic feed). "
+		 "Empty: the Mac has no serial port. Takes effect when the Mac restarts",
 		 l->serial_info, l->serial_info[0] ? "\n\n" : "");
 	tip(about);
 	ImGui::SameLine(0, 8);
@@ -2512,7 +2556,7 @@ static void serial_row(struct ui *u, const struct ui_launcher *l)
 	ImGui::PushID("serial");
 	if (button("Choose" ELLIPSIS, choose))
 		ImGui::OpenPopup("##serials");
-	tip("The serial devices your computer has, or a pseudo-terminal, or none");
+	tip("Choose what connects to the Mac's serial port");
 	const float width = 330;
 	ImGui::SetNextWindowPos(ImVec2(at.x + choose - width, at.y + BUTTON_HEIGHT));
 	ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0, 2));
@@ -2521,11 +2565,13 @@ static void serial_row(struct ui *u, const struct ui_launcher *l)
 		struct row {
 			const char *label, *spec;
 		};
-		row rows[UI_LAUNCH_SERIALS + 2];
+		row rows[UI_LAUNCH_SERIALS + 3];
 		unsigned n = 0;
 		rows[n++] = { "None: the Mac has no serial port", "" };
 		rows[n++] = { "A pseudo-terminal (other programs open it)", "pty" };
-		for (unsigned k = 0; k < l->serials && n < UI_LAUNCH_SERIALS + 2; k++)
+		if (l->on[UI_SWITCH_OLD_WORLD])
+			rows[n++] = { "ImageWriter to PDF (System 7)", "imagewriter" };
+		for (unsigned k = 0; k < l->serials && k < UI_LAUNCH_SERIALS; k++)
 			rows[n++] = { l->serial_name[k], l->serial_name[k] };
 		bool chosen = false;
 		for (unsigned k = 0; k < n; k++) {
@@ -2640,17 +2686,8 @@ static void launch_modem(struct ui *u, const struct ui_state *s, const struct ui
 	ImGui::TextDisabled("Leave blank to ignore incoming calls.");
 }
 
-static void launch_usb(struct ui *u, const struct ui_launcher *l)
+static void launch_usb_list(struct ui *u, const struct ui_launcher *l)
 {
-	if (!u->devices_shown) {                /* (the host's devices are listed as the page comes up) */
-		u->devices_shown = true;
-		launch(u, UI_LAUNCH_USB_REFRESH);
-	}
-	if (strcmp(l->serial, u->serial_seen)) {
-		snprintf(u->serial_seen, sizeof u->serial_seen, "%s", l->serial);
-		snprintf(u->serial_text, sizeof u->serial_text, "%s", l->serial);
-	}
-
 	/* the host's USB devices the Mac connects when it starts (and now, in a run) */
 	if (device_heading("Connect at startup", "Refresh", 92, false))
 		launch(u, UI_LAUNCH_USB_REFRESH);
@@ -2698,6 +2735,27 @@ static void launch_usb(struct ui *u, const struct ui_launcher *l)
 
 	if (l->running)
 		ImGui::TextDisabled("For this run only, use F12 > USB Devices.");
+}
+
+static void launch_usb(struct ui *u, const struct ui_launcher *l)
+{
+	if (!u->devices_shown) {                /* also refreshes serial ports */
+		u->devices_shown = true;
+		launch(u, UI_LAUNCH_USB_REFRESH);
+	}
+	if (strcmp(l->serial, u->serial_seen)) {
+		snprintf(u->serial_seen, sizeof u->serial_seen, "%s", l->serial);
+		snprintf(u->serial_text, sizeof u->serial_text, "%s", l->serial);
+	}
+	if (l->usb_disabled) {
+		ImGui::TextDisabled("USB passthrough requires Mac OS 8.1 or later.");
+		if (device_heading("Serial devices", "Refresh", 92, false))
+			launch(u, UI_LAUNCH_USB_REFRESH);
+	} else {
+		if (l->on[UI_SWITCH_OLD_WORLD])
+			ImGui::TextDisabled("Mac OS 8.1 requires USB extensions.");
+		launch_usb_list(u, l);
+	}
 	separator();
 	serial_row(u, l);
 	if (l->running)
@@ -2744,17 +2802,33 @@ static void launch_startup(struct ui *u, const struct ui_launcher *l)
 		launch(u, UI_LAUNCH_RAM, 0, (int)launch_rams[chosen]);
 	if (ram_on < 0)
 		ImGui::TextDisabled("(%u MB, as it was set)", l->ram_mb);
+	ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(8, 0));
 	launch_switch(u, l, UI_SWITCH_NVRAM, "Keep Mac OS's settings between runs",
 		      "Remember the startup disk, time zone, volume and other NVRAM settings");
 	launch_switch(u, l, UI_SWITCH_SKIP_LAUNCHER, "Start this Mac as Blue opens",
 		      "Skip the launcher. Use F12 to open Settings while the Mac is running");
+	launch_switch(u, l, UI_SWITCH_SLOW_68K, SLOW_68K_LABEL,
+		      "Approximate speeds for older games after startup. F12 overrides this until the next restart.");
+	int rate = clock_68k(l->on[UI_SWITCH_SLOW_68K], l->mhz_68k);
+	if (rate)
+		launch(u, UI_LAUNCH_68K_MHZ, 0, rate);
+	launch_switch(u, l, UI_SWITCH_OLD_WORLD, "Old World Mode (System 7.1 - 8.1)",
+		      "Experimental. Use patched Mac OS ROM 1.7.1 for System 7 or retail Mac OS 8.1. System 7 also needs System Enabler 356.");
+	ImGui::PopStyleVar();
 	separator();
-	if (l->file_missing[UI_FILE_ROM] || (l->file[UI_FILE_ROM][0] && strcmp(l->file[UI_FILE_ROM], u->file_seen[UI_FILE_ROM])))
-		u->advanced = true;
-	u->advanced = disclosure("Advanced: ROM and NVRAM files", u->advanced);
-	if (u->advanced) {
+	const bool old_world = l->on[UI_SWITCH_OLD_WORLD];
+	if (!old_world) {
+		if (l->file_missing[UI_FILE_ROM] || (l->file[UI_FILE_ROM][0] && strcmp(l->file[UI_FILE_ROM], u->file_seen[UI_FILE_ROM])))
+			u->advanced = true;
+		u->advanced = disclosure("Advanced: ROM and NVRAM files", u->advanced);
+	}
+	if (old_world || u->advanced) {
+		ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(8, old_world ? 2 : 4));
 		launch_file(u, l, UI_FILE_ROM);
+		if (old_world)
+			launch_file(u, l, UI_FILE_ENABLER);
 		launch_file(u, l, UI_FILE_NVRAM);
+		ImGui::PopStyleVar();
 	} else if (l->file[UI_FILE_ROM][0]) {
 		ImGui::TextDisabled("Using a custom startup ROM.");
 	}
@@ -2792,33 +2866,27 @@ static void launch_display(struct ui *u, const struct ui_state *s, const struct 
 	live_switch(u, l, UI_SWITCH_STATUS_BAR, s->status_bar > 0, UI_STATUS_BAR, "Status bar", bar_why);
 	separator();
 	const bool seamless = run ? s->seamless : l->on[UI_SWITCH_SEAMLESS];
-	const bool reverse = run ? s->reverse_seamless : l->on[UI_SWITCH_REVERSE_SEAMLESS];
-	const int mode = seamless ? 1 : reverse ? 2 : 0;
-	static const char *const modes[] = { "Mac desktop", "Seamless", "Reverse seamless (alpha)" };
+	static const char *const modes[] = { "Mac desktop", "Seamless" };
 	static const char *const hints[] = { "Show the Mac's desktop in Blue's window.",
-		"Show Mac OS windows on your desktop. Requires Blue Enhancements.",
-		"Show host windows inside Mac OS. Requires Blue Host Windows." };
-	for (int k = 0; k < 3; k++) {
-		const char *why = !run ? nullptr : k == 1 ? s->seamless_why_not : k == 2 ? s->reverse_seamless_why_not : nullptr;
-		ImGui::BeginDisabled(why && k != mode);
-		if (radio(modes[k], modes[k], mode == k) && k != mode) {
-			const bool rev = k == 2 || (!k && reverse);
+		"Show Mac OS windows on your desktop. Requires Blue Enhancements." };
+	for (int k = 0; k < 2; k++) {
+		const char *why = run && k ? s->seamless_why_not : nullptr;
+		ImGui::BeginDisabled(why && !seamless);
+		if (radio(modes[k], modes[k], seamless == k) && seamless != k) {
 			if (run)
-				u->direct = rev ? UI_REVERSE_SEAMLESS : UI_SEAMLESS;
+				u->direct = UI_SEAMLESS;
 			else
-				launch(u, UI_LAUNCH_SWITCH, rev ? UI_SWITCH_REVERSE_SEAMLESS : UI_SWITCH_SEAMLESS, k != 0);
+				launch(u, UI_LAUNCH_SWITCH, UI_SWITCH_SEAMLESS, k != 0);
 		}
 		ImGui::EndDisabled();
 		tip(why ? why : hints[k]);
 	}
-	if (run && reverse && s->reverse_needs_permission) {
-		if (button("Grant Accessibility Permission" ELLIPSIS, 0))
-			u->direct = UI_REVERSE_PERMISSION;
-	} else {
-		ImGui::TextDisabled("%s", hints[mode]);
-	}
+	ImGui::TextDisabled("%s", hints[seamless]);
+	if (l->gpu_disabled)
+		return;
 	separator();
 	launch_switch(u, l, UI_SWITCH_GPU, "3D drawn by the graphics card",
+		      l->on[UI_SWITCH_OLD_WORLD] ? "Use the GPU for QuickDraw 3D RAVE. Requires the Mac's QuickDraw 3D extensions." :
 		      "Use the GPU for guest 3D and OpenGL when OpenGL 3.3 is available");
 	if (run) {
 		ImGui::SameLine();
@@ -3178,7 +3246,8 @@ static void sidebar(struct ui *u, const struct ui_launcher *l, float width, floa
 			tip(pages[k]);
 		else
 			dl->AddText(snap(ImVec2(pos.x+32, pos.y+(row-FONT)/2)), col(selected ? WHITE : INK), pages[k]);
-		if ((k == STARTUP && l->file_missing[UI_FILE_ROM]) || (k == MODEM && l->file_missing[UI_FILE_PHONEBOOK]))
+		if ((k == STARTUP && (l->file_missing[UI_FILE_ROM] || l->file_missing[UI_FILE_ENABLER])) ||
+		    (k == MODEM && l->file_missing[UI_FILE_PHONEBOOK]))
 			dl->AddCircleFilled(ImVec2(end.x-6, pos.y+row/2), 3, MISSING);
 		if (focused)
 			dl->AddRect(ImVec2(pos.x+2, pos.y+2), ImVec2(end.x-2, end.y-2), WHITE);
@@ -3220,7 +3289,12 @@ static float launcher_pages(struct ui *u, const struct ui_state *s, const struct
 			"Changes immediately", "Port forwarding changes immediately", "USB changes immediately", "After restart"
 		};
 		ImGui::SameLine();
-		ImGui::TextDisabled("%s", scope[u->launch_page]);
+		const char *note = scope[u->launch_page];
+		if (u->launch_page == USB_SERIAL && l->usb_disabled)
+			note = "After restart";
+		if (u->launch_page == DISPLAY && l->gpu_disabled)
+			note = "Changes immediately";
+		ImGui::TextDisabled("%s", note);
 	}
 	separator();
 	if (u->launch_page != USB_SERIAL)

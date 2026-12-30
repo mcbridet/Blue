@@ -25,6 +25,7 @@
 #endif
 
 #include "be.h"
+#include "bootinfo.h"
 #include "hostlib.h"
 
 /* ---- lanLib -------------------------------------------------------------------- */
@@ -129,6 +130,397 @@ void net_input(struct net *n, const uint8_t *data, size_t len)
 
 static void backend_send(struct net_backend *b, const uint8_t *frame, size_t len);
 static void net_decide(struct net *n);
+
+static void transmit(struct net *n, uint8_t *frame, size_t len)
+{
+	n->sent++;
+	n->bytes_sent += len;
+	if (n->pending[0])
+		net_decide(n);
+	if (n->backend) {
+		/* Mac OS leaves the length of some 802.3 frames (AppleTalk) for the hardware. */
+		if (!be16(frame + 12))
+			put_be16(frame + 12, (uint16_t)(len - 14));
+		backend_send(n->backend, frame, len);
+	}
+}
+
+/* Old World Mode. Open Transport's NuBus scanner also looks up DRVR .ENET0
+ * (Alternate Ethernet). Its PCI scanner needs a native OT module, and the
+ * PDM MACE driver assumes a NuBus Power Mac's private DMA RAM and vectors.
+ * Put a resident classic driver in the firmware area. Its Blue-specific
+ * ports on the MACE page take the place of PDM's DMA engine. */
+enum { ENET_DRIVER = 0x100, ENET_TASK = 0x220, ENET_LENGTH = 0x230, ENET_FRAME = 0x240,
+       ENET_CONTROL = 0x840, ENET_COMPLETE = 0x8C0, ENET_DONE_PB = 0x8F0, ENET_NO_LAP = 0xA00 };
+_Static_assert(ENET_FRAME + NET_FRAME_MAX <= ENET_CONTROL, "receive buffer overlaps driver");
+enum { MACE_BIUCC = 11, MACE_MACCC = 13, MACE_IAC = 18, MACE_PADR = 21 };
+
+/* ERead owns its PB until completion. Keep the queue bounded and in arrival
+ * order across protocols. Recheck the guest's buffer when delivering a frame.
+ * As in Apple's driver, a short buffer gets the prefix and the required size. */
+static uint32_t enet_finish_read(struct net *n, unsigned i, const struct net_frame *frame)
+{
+	struct mem *m = n->mem;
+	uint32_t pb = n->mace.read[i].pb;
+	n->mace.reads--;
+	memmove(n->mace.read + i, n->mace.read + i + 1, (n->mace.reads - i) * sizeof n->mace.read[0]);
+	if (!mem_ok_w(m, pb, 38))
+		return 0;
+	int result = -1105;             /* reqAborted */
+	if (frame) {
+		uint32_t data = mem_r32(m, pb + 30);
+		unsigned size = mem_r16(m, pb + 34);
+		unsigned copy = size < frame->len ? size : frame->len;
+		if (!data || !copy || !mem_ok_w(m, data, copy)) {
+			result = -50;
+		} else {
+			memcpy(mem_ptr(m, data), frame->data, copy);
+			result = copy == frame->len ? 0 : -3101;
+		}
+	}
+	mem_w16(m, pb + 36, frame ? frame->len : 0);
+	mem_w16(m, pb + 16, (uint16_t)result);
+	return pb;
+}
+
+static void enet_cancel(struct net *n, int type)
+{
+	for (unsigned i = 0; i < n->mace.reads; i++)
+		if (type < 0 || n->mace.read[i].type == type)
+			n->mace.read[i].cancelled = true;
+}
+
+static int enet_queue_read(struct net *n, uint32_t pb, uint16_t type)
+{
+	struct mem *m = n->mem;
+	if (mem_r16(m, pb + 34) < 14)
+		return -3101;
+	if (!mem_r32(m, pb + 30) || (mem_r16(m, pb + 6) & 0x200))
+		return -50; /* immediate requests cannot wait */
+	unsigned k = n->mace.reads;
+	if (k == sizeof n->mace.read / sizeof n->mace.read[0])
+		return -108;
+	for (unsigned j = 0; j < k; j++)
+		if (n->mace.read[j].pb == pb)
+			return -50;
+	n->mace.read[k].pb = pb;
+	n->mace.read[k].type = type;
+	n->mace.read[k].cancelled = false;
+	n->mace.reads++;
+	return 1; /* in progress: unlink from the DCE without IODone */
+}
+
+static int enet_control(struct net *n, uint32_t pb)
+{
+	struct mem *m = n->mem;
+	if (!pb || !mem_ok(m, pb, 38, MEM_RW))
+		return -50;
+	unsigned code = mem_r16(m, pb + 26), type = mem_r16(m, pb + 28);
+	uint32_t p = mem_r32(m, pb + 30);
+	if (n->log)
+		printf("net: .ENET0 control %u type %04x data %08x\n", code, type, p);
+	switch (code) {
+	case 1: /* KillIO */
+		enet_cancel(n, -1);
+		return 0;
+	case 245: case 246: case 253: /* multicast, ESetGeneral */
+		return 0;
+	case 247: case 248: case 250: { /* EAttachPH / EDetachPH / ERead */
+		int slot = -1;
+		for (int i = 0; i < 16; i++) {
+			if (!n->mace.protocol[i].attached)
+				slot = i;
+			else if (n->mace.protocol[i].type == type) {
+				if (code == 247)
+					return -94;
+				if (code == 250)
+					return n->mace.protocol[i].handler ? -94 : enet_queue_read(n, pb, type);
+				n->mace.protocol[i].attached = false;
+				enet_cancel(n, type);
+				return 0;
+			}
+		}
+		if (slot < 0 || code != 247)
+			return -94;
+		n->mace.protocol[slot].attached = true;
+		n->mace.protocol[slot].type = type;
+		n->mace.protocol[slot].handler = p;
+		return 0;
+	}
+	case 249: { /* EWrite: a terminated list of (byte count, address) pairs */
+		uint8_t frame[NET_FRAME_MAX];
+		size_t len = 0;
+		while (p && mem_ok(m, p, 2, MEM_R)) {
+			unsigned size = mem_r16(m, p);
+			if (!size) {
+				if (len < 14 || !(n->mace.reg[MACE_MACCC] & 2))
+					return -92;
+				memcpy(frame + 6, n->mace.address, 6);
+				transmit(n, frame, len);
+				return 0;
+			}
+			if (size > sizeof frame - len || !mem_ok(m, p, 6, MEM_R))
+				return -92;
+			uint32_t data = mem_r32(m, p + 2);
+			if (!data || !mem_ok(m, data, size, MEM_R))
+				return -92;
+			memcpy(frame + len, mem_ptr(m, data), size);
+			len += size;
+			p += 6;
+		}
+		return -92;
+	}
+	case 251: /* ERdCancel: ePointer names the outstanding ERead PB */
+		for (unsigned i = 0; i < n->mace.reads; i++) {
+			if (n->mace.read[i].pb == p && !n->mace.read[i].cancelled) {
+				n->mace.read[i].cancelled = true;
+				return 0;
+			}
+		}
+		return -1102;
+	case 252: { /* EGetInfo */
+		unsigned size = mem_r16(m, pb + 34);
+		if (size > 78)
+			size = 78;
+		if (!p || size < 6 || !mem_ok_w(m, p, size) || !mem_ok_w(m, pb + 36, 2))
+			return -50;
+		memset(mem_ptr(m, p), 0, size);
+		memcpy(mem_ptr(m, p), n->mace.address, 6);
+		mem_w16(m, pb + 36, (uint16_t)size);
+		return 0;
+	}
+	default: return -17;
+	}
+}
+
+static uint32_t enet_receive(struct net *n)
+{
+	while (n->count && (n->mace.reg[MACE_MACCC] & 1)) {
+		const struct net_frame *f = &n->queue[n->head];
+		n->head = (n->head + 1) % NET_QUEUE;
+		n->count--;
+		unsigned type = be16(f->data + 12);
+		unsigned protocol = type <= 1500 ? 0 : type;
+		for (int i = 0; i < 16; i++) {
+			if (!n->mace.protocol[i].attached || n->mace.protocol[i].type != protocol)
+				continue;
+			uint32_t handler = n->mace.protocol[i].handler;
+			if (handler) {
+				mem_load(n->mem, BOOTINFO_ENET + ENET_FRAME, f->data, f->len);
+				mem_w16(n->mem, BOOTINFO_ENET + ENET_LENGTH, f->len - 14);
+			} else {
+				unsigned j = 0;
+				while (j < n->mace.reads && (n->mace.read[j].type != protocol || n->mace.read[j].cancelled))
+					j++;
+				if (j == n->mace.reads)
+					break;
+				uint32_t pb = enet_finish_read(n, j, f);
+				if (!pb)
+					break;
+				mem_w32(n->mem, BOOTINFO_ENET + ENET_DONE_PB, pb);
+				handler = BOOTINFO_ENET + ENET_COMPLETE;
+			}
+			n->received++;
+			n->bytes_received += f->len;
+			return handler;
+		}
+		n->dropped++;
+	}
+	return 0;
+}
+
+static uint32_t mace_read(void *ctx, uint32_t offset, unsigned size)
+{
+	struct net *n = ctx;
+	if (offset == 0x800 && size == 2)
+		return (uint16_t)n->mace.result;
+	if (offset == 0x804 && size == 4)
+		return enet_receive(n);
+	if (offset == 0x808 && size == 4) {
+		for (unsigned i = 0; i < n->mace.reads; ) {
+			if (n->mace.read[i].cancelled) {
+				uint32_t pb = enet_finish_read(n, i, NULL);
+				if (pb)
+					return pb;
+			} else {
+				i++;
+			}
+		}
+		return 0;
+	}
+	if (size != 1 || offset >= 512 || (offset & 15))
+		return 0;
+	unsigned reg = offset >> 4;
+	if (reg == MACE_PADR) {
+		uint8_t value = n->mace.address[n->mace.index];
+		n->mace.index = (n->mace.index + 1) % 6;
+		return value;
+	}
+	return n->mace.reg[reg];
+}
+
+static void mace_write(void *ctx, uint32_t offset, unsigned size, uint32_t value)
+{
+	struct net *n = ctx;
+	if (offset == 0x800 && size == 4) {
+		n->mace.result = (int16_t)enet_control(n, value);
+		return;
+	}
+	if (size != 1 || offset >= 512 || (offset & 15))
+		return;
+	unsigned reg = offset >> 4;
+	if (n->log)
+		printf("net: MACE reg %u = %02x\n", reg, value);
+	if (reg == MACE_BIUCC && (value & 1)) {
+		enet_cancel(n, -1);
+		memset(n->mace.protocol, 0, sizeof n->mace.protocol);
+		memset(n->mace.reg, 0, sizeof n->mace.reg);
+		n->mace.reg[16] = 0x41;
+		n->mace.reg[17] = 0x09;
+		n->mace.index = 0;
+		memcpy(n->mace.address, n->mac, 6);
+	} else if (reg == MACE_IAC) {
+		n->mace.index = 0;
+		n->mace.reg[reg] = value & 0x7f;
+	} else if (reg == MACE_PADR) {
+		n->mace.address[n->mace.index] = value;
+		n->mace.index = (n->mace.index + 1) % 6;
+	} else {
+		n->mace.reg[reg] = value;
+		if (reg == MACE_MACCC && !(value & 1))
+			enet_cancel(n, -1);
+	}
+}
+
+const struct mmio_ops mace_mmio_ops = { mace_read, mace_write };
+
+/* System 7.1.2's enabler leaves the LAP Manager at -1. Network checks
+ * for nil, but Chooser checks for -1 and calls through nil + 2. Supply
+ * an unavailable result at both entry points once Finder has started.
+ * Leave any installed LAP Manager (including EtherTalk) alone. */
+void net_classic_finder(struct net *n)
+{
+	struct mem *m = n->mem;
+	if (n->mace.classic && n->mace.installed && mem_r32(m, 0xB18) == UINT32_MAX && mem_ok_w(m, 0xB18, 4))
+		mem_w32(m, 0xB18, BOOTINFO_ENET + ENET_NO_LAP);
+}
+
+void net_install_enet(struct net *n)
+{
+	struct mem *m = n->mem;
+	uint32_t sys = mem_r32(m, 0xA54); /* SysMapHndl: wait for the System file */
+	if (n->mace.installed || !sys || !mem_ok(m, sys, 4, MEM_R))
+		return;
+	uint32_t map = mem_r32(m, sys);
+	if (!map || !mem_ok(m, map, 28, MEM_R) || mem_r16(m, map + 20) != 2 || mem_r16(m, map + 24) != 28)
+		return;
+	/* GetNamedResource: answer just 'DRVR' .ENET0, chain to the original otherwise.
+	 * Install at the first lookup, using a free unit table slot and _DrvrInstall. */
+	const uint32_t trap = 0xE00 + (0xA9A1 & 0x3FF) * 4;
+	if (!mem_r32(m, trap) || !mem_ok_w(m, trap, 4) || !mem_ok_w(m, BOOTINFO_ENET, MEM_PAGE_SIZE))
+		return;
+	_Static_assert(BOOTINFO_ENET == 0xFF852000 && MACIO_ENET == 0x81091000, "68k Ethernet addresses");
+	static const uint16_t code[] = {
+		[0x10 / 2] = 0x0CAF, 0x4452, 0x5652, 8, 0x6628,     /* cmpi.l #'DRVR',8(sp); bne chain */
+		0x206F, 4, 0x0C90, 0x062E, 0x454E, 0x661C,          /* name: length 6 and .EN */
+		0x0CA8, 0x4E45, 0x5430, 3, 0x6612, 0x6100, 0x001E, /* ... NET0; bsr install */
+		0x2F7C, 0xFF85, 0x2004, 12, 0x205F, 0x508F, 0x4ED0, /* result handle; pop args and return */
+		0x4EF9,                                            /* chain: jmp original GetNamedResource */
+		[0x50 / 2] = 0x48E7, 0xC0C0, 0x4A39, 0xFF85, 0x2008, 0x6644, /* save; installed already? */
+		0x2078, 0x011C, 0x3038, 0x01D2,                     /* UTableBase, UnitNtryCnt */
+		0x5340, 0x0C40, 32, 0x6534, 0x4AB0, 0x0400, 0x66F2, /* scan backwards for an empty slot */
+		0x3F00, 0x4640, 0x207C, 0xFF85, 0x2100, 0xA03D,    /* D0 = ~unit, A0 = driver; DrvrInstall */
+		0x321F, 0x4A40, 0x661C, 0x2078, 0x011C, 0x2070, 0x1400, 0x2050, /* dereference the new DCE */
+		0x20BC, 0xFF85, 0x2100, 0x317C, 0x4400, 4,         /* resident driver pointer and flags */
+		0x50F9, 0xFF85, 0x2008, 0x4CDF, 0x0303, 0x4E75,    /* installed; restore; rts */
+		/* MacTCP and EtherTalk can open .ENET0 directly on a later boot,
+		 * without the control panel's earlier GetNamedResource probe. */
+		[0xB0 / 2] = 0x2F00, 0x2F09, 0x2268, 18, 0x2009, 0x6716, /* save D0/A1; ioNamePtr */
+		0x0C91, 0x062E, 0x454E, 0x660E, 0x0CA9, 0x4E45, 0x5430, 3, 0x6604,
+		0x6100, 0xFF80, 0x225F, 0x201F, 0x4EF9,           /* bsr install; restore; jmp Open */
+		[ENET_DRIVER / 2] = 0x4400, 0, 0, 0, 0x20, 0x50, 0x50, 0x50, 0x70,
+		0x062E, 0x454E, 0x4554, 0x3000, 0x0100, 0x8000, 0,
+		/* Open: reset and enable the MAC, then VInstall. */
+		0x13FC, 1, 0x8109, 0x10B0, 0x13FC, 3, 0x8109, 0x10D0,
+		0x41F9, 0xFF85, 0x2220, 0x317C, 1, 10, 0xA033, 0x4E75,
+		[0x150 / 2] = 0x6000, ENET_CONTROL - 0x152,
+		/* Close: disable the MAC and VRemove. */
+		[0x170 / 2] = 0x4239, 0x8109, 0x10D0, 0x41F9, 0xFF85, 0x2220, 0xA034,
+		0x6100, 0x0720, 0x7000, 0x4E75,                 /* finish cancelled reads */
+		/* VBL: protocol handler gets type in D0, count in D1, packet at A0,
+		 * header ending at A3 and the two read routines at A4 and A4+2. */
+		[0x190 / 2] = 0x317C, 1, 10, 0x48E7, 0xFFFE, 0x7E07, /* rearm, save, up to eight frames */
+		0x2039, 0x8109, 0x1804, 0x672C, 0x2A40,            /* receive; beq restore; handler in A5 */
+		0x41F9, 0xFF85, 0x2240, 0x47E8, 14, 0x49F9, 0xFF85, 0x21E0,
+		0x7000, 0x3028, 12, 0x7200, 0x3239, 0xFF85, 0x2230, 0x204B,
+		0x3F07, 0x4E95, 0x3E1F, 0x51CF, 0xFFCE, 0x4CDF, 0x7FFF, 0x4E75,
+		/* ReadPacket and ReadRest: A0 -> A3, D1 available, D3 requested. */
+		[0x1E0 / 2] = 0x600C, 0x3003, 0x9041, 0x6114, 0x3600, 0x7000, 0x4E75,
+		0xB243, 0x6506, 0x6108, 0x7000, 0x4E75, 0x70A4, 0x4E75,
+		0x4A43, 0x670C, 0x4A41, 0x6708, 0x16D8, 0x5341, 0x5343, 0x66F4, 0x4E75,
+		/* Control. Mask interrupts across the PB exchange and DCE queue changes.
+		 * A queued ERead leaves ioResult = 1 until a packet or cancellation. */
+		[ENET_CONTROL / 2] = 0x40E7, 0x007C, 0x0700, 0x23C8, 0x8109, 0x1800, 0x3039, 0x8109, 0x1800,
+		0x0C40, 1, 0x6716, 0x46DF, 0x6100, 0x0044,        /* pending? else restore SR, drain cancellations */
+		0x0828, 1, 6, 0x6606, 0x2478, 0x08FC, 0x4ED2, 0x4E75, /* IODone unless immediate */
+		0x08A9, 7, 5, 0x2350, 8, 0x6604, 0x42A9, 12,     /* clear busy; advance qHead and clear qTail if empty */
+		0x4290, 0x2029, 8, 0x670E, 0x08E9, 7, 5,         /* clear qLink; another PB? mark busy */
+		0x46DF, 0x2040, 0x6000, 0xFFAE, 0x46DF, 0x7000, 0x4E75, /* run it or return noErr */
+		[0x8A0 / 2] = 0x48E7, 0xFFFE, 0x2039, 0x8109, 0x1808, /* next cancelled PB */
+		0x6706, 0x2040, 0x6116, 0x60F2, 0x4CDF, 0x7FFF, 0x4E75,
+		[ENET_COMPLETE / 2] = 0x2079, 0xFF85, 0x28F0,     /* received ERead: PB in A0 */
+		0x2228, 12, 0x6708, 0x2241, 0x3028, 16, 0x4E91, 0x4E75, /* ioCompletion(A0, D0 = ioResult) */
+	};
+	for (size_t i = 0; i < sizeof code / 2; i++)
+		mem_w16(m, BOOTINFO_ENET + 2 * i, code[i]);
+	mem_w32(m, BOOTINFO_ENET + 4, BOOTINFO_ENET + ENET_DRIVER);
+	mem_w32(m, BOOTINFO_ENET + 0x44, mem_r32(m, trap));
+	mem_w16(m, BOOTINFO_ENET + ENET_TASK + 4, 1);
+	mem_w32(m, BOOTINFO_ENET + ENET_TASK + 6, BOOTINFO_ENET + 0x190);
+	mem_w32(m, trap, BOOTINFO_ENET + 0x10);
+	if (n->mace.classic) {
+		mem_w32(m, BOOTINFO_ENET + ENET_NO_LAP, 0x70FF70FF); /* moveq #-1,d0 at +0 and +2 */
+		mem_w16(m, BOOTINFO_ENET + ENET_NO_LAP + 4, 0x4E75); /* rts */
+	}
+	if (n->mace.classic && mem_r32(m, 0x400)) {
+		mem_w32(m, BOOTINFO_ENET + 0xD8, mem_r32(m, 0x400));
+		mem_w32(m, 0x400, BOOTINFO_ENET + 0xB0);
+	}
+	if (n->mace.ethertalk && mem_r32(m, 0x1480)) {
+		/* The 7.1.2 enabler overrides 'lmgr' 0 with a stub returning -1.
+		 * For this lookup alone start the resource chain at the System map,
+		 * so the guest runs its own LAP Manager. Restore both map globals
+		 * before returning. No changes to either resource fork. */
+		static const uint16_t lap[] = {
+			0x0CAF, 0x6C6D, 0x6772, 6, 0x664E, 0x4A6F, 4, 0x6648, /* type 'lmgr', id 0? */
+			0x2F38, 0x0A50, 0x21F8, 0x0A54, 0x0A50, /* save TopMapHndl; use SysMapHndl */
+			0x3F38, 0x0A5A, 0x31F8, 0x0A58, 0x0A5A, /* save CurMap; use SysMap */
+			0x598F, 0x2F3C, 0x6C6D, 0x6772, 0x4267, 0x4EB9, 0, 0, /* call GetResource */
+			0x2F5F, 16, 0x31DF, 0x0A5A, 0x21DF, 0x0A50, /* copy result and restore */
+			0x0CB8, 0xFF85, 0x2900, 0x1480, 0x6608, /* still our trap? */
+			0x21FC, 0xFF85, 0x2960, 0x1480,         /* switch to the cache flush below */
+			0x205F, 0x5C8F, 0x4ED0, 0x4EF9, 0, 0, /* return or chain */
+			/* After a restart the ROM can reuse the released lmgr's address
+			 * for the menu bar definition. Its 68k emulator still executes
+			 * old code there. Flush once on the first MBDF lookup and leave
+			 * the original GetResource in place. */
+			[0x60 / 2] = 0x0CAF, 0x4D42, 0x4446, 6, 0x661C,
+			0x0CB8, 0xFF85, 0x2960, 0x1480, 0x6608,
+			0x21FC, 0, 0, 0x1480,                   /* restore GetResource */
+			0x48E7, 0xFFFE, 0xA0BD, 0x4CDF, 0x7FFF, /* save; FlushCodeCache; restore */
+			0x4EF9, 0, 0,
+		};
+		uint32_t at = BOOTINFO_ENET + 0x900;
+		for (size_t i = 0; i < sizeof lap / 2; i++)
+			mem_w16(m, at + 2 * i, lap[i]);
+		mem_w32(m, at + 0x30, mem_r32(m, 0x1480));
+		mem_w32(m, at + 0x5A, mem_r32(m, 0x1480));
+		mem_w32(m, at + 0x76, mem_r32(m, 0x1480));
+		mem_w32(m, at + 0x88, mem_r32(m, 0x1480));
+		mem_w32(m, 0x1480, at);
+	}
+	n->mace.installed = true;
+}
 
 /*
  * Receiving: lanLib's initialization installs an interrupt handler for the
@@ -301,22 +693,10 @@ void net_call(struct net *n, struct ndrv_call *c)
 	case L_WRITE: {
 		uint32_t len = a[1] & 0xFFFF;
 		if (len >= 14 && len <= NET_FRAME_MAX && mem_ok(m, a[0], len, MEM_R)) {
-			n->sent++;
-			n->bytes_sent += len;
 			n->traffic_tb = c->tb;
-			if (n->pending[0])
-				net_decide(n);
-			if (n->backend) {
-				/*
-				 * (an 802.3 frame's length is left 0 by Mac OS's driver, for the hardware's layer to fill
-				 * in, as for AppleTalk's: receivers take 0 as no data)
-				 */
-				uint8_t frame[NET_FRAME_MAX];
-				memcpy(frame, mem_ptr(m, a[0]), len);
-				if (be16(frame + 12) == 0)
-					put_be16(frame + 12, (uint16_t)(len - 14));
-				backend_send(n->backend, frame, len);
-			}
+			uint8_t frame[NET_FRAME_MAX];
+			memcpy(frame, mem_ptr(m, a[0]), len);
+			transmit(n, frame, len);
 		}
 		ndrv_finish(c, 0);
 		return;

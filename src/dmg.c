@@ -93,9 +93,9 @@ static uint16_t crc16_xmodem(const uint8_t *p, size_t n)
 }
 
 /* A MacBinary header (I, II or III): its forks */
-static bool macbinary(const uint8_t *h, uint64_t size, struct forks *f)
+int macbinary_forks(const uint8_t *h, uint64_t size, uint32_t *data_len, uint64_t *resource, uint32_t *rsrc_len)
 {
-	if (h[0] || h[1] < 1 || h[1] > 63 || h[74] || h[82])
+	if (size < MACBINARY || h[0] || h[1] < 1 || h[1] > 63 || h[74] || h[82])
 		return false;
 	uint64_t dlen = be32(h + 83), rlen = be32(h + 87), rsrc = MACBINARY + ((dlen + 127) & ~(uint64_t)127);
 	if (dlen > size - MACBINARY || (rlen && (rsrc > size || rlen > size - rsrc)))
@@ -104,10 +104,20 @@ static bool macbinary(const uint8_t *h, uint64_t size, struct forks *f)
 	for (unsigned k = 99; k < 126 && !ii; k++)
 		if (h[k])
 			return false;   /* (MacBinary I has zeros there) */
+	*data_len = (uint32_t)dlen;
+	*resource = rsrc;
+	*rsrc_len = (uint32_t)rlen;
+	return true;
+}
+
+static bool macbinary(const uint8_t *h, uint64_t size, struct forks *f)
+{
+	uint32_t data, rsrc;
+	if (!macbinary_forks(h, size, &data, &f->rsrc, &rsrc))
+		return false;
 	f->data = MACBINARY;
-	f->data_len = dlen;
-	f->rsrc = rsrc;
-	f->rsrc_len = rlen;
+	f->data_len = data;
+	f->rsrc_len = rsrc;
 	return true;
 }
 

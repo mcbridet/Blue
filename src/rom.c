@@ -8,6 +8,7 @@
 #include <string.h>
 
 #include "be.h"
+#include "dmg.h"
 #include "lzss.h"
 
 static int fail(char *err, size_t errlen, const char *fmt, ...)
@@ -38,13 +39,24 @@ static int read_file(const char *path, uint8_t **data, size_t *size, char *err, 
 	}
 
 	/* (a disk image given by mistake isn't read whole) */
-	char head[11];
-	if (len != ROM_IMAGE_SIZE &&
-	    (fread(head, 1, sizeof head, f) != sizeof head || memcmp(head, "<CHRP-BOOT>", sizeof head))) {
+	uint8_t head[128];
+	size_t n = fread(head, 1, sizeof head, f);
+	uint32_t dlen, rlen;
+	uint64_t rsrc;
+	long offset = 0;
+	if (n == sizeof head && !memcmp(head + 65, "tbxi", 4) && macbinary_forks(head, len, &dlen, &rsrc, &rlen)) {
+		offset = sizeof head;
+		len = dlen;
+		n = fread(head, 1, sizeof head, f);
+	}
+	if (len != ROM_IMAGE_SIZE && (n < 11 || memcmp(head, "<CHRP-BOOT>", 11))) {
 		fclose(f);
 		return fail(err, errlen, "%s: not a 4 MB ROM image or a NewWorld \"Mac OS ROM\" file", path);
 	}
-	rewind(f);
+	if (fseek(f, offset, SEEK_SET)) {
+		fclose(f);
+		return fail(err, errlen, "%s: cannot seek", path);
+	}
 
 	uint8_t *buf = malloc((size_t)len);
 	if (!buf) {

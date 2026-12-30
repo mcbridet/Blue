@@ -1,7 +1,7 @@
 /*
  * The launcher's machine (launcher.h): what's done in its window made into
  * the machine and kept in the settings file, what the window shows of it, the
- * four drives (the shared folder's one), images dropped on it told apart,
+ * eight drives (the shared folder's one), images dropped on it told apart,
  * new disks made, and when the startup disk is looked at again.
  */
 #include <arpa/inet.h>
@@ -30,9 +30,9 @@
 static unsigned checks;                 /* how often the startup disk was looked at */
 static bool check_result = true;
 
-static bool check(const struct settings_machine *m, char *what, size_t size, void *arg)
+static bool check(const struct settings_machine *m, char *what, size_t size, unsigned *early_version, void *arg)
 {
-	(void)arg;
+	*early_version = m->old_world == 1 && arg ? *(const unsigned *)arg : 0;
 	checks++;
 	snprintf(what, size, check_result ? "Starts up from drive %u." : "No ROM on %u drives.", m->drives);
 	return check_result;
@@ -127,20 +127,27 @@ static void test_machine(struct launcher *l)
 	CHECK(checks == 2 && ui.drive[1].cdrom && !ui.drive[1].name[0] && !strcmp(ui.drive[2].name, "9.iso"));
 	CHECK(!launcher_do(l, UI_LAUNCH_MOVE_DRIVE, 1, 1, NULL));
 
-	/* the shared folder is a drive: with it there's room for three, and for no fourth */
+	/* Seven drives leave one slot for a shared folder. */
+	for (unsigned k = 3; k < 7; k++)
+		CHECK(!launcher_do(l, UI_LAUNCH_ADD_EMPTY_CDROM, 0, 0, NULL));
 	CHECK(launcher_do(l, UI_LAUNCH_SHARE, 0, 0, path_in("Shared")) == NULL);
 	launcher_describe(l, &ui);
 	CHECK(ui.share && !strcmp(ui.folder.name, "Shared") && !ui.folder.missing && ui.drives_full);
 	const char *msg = launcher_do(l, UI_LAUNCH_ADD_DISK, 0, 0, path_in("hd.img"));
-	CHECK(msg && strstr(msg, "four drives, and the shared folder"));
-	CHECK_EQ(m->drives, 3);
+	CHECK(msg && strstr(msg, "eight drives, and the shared folder"));
+	CHECK_EQ(m->drives, 7);
+	CHECK(launcher_do(l, UI_LAUNCH_SWITCH, UI_SWITCH_BOOT_FLOPPY, 1, NULL) && !m->boot_floppy);
 	CHECK(launcher_do(l, UI_LAUNCH_REMOVE_SHARE, 0, 0, NULL) == NULL);
 	CHECK(launcher_do(l, UI_LAUNCH_ADD_DISK, 0, 0, path_in("hd.img")) == NULL);
 	msg = launcher_do(l, UI_LAUNCH_ADD_DISK, 0, 0, path_in("hd.img"));
-	CHECK(msg && strstr(msg, "four drives") && !strstr(msg, "shared"));
+	CHECK(msg && strstr(msg, "eight drives") && !strstr(msg, "shared"));
 	msg = launcher_do(l, UI_LAUNCH_SHARE, 0, 0, path_in("Shared"));
-	CHECK(msg && strstr(msg, "four drives"));       /* (and no folder where there's no room) */
+	CHECK(msg && strstr(msg, "eight drives"));       /* (and no folder where there's no room) */
 	CHECK(!m->share[0]);
+	launcher_describe(l, &ui);
+	CHECK(ui.drives == 8 && ui.drives_full && !strcmp(ui.drive[7].name, "hd.img"));
+	for (unsigned k = 0; k < 4; k++)
+		CHECK(!launcher_do(l, UI_LAUNCH_REMOVE, 3, 0, NULL));
 
 	/* taking one away (the drives after it move up), and another image for one */
 	CHECK(launcher_do(l, UI_LAUNCH_REMOVE, 1, 0, NULL) == NULL);
@@ -311,13 +318,15 @@ static void test_new_disk(struct launcher *l)
 	msg = launcher_do(l, UI_LAUNCH_NEW_DISK, 1, 16, NULL);
 	CHECK(msg && strstr(msg, "20 MB or more") && m->drives == 3);
 	/* no room: said, and nothing made */
-	CHECK(launcher_do(l, UI_LAUNCH_ADD_EMPTY_CDROM, 0, 0, NULL) == NULL);
+	for (unsigned k = 3; k < 8; k++)
+		CHECK(!launcher_do(l, UI_LAUNCH_ADD_EMPTY_CDROM, 0, 0, NULL));
 	snprintf(chosen, sizeof chosen, "%s/Nope.img", dir);
 	msg = launcher_do(l, UI_LAUNCH_NEW_DISK, 0, 500, chosen);
-	CHECK(msg && strstr(msg, "four drives"));
+	CHECK(msg && strstr(msg, "eight drives"));
 	CHECK(access(chosen, F_OK) != 0);
 	/* where it can't be made: said, and not added */
-	CHECK(launcher_do(l, UI_LAUNCH_REMOVE, 3, 0, NULL) == NULL);
+	for (unsigned k = 3; k < 8; k++)
+		CHECK(!launcher_do(l, UI_LAUNCH_REMOVE, 3, 0, NULL));
 	snprintf(chosen, sizeof chosen, "%s/no/such/folder/Disk.img", dir);
 	fprintf(stderr, "(the next line is expected)\n");
 	msg = launcher_do(l, UI_LAUNCH_NEW_DISK, 0, 500, chosen);
@@ -413,9 +422,8 @@ static void test_attach(struct launcher *l)
 	CHECK(!ui.pending && ui.can_start);
 
 	/* the news is what the last thing done said (and what's said when it can't be done) */
-	CHECK(launcher_do(l, UI_LAUNCH_ADD_EMPTY_CDROM, 0, 0, NULL) == NULL);
-	CHECK(launcher_do(l, UI_LAUNCH_ADD_EMPTY_CDROM, 0, 0, NULL) == NULL);
-	CHECK(launcher_do(l, UI_LAUNCH_ADD_EMPTY_CDROM, 0, 0, NULL) == NULL);
+	for (unsigned k = 1; k < 8; k++)
+		CHECK(!launcher_do(l, UI_LAUNCH_ADD_EMPTY_CDROM, 0, 0, NULL));
 	const char *msg = launcher_do(l, UI_LAUNCH_ADD_EMPTY_CDROM, 0, 0, NULL);
 	CHECK(msg != NULL);
 	launcher_describe(l, &ui);
@@ -430,7 +438,7 @@ static void test_attach(struct launcher *l)
 	launcher_describe(l, &ui);
 	CHECK(!ui.can_start && strstr(ui.status, "isn't there"));
 	launcher_free(l);                                       /* (the run's settings aren't the launcher's to free) */
-	CHECK(file->machine.drives == 4);
+	CHECK(file->machine.drives == 8);
 	free(file);
 
 	/* a run that was started with options: what's chosen is its own, and the saved machine stays as it was */
@@ -469,7 +477,23 @@ static void test_files(struct launcher *l)
 	launcher_describe(l, &ui);
 	CHECK(checks == 1);
 
+	CHECK(!ui.on[UI_SWITCH_SLOW_68K]);
+	CHECK_EQ(ui.mhz_68k, 8);
+	CHECK(!launcher_do(l, UI_LAUNCH_68K_MHZ, 0, 16, NULL));
+	CHECK(!launcher_do(l, UI_LAUNCH_SWITCH, UI_SWITCH_SLOW_68K, 1, NULL));
+	CHECK(launcher_switch(l, UI_SWITCH_SLOW_68K) && file_says(settings, "slow-68k = on"));
+	CHECK(!launcher_do(l, UI_LAUNCH_SWITCH, UI_SWITCH_SLOW_68K, 0, NULL));
+	CHECK(!launcher_switch(l, UI_SWITCH_SLOW_68K) && file_says(settings, "slow-68k = off"));
+	CHECK(file_says(settings, "68k-mhz = 16"));
+
 	/* the ROM file: it must be there, and a file; typed as ~ or from where Blue is, it's made whole */
+	unsigned version = 0x753;
+	l->arg = &version;
+	CHECK(launcher_do(l, UI_LAUNCH_SWITCH, UI_SWITCH_OLD_WORLD, 1, NULL) == NULL);
+	launcher_describe(l, &ui);
+	CHECK(!ui.can_start && ui.on[UI_SWITCH_OLD_WORLD] && strstr(ui.status, "ROM"));
+	CHECK(strstr(ui.enabler_hint, "7.5.3") && strstr(ui.enabler_hint, "System.Enabler.356_patched_75x76x.bin"));
+	CHECK(file_says(settings, "old-world = on"));
 	const char *msg = launcher_do(l, UI_LAUNCH_SET_FILE, UI_FILE_ROM, 0, path_in("Files/nothing"));
 	CHECK(msg && strstr(msg, "isn't there") && strstr(msg, "nothing") && !m->rom[0]);
 	msg = launcher_do(l, UI_LAUNCH_SET_FILE, UI_FILE_ROM, 0, path_in("Files/Folder"));
@@ -478,7 +502,31 @@ static void test_files(struct launcher *l)
 	CHECK(!strcmp(m->rom, path_in("Files/Mac OS ROM")));
 	CHECK(file_says(settings, "rom = ") && file_says(settings, "Files/Mac OS ROM"));
 	launcher_describe(l, &ui);
-	CHECK(checks == 2 && !strcmp(ui.file[UI_FILE_ROM], m->rom) && !ui.file_missing[UI_FILE_ROM]);      /* (looked at again) */
+	CHECK(checks == 3 && !strcmp(ui.file[UI_FILE_ROM], m->rom) && !ui.file_missing[UI_FILE_ROM]);      /* (looked at again) */
+	CHECK(ui.can_start);
+	CHECK(strstr(ui.enabler_hint, "already") && strstr(ui.enabler_hint, "blank"));
+	touch(path_in("Other Enabler.bin"));
+	CHECK(launcher_do(l, UI_LAUNCH_CHOOSE_FILE, UI_FILE_ENABLER, 0, path_in("Other Enabler.bin")) == NULL);
+	launcher_describe(l, &ui);
+	CHECK(!strcmp(ui.file[UI_FILE_ENABLER], path_in("Other Enabler.bin")) && !strcmp(ui.file[UI_FILE_ROM], m->rom));
+	CHECK(file_says(settings, "enabler = ") && file_says(settings, "Other Enabler.bin"));
+	version = 0x712;
+	CHECK(!launcher_do(l, UI_LAUNCH_ADD_FLOPPY, 0, 0, path_in("hd.img")));
+	CHECK(!launcher_do(l, UI_LAUNCH_SWITCH, UI_SWITCH_BOOT_FLOPPY, 1, NULL));
+	launcher_describe(l, &ui);
+	CHECK(ui.on[UI_SWITCH_BOOT_FLOPPY] && file_says(settings, "boot-floppy = on"));
+	CHECK(strstr(ui.enabler_hint, "7.1.2") && strstr(ui.enabler_hint, "_71x.bin"));
+	CHECK(unlink(path_in("Other Enabler.bin")) == 0);
+	launcher_describe(l, &ui);
+	CHECK(!ui.can_start && ui.file_missing[UI_FILE_ENABLER] && strstr(ui.status, "Mac & Startup"));
+	CHECK(strstr(ui.enabler_hint, "_71x.bin"));
+	CHECK(launcher_do(l, UI_LAUNCH_SWITCH, UI_SWITCH_OLD_WORLD, 0, NULL) == NULL);
+	launcher_describe(l, &ui);
+	CHECK(ui.can_start && !ui.file_missing[UI_FILE_ENABLER]);
+	CHECK(!ui.enabler_hint[0]);
+	CHECK(!ui.on[UI_SWITCH_BOOT_FLOPPY] && !file_says(settings, "boot-floppy = on"));
+	CHECK(!launcher_do(l, UI_LAUNCH_REMOVE_FLOPPIES, 0, 0, NULL));
+	CHECK(launcher_do(l, UI_LAUNCH_SET_FILE, UI_FILE_ENABLER, 0, "") == NULL && !m->enabler[0] && m->rom[0]);
 	CHECK(launcher_do(l, UI_LAUNCH_SET_FILE, UI_FILE_ROM, 0, "") == NULL && !m->rom[0]);              /* (none) */
 	CHECK(launcher_do(l, UI_LAUNCH_SET_FILE, UI_FILE_ROM, 0, "  ~/Files/Mac OS ROM  ") == NULL);
 	CHECK(!strcmp(m->rom, path_in("Files/Mac OS ROM")));
@@ -575,11 +623,13 @@ static void test_recent(struct launcher *l)
 	touch(path_in("Recent/dropped.iso"));
 	CHECK(launcher_drop(l, path_in("Recent/dropped.iso")) == NULL);
 	CHECK(!strcmp(f->recent[SETTINGS_RECENT_CDROM][0], path_in("Recent/dropped.iso")));
-	/* what couldn't be added isn't kept (the four drives are there) */
+	/* what couldn't be added isn't kept (the eight drives are there) */
+	for (unsigned k = 4; k < 8; k++)
+		CHECK(!launcher_do(l, UI_LAUNCH_ADD_EMPTY_CDROM, 0, 0, NULL));
 	unsigned before = f->recents[SETTINGS_RECENT_DISK];
 	touch(path_in("Recent/fourth.img"));
 	const char *no_room = launcher_do(l, UI_LAUNCH_ADD_DISK, 0, 0, path_in("Recent/fourth.img"));
-	CHECK(no_room && strstr(no_room, "four drives"));
+	CHECK(no_room && strstr(no_room, "eight drives"));
 	CHECK_EQ(f->recents[SETTINGS_RECENT_DISK], before);
 	for (unsigned k = 0; k < f->recents[SETTINGS_RECENT_DISK]; k++)
 		CHECK(!strstr(f->recent[SETTINGS_RECENT_DISK][k], "fourth.img"));
@@ -838,6 +888,8 @@ static void test_devices(struct launcher *l)
 	CHECK(file_says(settings, "port = /dev/cu.usbserial-1410"));
 	msg = launcher_do(l, UI_LAUNCH_SERIAL, 0, 0, "COM1");
 	CHECK(msg && strstr(msg, "device's path") && !strcmp(m->serial, "/dev/cu.usbserial-1410"));
+	CHECK(launcher_do(l, UI_LAUNCH_SERIAL, 0, 0, "imagewriter") == NULL);
+	CHECK(!strcmp(m->serial, "imagewriter") && file_says(settings, "port = imagewriter"));
 	CHECK(launcher_do(l, UI_LAUNCH_SERIAL, 0, 0, "pty") == NULL && !strcmp(m->serial, "pty"));
 	launcher_describe(l, &ui);
 	CHECK(!strcmp(ui.serial, "pty"));
@@ -928,6 +980,44 @@ static void test_devices(struct launcher *l)
 	CHECK(launcher_do(l, UI_LAUNCH_USB_SET, 0, 1, "1-3.1") == NULL && m->usbs == 1 && !strcmp(m->usb[0].spec, "1-3.1"));
 	launcher_describe(l, &ui);
 	CHECK(ui.usbs == 1 && ui.usb[0].present && ui.usb[0].saved && !strcmp(ui.usb[0].spec, "1-3.1") && ui.usbs_saved == 1);
+	/* An unknown or pre-8.1 startup system keeps saved devices but skips
+	 * host access. Both the running and staged systems must support USB. */
+	unsigned listed = usb_listed;
+	CHECK(!launcher_do(l, UI_LAUNCH_SWITCH, UI_SWITCH_OLD_WORLD, 1, NULL));
+	CHECK(!launcher_do(l, UI_LAUNCH_USB_REFRESH, 0, 0, NULL));
+	launcher_describe(l, &ui);
+	CHECK(ui.usb_disabled && !ui.usbs && !ui.usbs_saved && usb_listed == listed);
+	CHECK(launcher_do(l, UI_LAUNCH_USB_SET, 0, 0, "1-3.1") != NULL);
+	CHECK(m->usbs == 1 && file_says(settings, "device = 1-3.1"));
+	unsigned version = 0x753;
+	l->arg = &version;
+	strcpy(m->rom, path_in("Devices/hd.img"));
+	l->check_due = true;
+	launcher_describe(l, &ui);
+	CHECK(ui.usb_disabled && !ui.gpu_disabled);
+	version = 0x810;
+	l->check_due = true;
+	launcher_describe(l, &ui);
+	CHECK(!ui.usb_disabled && !ui.gpu_disabled && ui.usbs_saved == 1);
+	CHECK(!launcher_do(l, UI_LAUNCH_USB_REFRESH, 0, 0, NULL));
+	CHECK(usb_listed > listed);
+	listed = usb_listed;
+	l->arg = NULL;
+	m->rom[0] = '\0';
+	CHECK(!launcher_do(l, UI_LAUNCH_SWITCH, UI_SWITCH_OLD_WORLD, 0, NULL));
+	static struct settings_machine running;
+	running = *m;
+	running.old_world = 1;
+	l->running = &running;
+	CHECK(!launcher_do(l, UI_LAUNCH_USB_REFRESH, 0, 0, NULL));
+	launcher_describe(l, &ui);
+	CHECK(ui.usb_disabled && !ui.usbs && usb_listed == listed);
+	l->running_version = 0x810;
+	launcher_describe(l, &ui);
+	CHECK(!ui.usb_disabled && ui.usbs_saved == 1);
+	l->running = NULL;
+	launcher_describe(l, &ui);
+	CHECK(!ui.usb_disabled && ui.usbs == 1 && ui.usb[0].saved);
 	CHECK(launcher_do(l, UI_LAUNCH_USB_SET, 0, 0, "1-3.1") == NULL && m->usbs == 0);
 
 	/* the network in words: off, it says so (and that the ports do nothing) */

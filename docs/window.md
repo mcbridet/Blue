@@ -2,7 +2,7 @@
 
 How Blue's window works: drawing the Mac's screen, its scale, the
 keyboard and mouse, game controllers, the menu (F12), the prompts and the status bar. How to
-use them is in the [README](../README.md#using-blue).
+use them is in the [user guide](guide.md#using-blue).
 
 ## Drawing the screen
 
@@ -65,7 +65,7 @@ display: 218 pixels per inch: Auto's scale is 3
 Auto (3x), 1x, 2x, 3x, 4x; Auto says what it chose). The menu, prompts and
 status bar are in the window's own units (points), whatever the scale.
 
-- With Blue Enhancements (see [guest-tools.md](guest-tools.md#blue-enhancements)) the screen follows the window:
+- With Blue Enhancements (see [guest-tools.md](guest-tools.md#blue-enhancements)) on System 7.1.2, System 7.5.3 or Mac OS 8.1 and later the screen follows the window:
   resized, the window asks Mac OS for its size in the display's pixels over
   the scale, rounded to what the display driver takes (the width down to a
   multiple of 8, at least 512 x 384, up to 8184 wide — switching to 16-bit
@@ -80,7 +80,8 @@ status bar are in the window's own units (points), whatever the scale.
   in F12 and Settings) uses a single borderless, transparent, click-through
   window sized to the display's usable work area once the Finder and Blue
   Enhancements are running: `src/seamless.c` walks the Layer Manager tree
-  (`CurLayer` at `0x0A90` up to the root layer) to decode every visible
+  (`CurLayer` at `0x0A90` up to the root layer, then `subWindows` at
+  offset 148 in Old World Mode or 164 on Mac OS 8.5 and later) to decode every visible
   non-Desktop window's `strucRgn` (`src/region.c`), unions open menus from
   `MBSaveLoc` (`0x0B5C`), the menu bar (`MBarHeight` at `0x0BAA`, only while
   Blue's window has focus) and pixels written outside windows while the mouse
@@ -92,32 +93,16 @@ status bar are in the window's own units (points), whatever the scale.
   with `dlopen`). While F12's menu or a prompt is open, `ui_bounds()` includes
   its box in the clickable region without dimming the desktop behind it. Full-screen
   3D contexts, hidden menu bars and mouse capture suspend seamless mode until
-  they finish.
+  they finish. On systems with a fixed resolution, the display and the clickable
+  regions scale together to fit the work area at the guest's aspect ratio.
 
   On macOS, `SDL_GetWindowWMInfo` identifies the guest's `NSWindow` for
-  transparency, mouse events and window level. The closed launcher can
+  transparency and mouse events. The closed launcher can
   still be first in `NSApp.windows`. Applying transparency to that window
   left an opaque black desktop behind the guest windows, even though the
   Metal renderer had drawn transparent pixels. `tests/test_seamless_mac.m`
   checks both windows in turn with two hidden SDL windows.
-- **Reverse seamless mode** (`--reverse-seamless`, `[display] reverse-seamless = on`,
-  or Settings > Display, mutually exclusive with seamless mode)
-  turns Mac OS into the desktop for host applications: Blue keeps its borderless
-  work-area window above normal host windows (`NSFloatingWindowLevel` on macOS,
-  `_NET_WM_STATE_ABOVE` on Linux X11), enumerates normal host windows except
-  Blue (`src/hostwin_mac.m` via CoreGraphics and Accessibility `AXUIElement`,
-  `src/hostwin_linux.c` via X11 EWMH and `_MOTIF_WM_HINTS`), and launches the
-  guest proxy application **Blue Host Windows** (`src/hostwin.c`, in Extensions)
-  which creates a Platinum Mac OS window for each tracked host window.
-  `seamless_update_reverse()` keeps the Mac OS desktop, menu bar, real Mac OS
-  windows, open menus, Platinum title bars and the 15x15 bottom-right grow box
-  opaque and clickable, punching transparent click-through cutouts only through
-  each proxy window's unoccluded `contRgn` so the live host window shows through
-  and receives native input directly. Dragging, resizing, zooming or closing a
-  Platinum frame moves, resizes or closes the host window (macOS needs
-  Accessibility permission for Blue in System Settings > Privacy & Security >
-  Accessibility; Linux requires X11).
-- Without it, the window shows the screen at the scale: it opens at the
+- In **Mac desktop** mode, the window shows the screen at the scale: it opens at the
   screen's size times the scale, within the display (smaller, keeping its
   shape, if that doesn't fit), and a new scale resizes it. Resized by hand,
   it scales the screen to fill it (see [Drawing the screen](#drawing-the-screen)).
@@ -196,7 +181,7 @@ hiding again. The window's title says so while it's captured.
 
 ### The USB mouse
 
-A run in a window (in real time, not scripted) plugs a mouse of Blue's own into
+Outside Old World Mode, a run in a window (in real time, not scripted) plugs a mouse of Blue's own into
 the USB controller (`src/usbmouse.c`, `BLUE_USB_MOUSE=1` does it for any
 run): a HID boot-interface mouse with three buttons and a wheel, on a third
 root hub port that's only for it (`OHCI_MOUSE_PORT`; the two external ports are
@@ -251,7 +236,7 @@ directly.
 Opened from the desktop (Blue.app or an AppImage double-clicked: no terminal
 to say anything in), or with `blue launch`, Blue has no Mac to show yet:
 its window is the launcher, where the machine to start is chosen (see the
-[README](../README.md#opening-blue-from-the-desktop)). It's drawn by
+[user guide](guide.md#opening-blue-from-the-desktop)). It's drawn by
 `src/ui.cpp` as the menu and prompts are (the Platinum look is described
 below). The machine menu is at the top right. The sidebar selects Drives,
 Mac & Startup, Display, Sound, Input, Network, USB & Serial or Modem. Up
@@ -286,13 +271,14 @@ folder if it's a folder, a floppy if `floppy_check()` takes it, a CD if its
 name says so (`.iso`, `.toast`, `.cue`, `.dmg` and the like) or it has ISO
 9660's mark in its sixteenth sector, else a disk.
 
-Whether the Mac can start (`machinecfg_check()` in `src/machinecfg.c`) is whether
-`startup_rom()` finds a Mac OS ROM file on the drives, as `boot` does,
-with the NVRAM file's boot-device if there is one: it opens the images,
-so it's asked again only when the drives or the NVRAM switch change. An
+The launcher checks whether the Mac can start with `machinecfg_check()` in
+`src/machinecfg.c`. Normally `startup_rom()` looks for a Mac OS ROM file on
+the drives, honouring the NVRAM file's boot-device if there is one. When
+you choose a ROM, Blue checks that file directly. Changing the drives,
+startup files, Old World Mode or NVRAM switch triggers a new check. An
 image that isn't there says so, in red, and stops Start (the saved machine
-isn't started from another disk). The shared folder takes one of the Mac's
-four drives.
+isn't started from another disk). The shared folder and the temporary startup
+floppy each take one of the Mac's eight disk slots.
 
 <p align="center">
   <img src="images/launcher-settings.png" width="680" alt="Mac & Startup with Advanced expanded to show the ROM and NVRAM paths">
@@ -302,13 +288,35 @@ four drives.
 and NVRAM paths. Modem holds the phone book. Each has a text field,
 Choose... and Clear. `UI_LAUNCH_SET_FILE` comes with the text typed and
 `UI_LAUNCH_CHOOSE_FILE` with the path chosen, and both go through `set_file()`
-in `src/launcher.c`: a ROM file or phone book must be there and be a file, the NVRAM
+in `src/launcher.c`: a ROM, System Enabler or phone book must be there and be a file, the NVRAM
 file only needs its folder to be, and a path is made whole (`~` is the home
 folder; one that doesn't start with a slash is from where Blue is). What's wrong
 is said and the machine's left as it was. The window keeps what's typed apart
 from what the machine has, and has the field follow the machine only when
-that changes. A ROM file or phone book that's gone stops Start, as an image does,
+that changes. A missing ROM, selected enabler or phone book stops Start, as an image does,
 and the status line names the page where you can replace or clear it.
+
+**[Old World Mode](../README.md#old-world-mode)** shows separate Startup
+ROM and System Enabler pickers. Each path is saved per machine. Start
+requires a compatible ROM. System 7 also needs the matching enabler if
+it's missing from the System Folder. Retail 8.1 can use the ROM alone.
+A change in a running Mac takes effect after a restart.
+
+`oldworld_required()` in `src/oldworld.c` reads the System file's `vers`
+resources from the blessed startup folder. When the mode is off, the
+launcher disables Start for an early system and names the drive and the
+setting to change. Direct boots and restarts check too, including with an
+external ROM. An explicit startup selection takes priority; otherwise the
+first bootable System Folder decides. Secondary data disks don't count.
+The check is read-only.
+
+When changes are needed, `oldworld_start()` builds a private HFS volume
+with the original boot blocks, catalog IDs and file forks, adding the
+matching user-supplied enabler and applying the version-specific fixes.
+The selected ROM is loaded separately. Patched CDs use a temporary file; a writable installation
+that needs changes gets a persistent `.old-world.img` sibling. The original
+is left in place. Blue checks the marker and source volume header in the
+last sector of a companion before reusing it.
 
 <p align="center">
   <img src="images/launcher-network.png" width="680" alt="Network with two forwarded ports and the Mac's connection details">
@@ -335,11 +343,17 @@ and `launch_usb()`) share the machine's saved settings (`forward`,
   the modem is made with, a change is for the Mac's next start (`machinecfg_restart_needed()`).
 - *Serial port on* (`UI_LAUNCH_SERIAL`): the host device the Mac's serial port is on, typed (a
   device's path, or `pty`, a pseudo-terminal Blue makes: `serial_spec_ok()`), or chosen from
-  **Choose...**, which lists "none", a pseudo-terminal and the host's serial devices
+  **Choose...**, which lists "none", a pseudo-terminal, ImageWriter to PDF
+  (`imagewriter`, in Old World Mode) and the host's serial devices
   (`serial_list()`, listed again with the USB devices' Refresh), the current one ticked. The Mac has
   the port in its device tree from the start, so a change is for the next start too. In a run
   the field's tooltip says what the port is on, or why it has no device, which Settings also says once.
 - *USB devices* (`UI_LAUNCH_USB_SET` with a row's spec, `UI_LAUNCH_USB_REFRESH`): the
+  USB list requires Mac OS 8.1 or later. In Old World Mode the launcher
+  caches the System version from the startup disk check. Both the running
+  guest and the staged configuration must allow USB for live changes.
+  Otherwise Refresh lists only serial devices and saved choices stay in
+  the settings file. When USB is available, the
   rows are your computer's devices (listed by a source: the launcher's own libusb before a
   Mac, started when the page is first shown and let go of before the Mac starts; in a
   run, the machine's, `launcher_usb_source()`, which also says which are on the Mac's ports)
@@ -414,7 +428,7 @@ USB devices and port forwarding, the machine menu and its boxes, About, a prompt
 SDL's software renderer into a surface, with no window or display,
 and clicks and types at them: the places are from the pictures, which
 `BLUE_TEST_UI_SHOTS=DIR` saves as PNGs (and `BLUE_TEST_UI_PIXELS=2` draws
-for a high-density display, as the README's is). `build/blue-tests launcher`
+for a high-density display, as in the user guide). `build/blue-tests launcher`
 makes what's done in the launcher into the machine (the limits, what's
 kept, images dropped, new disks, the files, what was used lately, the machines,
 the ports forwarded, the modem's address, the serial port's device and the USB devices (from a source of the test's),
@@ -568,8 +582,8 @@ pause, so the Mac's clock is that much behind afterwards.
 
 Resume, Screenshot and [Settings](#settings-in-a-run) come first, followed
 by fullscreen, seamless mode, [scale](#the-scale), [removable drives](drives.md#removable-drives)
-and [Refresh Folder](shared-folder.md#put-away-and-offered-again). USB Devices
-opens `usb_menu()` for connections during this run. Controllers opens
+and [Refresh Folder](shared-folder.md#put-away-and-offered-again). Outside Old
+World Mode, USB Devices opens `usb_menu()` for connections during this run. Controllers opens
 `mappings()` with the [current mapping](input.md#mappings-of-ones-own) and
 the switch for controller input. The menu keeps mouse capture, microphone
 status and Hang Up during a call close at hand. Install Guest Tools and
@@ -713,11 +727,7 @@ two stages, using resources from the user's copy of Mac OS:
   stages use `hfs_wrapper_system()` to extract the resources, including
   'boot' 22460, which becomes 'boot' 2 in the wrapper.
 
-`blue disk wrap` (`disk_wrap()`) puts a bare HFS+ volume in a wrapper.
-It makes a sparse copy of the image with the volume 8 MB further in,
-grows the volume to fill the wrapper and moves its boot blocks to the
-start of the image. `blue disk resize` and the launcher's Resize... grow
-an HFS+ volume with its image
+`blue disk resize` and the launcher's Resize... grow an HFS+ volume with its image
 (`disk_grow()` in `src/disk.c`, `hfsplus_grow()`): the allocation file
 covers the new blocks (taking an extent of them if it must be longer), the
 alternate volume header moves to the new end, an Apple partition map's

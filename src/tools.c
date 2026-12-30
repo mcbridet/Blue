@@ -11,7 +11,6 @@
 #include "be.h"
 #include "gltest.h"
 #include "hfs.h"
-#include "hostwin.h"
 #include "opengl.h"
 #include "isp.h"
 #include "pippin.h"
@@ -66,8 +65,7 @@ enum {
 	IMP_NEW_MENU = IMP_V3_COUNT, IMP_DISPOSE_MENU, IMP_INSERT_MENU, IMP_DELETE_MENU, IMP_DRAW_MENU_BAR,
 	IMP_COUNT_M_ITEMS, IMP_DELETE_MENU_ITEM, IMP_APPEND_MENU, IMP_SET_MENU_ITEM_TEXT, IMP_HILITE_MENU,
 	IMP_FIND_FOLDER, IMP_FS_MAKE_FSSPEC, IMP_AE_CREATE_DESC, IMP_AE_CREATE_APPLE_EVENT, IMP_AE_PUT_PARAM_DESC,
-	IMP_AE_SEND, IMP_AE_DISPOSE_DESC, IMP_V4_COUNT,
-	IMP_LAUNCH_APPLICATION = IMP_V4_COUNT, IMP_COUNT
+	IMP_AE_SEND, IMP_AE_DISPOSE_DESC, IMP_COUNT
 };
 
 static const struct ndrv_import helper_imports[IMP_COUNT] = {
@@ -101,7 +99,6 @@ static const struct ndrv_import helper_imports[IMP_COUNT] = {
 	[IMP_AE_PUT_PARAM_DESC] = { "InterfaceLib", "AEPutParamDesc" },
 	[IMP_AE_SEND] = { "InterfaceLib", "AESend" },
 	[IMP_AE_DISPOSE_DESC] = { "InterfaceLib", "AEDisposeDesc" },
-	[IMP_LAUNCH_APPLICATION] = { "InterfaceLib", "LaunchApplication" },
 };
 
 /*
@@ -136,7 +133,11 @@ static const struct {
  * version is told apart: see copy_version()), then the rest.
  */
 #define HELPER_MAGIC 0x73794870u        /* 'syHp' */
-#define HELPER_VERSION 5u
+#define HELPER_VERSION 6u
+/* Versions 4 and 6 have the same layout. Version 5 had a 31st import,
+ * shifting the eight-byte-aligned TVectors and everything after them.
+ * Its first 30 imports, entry points and data fields are still usable. */
+#define V5_EXTRA (32u * 4u + 6u * 8u)
 #define DATA_EVENT 8u                   /* EventRecord */
 #define DATA_DEPTH 24u                  /* depth mode, in and out of DMSetDisplayMode */
 #define DATA_PSN 28u                    /* two ProcessSerialNumbers, */
@@ -152,15 +153,13 @@ static const struct {
 #define DATA_PSTR (DATA_TRACKER + 8u)   /* Pascal string scratch (Go menu, FSSpec name) */
 #define DATA_SPEC (DATA_PSTR + 32u)     /* FSSpec (70 bytes, padded to 72) */
 #define DATA_AE_ADDR (DATA_SPEC + 72u)  /* AEDesc: 'MACS' address */
-#define DATA_AE_EVENT (DATA_AE_ADDR + 8u)       /* AppleEvent: 'aevt' 'odoc' */
-#define DATA_AE_ITEM (DATA_AE_EVENT + 8u)       /* AEDesc: 'fss ' direct object */
+#define DATA_AE_EVENT (DATA_AE_ADDR + 8u)       /* AppleEvent: 'aevt' 'odoc' or 'open' */
+#define DATA_AE_ITEM (DATA_AE_EVENT + 8u)       /* AEDesc: 'fss ' or 'alis' direct object */
 #define DATA_AE_REPLY (DATA_AE_ITEM + 8u)       /* AppleEvent: reply */
 #define DATA_SIG (DATA_AE_REPLY + 8u)   /* OSType 'MACS' */
 #define DATA_VREF (DATA_SIG + 4u)       /* FindFolder's vRefNum */
 #define DATA_DIRID (DATA_VREF + 4u)     /* FindFolder's dirID */
-#define V4_DATA_SIZE (DATA_DIRID + 4u)
-#define DATA_LAUNCH (DATA_DIRID + 4u)   /* LaunchParamBlockRec (44 bytes) */
-#define DATA_SIZE (DATA_LAUNCH + 44u)
+#define DATA_SIZE (DATA_DIRID + 4u)
 
 /* Version 1 (before the clipboard): the first three imports, main only, and this data */
 #define V1_DATA_EVENT 0u
@@ -169,11 +168,10 @@ static const struct {
 #define V3_PATCHES (E_V3_COUNT - 1)
 #define V3_DATA_SIZE (48u + 4u * V3_PATCHES + DESCRIPTOR_SIZE * V3_PATCHES + FILTER_SIZE + 12u)
 
-/* (versions 2 to 4: their imports and entries, so helper_init() knows where their data start) */
+/* (versions 2 and 3: their imports and entries, so helper_init() knows where their data start) */
 static size_t build_helper(uint8_t *out, size_t size, struct ndrv_layout *layout, unsigned version)
 {
 	static const uint8_t data[DATA_SIZE] = { 's', 'y', 'H', 'p', 0, 0, 0, HELPER_VERSION };
-	static const uint8_t v4_data[V4_DATA_SIZE];
 	static const uint8_t v3_data[V3_DATA_SIZE];
 	static const uint8_t v1_data[V1_DATA_SIZE];
 	const struct ndrv_spec spec = {
@@ -182,10 +180,9 @@ static size_t build_helper(uint8_t *out, size_t size, struct ndrv_layout *layout
 		.hostcall = HOSTCALL_TOOLS_HELPER,
 		.imports = helper_imports,
 		.import_count = version == 1 ? IMP_V1_COUNT : version == 2 ? IMP_V2_COUNT :
-				version == 3 ? IMP_V3_COUNT : version == 4 ? IMP_V4_COUNT : IMP_COUNT,
-		.extra = version == 1 ? v1_data : version <= 3 ? v3_data : version == 4 ? v4_data : data,
-		.extra_len = version == 1 ? sizeof v1_data : version <= 3 ? sizeof v3_data :
-			     version == 4 ? sizeof v4_data : sizeof data,
+				version == 3 ? IMP_V3_COUNT : IMP_COUNT,
+		.extra = version == 1 ? v1_data : version <= 3 ? v3_data : data,
+		.extra_len = version == 1 ? sizeof v1_data : version <= 3 ? sizeof v3_data : sizeof data,
 	};
 	return ndrv_build(&spec, out, size, layout);
 }
@@ -202,8 +199,6 @@ void helper_init(struct helper *h)
 	h->v2_extra = old.extra;
 	build_helper(scratch, sizeof scratch, &old, 3);
 	h->v3_extra = old.extra;
-	build_helper(scratch, sizeof scratch, &old, 4);
-	h->v4_extra = old.extra;
 }
 
 #define EVERY_EVENT 0xFFFFu
@@ -212,11 +207,35 @@ void helper_init(struct helper *h)
 #define OS_EVENT 15u
 #define RESUME_CONVERT_CLIPBOARD 0x01000003u    /* suspendResumeMessage, resumeFlag, convertClipboardFlag */
 
+/* System 7's Display Manager opens a colour port in the calling process.
+ * InitGraf wants the address of thePort, the last field of QDGlobals.
+ * Keep a VDSwitchInfoRec after the globals, aligned to a long. */
+#define QD_THE_PORT 202u
+#define QD_SWITCH 208u
+#define QD_LOAD_RESOURCE (QD_SWITCH + 16u)
+#define QD_SIZE (QD_LOAD_RESOURCE + 48u)
+#define LM_CURRENT_A5 0x0904u
+#define LOAD_RESOURCE_ENTRY (TOOL_TRAP_TABLE + 4u * (0xA9A2 & 0x3FF))
+
+bool helper_supports_resize(unsigned early_version)
+{
+	/* (7.5.3's Display Manager faults on the fourth switch of a run: see the README) */
+	return !early_version || early_version == 0x712 || early_version == 0x753 || early_version == 0x810;
+}
+
+bool helper_can_resize(const struct helper *h)
+{
+	return !h->early_version || (helper_supports_resize(h->early_version) && h->patched &&
+				     (h->early_version >= 0x800 || h->graf));
+}
+
 /* Steps (state word 0) */
 enum {
 	STEP_WAITED = 1, STEP_GOT_DEVICE, STEP_SWITCHED, STEP_POSTED,
+	STEP_GRAF_ALLOCATED, STEP_GRAF_LOCKED, STEP_GRAF_INIT,
 	STEP_ORIGINAL,                          /* a patch: the routine patched over returned */
-	STEP_CURRENT, STEP_FRONT, STEP_SAME,    /* ... the host's text for the scrap: is this the front process? */
+	STEP_CURRENT, STEP_FRONT, STEP_SAME,    /* clipboard and redraw: is this the front process? */
+	STEP_CLIPPED, STEP_PAINTED, STEP_MENU_DRAWN,
 	STEP_ALLOCATED, STEP_LOCKED, STEP_ZEROED, STEP_PUT_TEXT, STEP_PUT_UTXT, STEP_DISPOSED,
 	STEP_FRONT_ASKED,                       /* main: which process is in front (helper.want_front) */
 	STEP_W_CURRENT, STEP_W_FRONT, STEP_W_SAME,      /* the wheel's lines: is this the front process? */
@@ -229,7 +248,6 @@ enum {
 	STEP_M_COUNT, STEP_M_CLEAR, STEP_M_APPEND_VOL, STEP_M_NAME_VOL, STEP_M_SEP, STEP_M_TRASH, STEP_M_UNHILITE,
 	STEP_O_TRASH, STEP_O_SPEC, STEP_O_ADDR, STEP_O_EVENT, STEP_O_ITEM, STEP_O_PARAM, STEP_O_SEND,
 	STEP_O_DISP_ITEM, STEP_O_DISP_EVENT, STEP_O_DISP_ADDR,
-	STEP_L_FOLDER, STEP_L_SPEC, STEP_L_LAUNCH,
 };
 /* The patches' other state words: which one, and its parameters */
 enum { S_ENTRY = 1, S_PARAM };
@@ -237,13 +255,15 @@ enum { S_ENTRY = 1, S_PARAM };
 /* Which version of Blue's the copy making this call is (an older one doesn't have its data where this one has) */
 static unsigned copy_version(const struct helper *h, const struct ndrv_call *c)
 {
-	uint32_t data = c->toc + h->layout.extra, v4 = c->toc + h->v4_extra;
-	uint32_t v3 = c->toc + h->v3_extra, v2 = c->toc + h->v2_extra;
-	if (mem_ok(c->mem, data, 8, MEM_R) && mem_r32(c->mem, data) == HELPER_MAGIC &&
-	    mem_r32(c->mem, data + 4) >= HELPER_VERSION)
-		return HELPER_VERSION;
-	if (mem_ok(c->mem, v4, 8, MEM_R) && mem_r32(c->mem, v4) == HELPER_MAGIC && mem_r32(c->mem, v4 + 4) == 4)
-		return 4;
+	uint32_t data = c->toc + h->layout.extra, v3 = c->toc + h->v3_extra, v2 = c->toc + h->v2_extra;
+	if (mem_ok(c->mem, data, 8, MEM_R) && mem_r32(c->mem, data) == HELPER_MAGIC) {
+		uint32_t version = mem_r32(c->mem, data + 4);
+		if (version == 4 || version == HELPER_VERSION)
+			return version;
+	}
+	uint32_t v5 = c->toc + V5_EXTRA;
+	if (mem_ok(c->mem, v5, 8, MEM_R) && mem_r32(c->mem, v5) == HELPER_MAGIC && mem_r32(c->mem, v5 + 4) == 5)
+		return 5;
 	if (mem_ok(c->mem, v3, 8, MEM_R) && mem_r32(c->mem, v3) == HELPER_MAGIC && mem_r32(c->mem, v3 + 4) == 3)
 		return 3;
 	if (mem_ok(c->mem, v2, 8, MEM_R) && mem_r32(c->mem, v2) == HELPER_MAGIC && mem_r32(c->mem, v2 + 4) == 2)
@@ -253,13 +273,13 @@ static unsigned copy_version(const struct helper *h, const struct ndrv_call *c)
 
 static bool current(const struct helper *h, const struct ndrv_call *c)
 {
-	return copy_version(h, c) == HELPER_VERSION;
+	return copy_version(h, c) >= 4;
 }
 
 static uint32_t helper_data(const struct helper *h, const struct ndrv_call *c)
 {
 	unsigned v = copy_version(h, c);
-	return c->toc + (v == HELPER_VERSION ? h->layout.extra : v == 4 ? h->v4_extra :
+	return c->toc + (v == 5 ? V5_EXTRA : v >= 4 ? h->layout.extra :
 			 v == 3 ? h->v3_extra : v == 2 ? h->v2_extra : h->v1_extra);
 }
 
@@ -287,6 +307,49 @@ static bool guest_range(struct mem *m, uint32_t addr, uint32_t len, unsigned nee
 			mem_invalidate(m, p << MEM_PAGE_SHIFT, MEM_PAGE_SIZE);
 	}
 	return true;
+}
+
+/* With System 7.1.2 and patched ROM 1.7.1, reloading a code resource can
+ * leave the ROM's 68k translations for its previous contents in use.
+ * Sound hits this loading 'proc' -32511 for AppendDITL. Match that
+ * caller's GetResource arguments before flushing; keep the registers
+ * and Pascal stack convention of LoadResource.
+ * The wrapper lives with the locked QuickDraw globals, not in the ROM. */
+static void patch_load_resource(struct helper *h, struct ndrv_call *c, bool on)
+{
+	if (h->early_version != 0x712 || !h->graf)
+		return;
+	struct mem *m = c->mem;
+	uint32_t code = h->graf + QD_LOAD_RESOURCE;
+	if (!guest_range(m, LOAD_RESOURCE_ENTRY, 4, MEM_RW))
+		return;
+	if (!on) {
+		if (h->load_resource && mem_r32(m, LOAD_RESOURCE_ENTRY) == code)
+			mem_w32(m, LOAD_RESOURCE_ENTRY, h->load_resource);
+		h->load_resource = 0;
+		return;
+	}
+	uint32_t before = mem_r32(m, LOAD_RESOURCE_ENTRY);
+	static const uint8_t wrapper[] = {
+		0x2F, 0x2F, 0, 4,             /* move.l 4(sp),-(sp): copy Handle */
+		0x4E, 0xB9, 0, 0, 0, 0,       /* jsr original LoadResource */
+		0x48, 0xE7, 0xFF, 0xFE,       /* movem.l d0-d7/a0-a6,-(sp) */
+		0x20, 0x6F, 0, 60,            /* movea.l 60(sp),a0: caller PC */
+		0x0C, 0xA8, 'p', 'r', 'o', 'c', 0xFF, 0xEC, /* cmpi.l #'proc',-20(a0) */
+		0x66, 0x0C,                   /* bne.s restore */
+		0x0C, 0xA8, 0x3F, 0x3C, 0x81, 0x01, 0xFF, 0xF0, /* move.w #-32511,-(sp) at -16(a0) */
+		0x66, 0x02,                   /* bne.s restore */
+		0xA0, 0xBD,                   /* FlushCodeCache */
+		0x4C, 0xDF, 0x7F, 0xFF,       /* movem.l (sp)+,d0-d7/a0-a6 */
+		0x4E, 0x74, 0, 4,             /* rtd #4: discard Handle without changing condition codes */
+	};
+	_Static_assert(sizeof wrapper == QD_SIZE - QD_LOAD_RESOURCE, "LoadResource wrapper size");
+	if (!before || !guest_range(m, code, sizeof wrapper, MEM_RW))
+		return;
+	memcpy(mem_ptr(m, code), wrapper, sizeof wrapper);
+	mem_w32(m, code + 6, before);
+	h->load_resource = before;
+	mem_w32(m, LOAD_RESOURCE_ENTRY, code);
 }
 
 static void wait_next_event(struct helper *h, struct ndrv_call *c)
@@ -326,7 +389,8 @@ static bool patch(struct helper *h, struct ndrv_call *c, bool on)
 		mem_w8(m, d + 2, 7);
 		mem_w32(m, d + 12, patches[k].proc_info);
 		mem_w8(m, d + 17, 1);
-		mem_w32(m, d + 20, c->toc + h->layout.entry[E_ZERO_SCRAP + k]);
+		/* The entry TVectors immediately precede the data in every compatible copy. */
+		mem_w32(m, d + 20, data - h->layout.extra + h->layout.entry[E_ZERO_SCRAP + k]);
 		uint32_t before = mem_r32(m, at);
 		mem_w32(m, data + DATA_ORIGINAL + 4 * k, before);
 		if (!patches[k].trap) {
@@ -362,18 +426,26 @@ static void helper_main(struct helper *h, struct ndrv_call *c, struct clip *clip
 	h->running = true;
 	h->launches++;
 	unsigned v = copy_version(h, c);
-	if (v != HELPER_VERSION) {
+	if (v < 4) {
 		h->old = true;
 		printf("enhancements: the guest's Blue Enhancements is older than this version of Blue (no %s): "
 		       "update it (Blue offers to, in a window), or by hand from a volume made with \"blue tools create\"\n",
-		       v == 1 ? "clipboard, scrolling, seamless Finder menu or host windows" :
-		       v == 2 ? "scrolling, seamless Finder menu or host windows" :
-		       v == 3 ? "seamless Finder menu or host windows" : "reverse seamless host windows");
+		       v == 1 ? "clipboard, scrolling or seamless Finder menu" :
+		       v == 2 ? "scrolling or seamless Finder menu" : "seamless Finder menu");
 		fflush(stdout);
-	} else if ((clip->enabled || w->enabled || h->seamless_enabled) && !h->patched && patch(h, c, true)) {
+	} else if ((clip->enabled || w->enabled || h->seamless_enabled || h->early_version) &&
+		   !h->patched && patch(h, c, true)) {
 		h->patched = true;
 		h->patched_toc = c->toc;
 		clip->listening = clip->enabled;
+		if (h->early_version && h->early_version < 0x800 && helper_supports_resize(h->early_version)) {
+			/* Keep the globals locked for this process's lifetime. The Process
+			 * Manager reclaims its temporary memory at exit, after QuickDraw. */
+			ndrv_set_state(c, 0, STEP_GRAF_ALLOCATED);
+			ndrv_callout(c, ndrv_import(c, &h->layout, IMP_TEMP_NEW_HANDLE), QD_SIZE,
+				     helper_data(h, c) + DATA_ERR, 0, 0);
+			return;
+		}
 	}
 	wait_next_event(h, c);
 }
@@ -427,7 +499,8 @@ static void patch_call(struct helper *h, struct ndrv_call *c, struct clip *clip,
 		clip_mac_zero(clip);
 	if (c->entry == E_EVENT_FILTER && wheel_event(h, c, w))
 		return;
-	if (c->entry == E_EVENT_FILTER && clip->pending && !h->delivering && !h->scrolling) {
+	if (c->entry == E_EVENT_FILTER && (clip->pending || h->redraw_pending) &&
+	    !h->delivering && !h->scrolling && !h->go_busy) {
 		h->delivering = true;
 		ndrv_set_state(c, 0, STEP_CURRENT);
 		ndrv_callout(c, ndrv_import(c, &h->layout, IMP_GET_CURRENT_PROCESS), helper_data(h, c) + DATA_PSN,
@@ -447,8 +520,37 @@ static void patch_call(struct helper *h, struct ndrv_call *c, struct clip *clip,
 	call_original(h, c);
 }
 
-/* Putting the host's text in the scrap: a step after a callout */
-static void deliver(struct helper *h, struct ndrv_call *c, struct clip *clip, uint32_t result)
+#define LM_WINDOW_LIST 0x09D6u          /* the current application's windows, front first */
+#define LM_GRAY_RGN 0x09EEu             /* desktop region, normally excluding the menu bar */
+#define LM_MBAR_HEIGHT 0x0BAAu
+
+/* On System 7 and 8.1 DMSetDisplayMode leaves GrayRgn covering the menu bar, and
+ * existing windows aren't invalidated. In the front application's event
+ * filter, intersect GrayRgn with the desktop below the bar, retaining
+ * the rounded corners. Use the idle Go menu scratch for a rectangular
+ * region and its master pointer. Both traps take Pascal long arguments. */
+static bool clip_desktop(struct helper *h, struct ndrv_call *c, const struct video *v)
+{
+	struct mem *m = c->mem;
+	uint32_t gray = mem_r32(m, LM_GRAY_RGN), r = helper_data(h, c) + DATA_PSTR;
+	uint32_t sect = mem_r32(m, TOOL_TRAP_TABLE + 4 * (0xA8E4 & 0x3FF));   /* SectRgn */
+	unsigned top = mem_r16(m, LM_MBAR_HEIGHT);
+	if (!gray || !sect || !top || top >= video_height(v) || !guest_range(m, r, 14, MEM_RW))
+		return false;
+	mem_w32(m, r, r + 4);
+	mem_w16(m, r + 4, 10);
+	mem_w16(m, r + 6, top);
+	mem_w16(m, r + 8, 0);
+	mem_w16(m, r + 10, video_height(v));
+	mem_w16(m, r + 12, video_width(v));
+	ndrv_set_state(c, 0, STEP_CLIPPED);
+	ndrv_callout(c, ndrv_import(c, &h->layout, IMP_CALL_UNIVERSAL_PROC), sect, 0xFC0, gray, r);
+	c->out[4] = gray;
+	return true;
+}
+
+/* Redraw and put the host's text in the scrap before returning the event. */
+static void deliver(struct helper *h, struct ndrv_call *c, const struct video *v, struct clip *clip, uint32_t result)
 {
 	struct mem *m = c->mem;
 	uint32_t data = helper_data(h, c), step = ndrv_state(c, 0), at = 0;
@@ -458,16 +560,44 @@ static void deliver(struct helper *h, struct ndrv_call *c, struct clip *clip, ui
 	bool same_text = clip->pending && clip->serial == h->serial;
 	switch (step) {
 	case STEP_CURRENT:
+		if (result)
+			break;
 		ndrv_set_state(c, 0, STEP_FRONT);
 		ndrv_callout(c, ndrv_import(c, &h->layout, IMP_GET_FRONT_PROCESS), data + DATA_PSN + 8, 0, 0, 0);
 		return;
 	case STEP_FRONT:
+		if (result)
+			break;
 		ndrv_set_state(c, 0, STEP_SAME);
 		ndrv_callout(c, ndrv_import(c, &h->layout, IMP_SAME_PROCESS), data + DATA_PSN, data + DATA_PSN + 8,
 			     data + DATA_SAME, 0);
 		return;
 	case STEP_SAME:
-		if (result || !mem_r8(m, data + DATA_SAME) || !clip->pending)
+		if (result || !mem_r8(m, data + DATA_SAME))
+			break;
+		if (h->redraw_pending) {
+			h->redraw_pending = false;
+			if (clip_desktop(h, c, v))
+				return;
+		}
+		goto clipboard;
+	case STEP_CLIPPED: {
+		uint32_t window = mem_r32(m, LM_WINDOW_LIST), gray = mem_r32(m, LM_GRAY_RGN);
+		uint32_t paint = mem_r32(m, TOOL_TRAP_TABLE + 4 * (0xA90D & 0x3FF));   /* PaintBehind */
+		if (window && gray && paint) {
+			ndrv_set_state(c, 0, STEP_PAINTED);
+			ndrv_callout(c, ndrv_import(c, &h->layout, IMP_CALL_UNIVERSAL_PROC), paint, 0x3C0, window, gray);
+			return;
+		}
+	}
+		/* fall through */
+	case STEP_PAINTED:
+		ndrv_set_state(c, 0, STEP_MENU_DRAWN);
+		ndrv_callout(c, ndrv_import(c, &h->layout, IMP_DRAW_MENU_BAR), 0, 0, 0, 0);
+		return;
+	case STEP_MENU_DRAWN:
+	clipboard:
+		if (!clip->pending)
 			break;
 		h->serial = clip->serial;
 		h->size = (uint32_t)(clip->text_len > clip->utxt_len ? clip->text_len : clip->utxt_len);
@@ -545,7 +675,6 @@ static void deliver(struct helper *h, struct ndrv_call *c, struct clip *clip, ui
  * keys (wheel.h); a scroll bar with nowhere to go takes them.
  */
 #define LM_MOUSE 0x0830u                /* the pointer, in global coordinates (v, h) */
-#define LM_WINDOW_LIST 0x09D6u          /* the current application's windows, front first */
 #define LM_CUR_AP_NAME 0x0910u
 #define NULL_EVENT 0
 #define MOUSE_DOWN 1
@@ -1189,7 +1318,7 @@ static void go_menu_step(struct helper *h, struct ndrv_call *c, uint32_t result)
 	}
 }
 
-/* Begins sending an 'aevt' 'odoc' AppleEvent to Finder ('MACS') to open a volume or the Trash */
+/* Begins sending an Apple event to Finder ('MACS') to open a volume or the Trash */
 static bool open_begin(struct helper *h, struct ndrv_call *c)
 {
 	struct mem *m = c->mem;
@@ -1219,10 +1348,31 @@ static bool open_begin(struct helper *h, struct ndrv_call *c)
 	return true;
 }
 
+/* Finder 7.1.4 accepts 'aevt' 'open' with an alias. The installed helper
+ * has no NewAlias import. Call its 68k trap from the now unused FSSpec
+ * name buffer, saving the return address there across the Pascal trap.
+ * NewAlias fills the descriptor's handle; AEDisposeDesc releases it. */
+static void open_alias(struct helper *h, struct ndrv_call *c, uint32_t data)
+{
+	struct mem *m = c->mem;
+	uint32_t code = data + DATA_PSTR;
+	mem_w16(m, code, 0x23DF);              /* move.l (sp)+,saved */
+	mem_w32(m, code + 2, code + 20);
+	mem_w16(m, code + 6, 0x7002);          /* moveq #2,d0 */
+	mem_w16(m, code + 8, 0xA823);          /* _AliasDispatch: NewAlias */
+	mem_w16(m, code + 10, 0x2F39);         /* move.l saved,-(sp) */
+	mem_w32(m, code + 12, code + 20);
+	mem_w16(m, code + 16, 0x4E75);         /* rts */
+	mem_w32(m, data + DATA_AE_ITEM, FOURCC('a', 'l', 'i', 's'));
+	ndrv_callout(c, ndrv_import(c, &h->layout, IMP_CALL_UNIVERSAL_PROC), code, 0xFE0, 0, data + DATA_SPEC);
+	c->out[4] = data + DATA_AE_ITEM + 4;
+}
+
 static void open_step(struct helper *h, struct ndrv_call *c, uint32_t result)
 {
 	struct mem *m = c->mem;
 	uint32_t data = helper_data(h, c);
+	bool alias = h->early_version && h->early_version < 0x750;
 	int16_t err = (int16_t)result;
 	switch (ndrv_state(c, 0)) {
 	case STEP_O_TRASH:
@@ -1247,7 +1397,8 @@ static void open_step(struct helper *h, struct ndrv_call *c, uint32_t result)
 			break;
 		ndrv_set_state(c, 0, STEP_O_EVENT);
 		ndrv_callout(c, ndrv_import(c, &h->layout, IMP_AE_CREATE_APPLE_EVENT), FOURCC('a', 'e', 'v', 't'),
-			     FOURCC('o', 'd', 'o', 'c'), data + DATA_AE_ADDR, 0xFFFFFFFFu);
+			     alias ? FOURCC('o', 'p', 'e', 'n') : FOURCC('o', 'd', 'o', 'c'),
+			     data + DATA_AE_ADDR, 0xFFFFFFFFu);
 		c->out[4] = 0;
 		c->out[5] = data + DATA_AE_EVENT;
 		return;
@@ -1255,6 +1406,10 @@ static void open_step(struct helper *h, struct ndrv_call *c, uint32_t result)
 		if (err)
 			goto disp_addr;
 		ndrv_set_state(c, 0, STEP_O_ITEM);
+		if (alias) {
+			open_alias(h, c, data);
+			return;
+		}
 		ndrv_callout(c, ndrv_import(c, &h->layout, IMP_AE_CREATE_DESC), FOURCC('f', 's', 's', ' '),
 			     data + DATA_SPEC, 70, data + DATA_AE_ITEM);
 		return;
@@ -1298,69 +1453,6 @@ static void open_step(struct helper *h, struct ndrv_call *c, uint32_t result)
 	wait_next_event(h, c);
 }
 
-/* Launches "Blue Host Windows" from the Extensions folder when reverse seamless mode starts */
-static bool launch_hostwin_begin(struct helper *h, struct ndrv_call *c)
-{
-	struct mem *m = c->mem;
-	uint32_t data = helper_data(h, c);
-	h->launch_hostwin = false;
-	if (!guest_range(m, data + DATA_PSTR, DATA_SIZE - DATA_PSTR, MEM_RW))
-		return false;
-	ndrv_set_state(c, 0, STEP_L_FOLDER);
-	ndrv_callout(c, ndrv_import(c, &h->layout, IMP_FIND_FOLDER), K_ON_SYSTEM_DISK,
-		     FOURCC('e', 'x', 't', 'n'), 0, data + DATA_VREF);
-	c->out[4] = data + DATA_DIRID;
-	return true;
-}
-
-static void launch_hostwin_step(struct helper *h, struct ndrv_call *c, uint32_t result)
-{
-	struct mem *m = c->mem;
-	uint32_t data = helper_data(h, c);
-	int16_t err = (int16_t)result;
-	switch (ndrv_state(c, 0)) {
-	case STEP_L_FOLDER:
-		if (err) {
-			printf("hostwin: FindFolder(extn) failed (error %d)\n", err);
-			fflush(stdout);
-			break;
-		}
-		memcpy(mem_ptr(m, data + DATA_PSTR), "\x11" "Blue Host Windows", 18);
-		ndrv_set_state(c, 0, STEP_L_SPEC);
-		ndrv_callout(c, ndrv_import(c, &h->layout, IMP_FS_MAKE_FSSPEC),
-			     (uint32_t)(int32_t)(int16_t)mem_r16(m, data + DATA_VREF), mem_r32(m, data + DATA_DIRID),
-			     data + DATA_PSTR, data + DATA_SPEC);
-		return;
-	case STEP_L_SPEC: {
-		if (err) {
-			printf("hostwin: Blue Host Windows not found in Extensions (error %d); update Guest Tools\n", err);
-			fflush(stdout);
-			break;
-		}
-		uint32_t pb = data + DATA_LAUNCH;
-		memset(mem_ptr(m, pb), 0, 44);
-		mem_w16(m, pb + 6, 0x4C43u);            /* extendedBlock ('LC') */
-		mem_w32(m, pb + 8, 32u);                /* extendedBlockLen (sizeof - 12) */
-		mem_w16(m, pb + 14, 0x4A00u);           /* launchContinue | launchNoFileFlags | launchDontSwitch */
-		mem_w32(m, pb + 16, data + DATA_SPEC);
-		ndrv_set_state(c, 0, STEP_L_LAUNCH);
-		ndrv_callout(c, ndrv_import(c, &h->layout, IMP_LAUNCH_APPLICATION), pb, 0, 0, 0);
-		return;
-	}
-	case STEP_L_LAUNCH:
-		if (!err) {
-			h->hostwin_launches++;
-		} else {
-			printf("hostwin: LaunchApplication failed (error %d)\n", err);
-			fflush(stdout);
-		}
-		break;
-	default:
-		break;
-	}
-	wait_next_event(h, c);
-}
-
 static void look(struct helper *h, struct ndrv_call *c, struct video *v, struct clip *clip, bool old)
 {
 	uint32_t mode, depth;
@@ -1371,7 +1463,7 @@ static void look(struct helper *h, struct ndrv_call *c, struct video *v, struct 
 		ndrv_callout(c, ndrv_import(c, &h->layout, IMP_POST_EVENT), OS_EVENT, RESUME_CONVERT_CLIPBOARD, 0, 0);
 		return;
 	}
-	if (video_take_request(v, &mode, &depth)) {
+	if (helper_can_resize(h) && video_take_request(v, &mode, &depth)) {
 		ndrv_set_state(c, 1, mode);
 		ndrv_set_state(c, 2, depth);
 		ndrv_set_state(c, 0, STEP_GOT_DEVICE);
@@ -1379,8 +1471,6 @@ static void look(struct helper *h, struct ndrv_call *c, struct video *v, struct 
 		return;
 	}
 	if (!old && h->open_kind != HELPER_OPEN_NONE && open_begin(h, c))
-		return;
-	if (!old && h->launch_hostwin && launch_hostwin_begin(h, c))
 		return;
 	wait_next_event(h, c);
 }
@@ -1405,6 +1495,37 @@ void helper_call(struct helper *h, struct ndrv_call *c, struct video *v, struct 
 	uint32_t result = c->arg[0];            /* resuming after a callout */
 	uint32_t step = ndrv_state(c, 0);
 	switch (step) {
+	case STEP_GRAF_ALLOCATED:
+		if (!result || !mem_ok(m, result, 4, MEM_R))
+			goto graf_failed;
+		ndrv_set_state(c, 1, result);
+		ndrv_set_state(c, 0, STEP_GRAF_LOCKED);
+		ndrv_callout(c, ndrv_import(c, &h->layout, IMP_HLOCK), result, 0, 0, 0);
+		return;
+	case STEP_GRAF_LOCKED: {
+		uint32_t graf = mem_r32(m, ndrv_state(c, 1));
+		uint32_t init = mem_r32(m, TOOL_TRAP_TABLE + 4 * (0xA86E & 0x3FF));   /* InitGraf */
+		if (!init || !graf || !guest_range(m, graf, QD_SIZE, MEM_RW))
+			goto graf_failed;
+		memset(mem_ptr(m, graf), 0, QD_SIZE);
+		ndrv_set_state(c, 1, graf);
+		ndrv_set_state(c, 0, STEP_GRAF_INIT);
+		ndrv_callout(c, ndrv_import(c, &h->layout, IMP_CALL_UNIVERSAL_PROC), init, 0xC0, graf + QD_THE_PORT, 0);
+		return;
+	}
+	case STEP_GRAF_INIT: {
+		uint32_t a5 = mem_r32(m, LM_CURRENT_A5), graf = ndrv_state(c, 1);
+		if (!a5 || !mem_ok(m, a5, 4, MEM_R) || mem_r32(m, a5) != graf + QD_THE_PORT)
+			goto graf_failed;
+		h->graf = graf;
+		patch_load_resource(h, c, true);
+		wait_next_event(h, c);
+		return;
+	}
+	graf_failed:
+		printf("enhancements: couldn't initialize QuickDraw; scaling the screen in the window\n");
+		wait_next_event(h, c);
+		return;
 	case STEP_WAITED: {
 		uint32_t ev = old_event(h, c);
 		if (h->quit || (mem_r16(m, ev) == HIGH_LEVEL_EVENT && mem_r32(m, ev + 2) == FOURCC('a', 'e', 'v', 't') &&
@@ -1414,7 +1535,10 @@ void helper_call(struct helper *h, struct ndrv_call *c, struct video *v, struct 
 			h->quit = false;
 			if (h->patched && c->toc == h->patched_toc) {
 				patch(h, c, false);
+				patch_load_resource(h, c, false);
 				h->patched = false;
+				h->graf = 0;
+				h->redraw_pending = false;
 				clip->listening = false;
 			}
 			h->running = false;
@@ -1440,11 +1564,20 @@ void helper_call(struct helper *h, struct ndrv_call *c, struct video *v, struct 
 		return;
 	case STEP_GOT_DEVICE: {
 		/* DMSetDisplayMode(device, mode, &depthMode, reserved, displayState) */
-		uint32_t depth_at = old_depth(h, c);
+		uint32_t depth_at = old_depth(h, c), info = 0;
 		mem_w32(m, depth_at, ndrv_state(c, 2));
+		if (h->graf) {
+			/* System 7 accepts a VDSwitchInfoRec in argument four. Its
+			 * Slot Manager lookup for PCI video otherwise leaves csMode
+			 * zero. Supply depth and mode ID; page, base and reserved = 0. */
+			info = h->graf + QD_SWITCH;
+			mem_w16(m, info, (uint16_t)ndrv_state(c, 2));
+			mem_w32(m, info + 2, ndrv_state(c, 1));
+			memset(mem_ptr(m, info + 6), 0, 10);
+		}
 		ndrv_set_state(c, 0, STEP_SWITCHED);
 		ndrv_callout(c, ndrv_import(c, &h->layout, IMP_DM_SET_DISPLAY_MODE), result, ndrv_state(c, 1),
-			     depth_at, 0);
+			     depth_at, info);
 		c->out[4] = 0;
 		return;
 	}
@@ -1455,6 +1588,7 @@ void helper_call(struct helper *h, struct ndrv_call *c, struct video *v, struct 
 			h->last_error = (int32_t)(int16_t)result;
 		} else {
 			h->switches++;
+			h->redraw_pending = h->early_version && h->patched;
 		}
 		wait_next_event(h, c);
 		return;
@@ -1489,7 +1623,7 @@ void helper_call(struct helper *h, struct ndrv_call *c, struct video *v, struct 
 		return;
 	default:
 		if (step >= STEP_CURRENT && step <= STEP_DISPOSED) {
-			deliver(h, c, clip, result);
+			deliver(h, c, v, clip, result);
 			return;
 		}
 		if (step >= STEP_W_CURRENT && step <= STEP_W_TESTED) {
@@ -1506,10 +1640,6 @@ void helper_call(struct helper *h, struct ndrv_call *c, struct video *v, struct 
 		}
 		if (step >= STEP_O_TRASH && step <= STEP_O_DISP_ADDR) {
 			open_step(h, c, result);
-			return;
-		}
-		if (step >= STEP_L_FOLDER && step <= STEP_L_LAUNCH) {
-			launch_hostwin_step(h, c, result);
 			return;
 		}
 		ndrv_finish(c, 0);
@@ -1534,7 +1664,6 @@ static void icon_resources(struct rsrc *r, unsigned icon)
 static int gl_files(struct hfs_file files[TOOLS_GL_FILES]);
 static int pippin_file(struct hfs_file *file);
 static int isp_file(struct hfs_file *file);
-static int hostwin_file(struct hfs_file *file);
 
 int tools_files(struct hfs_file files[TOOLS_FILES])
 {
@@ -1573,8 +1702,7 @@ int tools_files(struct hfs_file files[TOOLS_FILES])
 		engine, engine_rsrc, (uint32_t)engine_len, (uint32_t)engine_rsrc_len };
 	if (gl_files(files + TOOLS_GL_FIRST))
 		return -1;
-	return pippin_file(&files[TOOLS_PIPPIN]) || isp_file(&files[TOOLS_ISP]) ||
-	       hostwin_file(&files[TOOLS_HOSTWIN]) ? -1 : 0;
+	return pippin_file(&files[TOOLS_PIPPIN]) || isp_file(&files[TOOLS_ISP]) ? -1 : 0;
 }
 
 /* The Pippin library (pippin.h), under the fragment name of the Pippin's */
@@ -1610,30 +1738,6 @@ static int isp_file(struct hfs_file *file)
 		return -1;
 	*file = (struct hfs_file){ "Blue Game Controllers", FOURCC('s', 'h', 'l', 'b'), FOURCC('i', 'n', 's', 'p'),
 				   HAS_CUSTOM_ICON, 240, 60, frag, rsrc, (uint32_t)len, (uint32_t)rsrc_len };
-	return 0;
-}
-
-/* The host-window proxy application for reverse seamless mode (hostwin.h) */
-static int hostwin_file(struct hfs_file *file)
-{
-	static uint8_t frag[HOSTWIN_FRAGMENT_MAX], rsrc[4096];
-	struct ndrv_layout layout;
-	size_t len = hostwin_build(frag, sizeof frag, &layout);
-	uint8_t cfrg[128], size_res[10];
-	size_t cfrg_len = make_cfrg(cfrg, CFRG_APPLICATION, 32u << 10, "Blue Host Windows", 0);
-	put_be16(size_res, SIZE_CAN_BACKGROUND | SIZE_32_BIT | SIZE_HIGH_LEVEL_EVENTS);
-	put_be32(size_res + 2, 256u << 10);
-	put_be32(size_res + 6, 256u << 10);
-	struct rsrc res[2 + ICON_RESOURCES] = {
-		{ FOURCC('S', 'I', 'Z', 'E'), -1, size_res, sizeof size_res },
-		{ FOURCC('c', 'f', 'r', 'g'), 0, cfrg, (uint32_t)cfrg_len },
-	};
-	icon_resources(res + 2, FINDER_ICON_ENHANCEMENTS);
-	size_t rsrc_len = rsrc_build(res, 2 + ICON_RESOURCES, rsrc, sizeof rsrc);
-	if (!len || !rsrc_len)
-		return -1;
-	*file = (struct hfs_file){ "Blue Host Windows", FOURCC('A', 'P', 'P', 'L'), FOURCC('s', 'y', 'H', 'W'),
-				   HAS_CUSTOM_ICON, 240, 160, frag, rsrc, (uint32_t)len, (uint32_t)rsrc_len };
 	return 0;
 }
 

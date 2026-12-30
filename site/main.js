@@ -16,29 +16,4 @@
       if (e.target !== button) toggle();
     });
   }
-
-  // Copy buttons on code blocks
-  if (navigator.clipboard) {
-    for (const pre of document.querySelectorAll('pre.code')) {
-      const wrap = document.createElement('div');
-      wrap.className = 'codeblock';
-      pre.replaceWith(wrap);
-      wrap.append(pre);
-
-      const button = document.createElement('button');
-      button.type = 'button';
-      button.className = 'button small copy';
-      button.textContent = 'Copy';
-      button.addEventListener('click', async () => {
-        try {
-          await navigator.clipboard.writeText(pre.innerText.trimEnd());
-          button.textContent = 'Copied';
-        } catch {
-          button.textContent = 'Failed';
-        }
-        setTimeout(() => { button.textContent = 'Copy'; }, 1500);
-      });
-      wrap.append(button);
-    }
-  }
 })();

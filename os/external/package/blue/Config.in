@@ -6,7 +6,7 @@ config BR2_PACKAGE_BLUE
 	select BR2_PACKAGE_SLIRP
 	select BR2_PACKAGE_LIBUSB
 	help
-	  Blue: a Mac OS 8, 9 and Pippin runtime. SDL2, libslirp,
+	  Blue: a Mac OS 7.1 - 9 & Pippin runtime. SDL2, libslirp,
 	  libusb and EGL are loaded as it runs.
 
 	  https://blue.tx.au/

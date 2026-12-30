@@ -6,8 +6,8 @@ document describes the design: what runs where, how Mac OS is started,
 what the kernel does, and the machine Mac OS sees. Other documents go
 further into parts of it:
 
-- [bring-up.md](bring-up.md): how Mac OS 8.5, 9.0, 9.1 and 9.2.2 were made
-  to start up, step by step;
+- [bring-up.md](bring-up.md): how Blue starts Mac OS 8.5 through 9.2.2
+  and the earlier systems tested in Old World Mode;
 - [devices.md](devices.md): the iMac's devices and Blue's drivers;
 - [drives.md](drives.md) and [shared-folder.md](shared-folder.md): disks,
   CDs, floppies and the shared folder;
@@ -19,8 +19,8 @@ further into parts of it:
 
 On a real Power Mac only the NanoKernel runs in supervisor mode; the 68k
 emulator, the Toolbox, applications and drivers all run in PowerPC user mode
-and reach the kernel through a small interface. Blue keeps all of that Apple
-code unmodified and supplies the rest natively:
+and reach the kernel through a small interface. Blue implements that
+interface natively:
 
 ```
 68k apps, 68k Toolbox code    → Apple's own 68k emulator (from the ROM, unchanged)
@@ -38,15 +38,20 @@ macOS and Linux hosts, AArch64 and x86-64
   (6.1f9, in parcels), MacOS9Lives 9.2.2's (10.2f1, in parcels, 0x45F6),
   and `MOS.rom`, a 1.x file (0x44F1, compatible with
   `iMac,1 PowerMac1,1 PowerBook1,1`; the family SheepShaver uses).
-- **OS:** Mac OS 8.5 to 9.2.2. The first target was the retail Mac OS 8.5
+- **Standard startup:** Mac OS 8.5 to 9.2.2. The first target was the retail Mac OS 8.5
   CD (`85.iso`), which boots with the ROM file it carries itself (1.1.x, no `<COMPATIBLE>` list) or with `MOS.rom`.
+- **[Old World Mode](bring-up.md#old-world-mode):** experimental support
+  for System 7.1 to Mac OS 8.1. The machine remains an `iMac,1`. We tested
+  System 7.1.2, System 7.5.3 and retail Mac OS 8.1 with a user-supplied
+  patched New World Mac OS ROM 1.7.1 and the NanoKernel v1 interface.
 - **Machine identity:** the original iMac (`iMac,1`): its device tree,
   devices and drivers, as the universal info tables Blue builds describe
   it. Retail 8.5 predates the Power Mac G3 (Blue and White), so the iMac
   covers the whole range from 8.5 on.
-- **OS ladder:** 8.5 → 8.6 → 9.0.4 on the NanoKernel v1 interface, then the
-  v2 interface for 9.1 and 9.2.2 (both CDs start up to the Finder, and install; see
-  [bring-up.md](bring-up.md)). 9.2.2 is MacOS9Lives' CD; Apple's own 9.2
+- **Kernel interface:** 8.5 and 8.6 use NanoKernel 1. Mac OS 9.0 and 9.0.4
+  can use either interface, depending on the ROM. Their own ROMs, like
+  9.1's and 9.2.2's, use NanoKernel 2 (see [bring-up.md](bring-up.md#mac-os-9)).
+  9.2.2 is MacOS9Lives' CD; Apple's own 9.2
   and 9.2.2 CDs haven't been tried.
 
 ## Starting Mac OS: the loader
@@ -59,7 +64,7 @@ how the Startup Disk control panel chooses it, is in
 - `blue rom` decodes NewWorld bootinfo files and raw 4 MB ROMs, verifies the
   checksum, extracts the Toolbox image and Trampoline, and decodes the
   NanoKernel ConfigInfo (memory map, low-memory init list).
-- `blue boot` takes the Mac OS ROM file from the startup disk (see
+- `blue boot` normally takes the Mac OS ROM file from the startup disk (see
   [bring-up.md](bring-up.md#the-startup-disk-and-its-rom-file);
   `src/hfsread.c`: the blessed System Folder is word 0 of the volume's
   Finder info, its files follow its thread record in the catalog B-tree, and
@@ -68,6 +73,11 @@ how the Startup Disk control panel chooses it, is in
   Trampoline would (hardware info record, universal tables, interrupt vector
   tables, device tree), fills in the kernel's info records and starts Apple's
   68k emulator from the ROM.
+- `blue boot --old-world` requires `--rom` or a ROM selected in the
+  machine's settings. `src/oldworld.c` reads the System version, checks
+  whether an enabler is needed and prepares a private HFS volume for
+  systems that need changes. The [launcher](window.md#the-launcher) and
+  command line both check the startup system before boot.
 
 ## The processor
 
@@ -88,8 +98,8 @@ interpreter's results: see [jit.md](jit.md).
 
 Blue's kernel takes the kernel calls, exceptions and interrupts that the
 NanoKernel would, for both versions of its interface: NanoKernel 1's for
-Mac OS 8.5 to 9.0.4, and NanoKernel 2's, with Multiprocessing Services and
-its tasks, for 9.1 and later (`src/mp.c`; see
+earlier ROMs, and NanoKernel 2's, with Multiprocessing Services and
+its tasks, for ROMs with parcels (`src/mp.c`; see
 [bring-up.md](bring-up.md#mac-os-91-from-its-cd)).
 
 - Native kernel calls: `ReturnFromException` (all verdicts), `RunAlternateContext`,
@@ -146,10 +156,10 @@ place](jit.md#kernel-calls-in-place)).
 
 ### Multiprocessing Services
 
-For ROM files with parcels (9.1 and later: `m->mp_kernel`), the kernel is
+For ROM files with parcels (`m->mp_kernel`), the kernel is
 a NanoKernel 2, with Multiprocessing Services built in, running Mac OS as
 one task (the "blue task") among others it schedules. Everything it does
-is behind `mp_kernel`, so 8.5 to 9.0.4 see NanoKernel 1 as before.
+is behind `mp_kernel`, so earlier ROMs see NanoKernel 1 as before.
 `src/mp.c` holds its objects (`struct mp`): IDs as NanoKernel 2 makes them
 (the slot << 16 | the slot's use count; the blue process is the first, 1,
 which the ROM checks), the blue process, task, page queue and address
@@ -160,7 +170,7 @@ naming it. They are: tasks (7-10, 126), queues (15-18, 39), semaphores
 (20-23), critical regions (25-28), event groups (49-52, and 54, which
 marks one to raise a 68k software interrupt when set), notifications
 (64-67, 128), task queries (11, 12, 14, 56, 59, 63), `MPYieldWithHint`
-(13), `MPGetNextID` (37), areas (77, 80: one for each startup region and
+(13), `MPGetNextID` (37), `MPGetNextTaskID` (38), areas (77, 80: one for each startup region and
 Mac OS's RAM; 78 their records, 93 and 94 page ages), the page ager's (82,
 100), timers (30, 31, 32, 40, 41), delays (33, and 55), processes (3-6,
 99, 116), processors and their scheduling (44, 45, 62, 132), the CPU
@@ -273,7 +283,8 @@ What the Trampoline replacement (`src/bootinfo.c`) tells the ROM:
   take it to be (their AbsoluteTime is converted with Gestalt's bus clock;
   with a 66 MHz bus, their Microseconds ran 0.6% fast).
 - Grackle PCI host bridge; on it the display (device 1, framebuffer at
-  `0x82000000`), up to four disks (devices 2-5; a shared folder is one),
+  `0x82000000`), up to eight disks or CD-ROM drives (devices 2-5 and 8-11;
+  a shared folder and a temporary startup floppy each take one slot),
   the USB controller (device 6, registers at `0x81000000`), the floppy
   drive if there's one (device 7, `blue,floppy`) and Mac I/O
   (device 16) at `0x81080000`:

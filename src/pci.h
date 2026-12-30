@@ -20,7 +20,7 @@
 #define PCI_CONFIG_ADDR 0xFEC00000u
 #define PCI_CONFIG_DATA 0xFEE00000u
 #define PCI_CONFIG_SIZE 0x1000u         /* (each register's page) */
-#define PCI_MAX_FUNCTIONS 12
+#define PCI_MAX_FUNCTIONS 16
 
 struct pci_function {
 	uint8_t devfn;

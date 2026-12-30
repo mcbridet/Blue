@@ -814,6 +814,10 @@ static void entries(struct gen *g, size_t at[E_COUNT])
 	emit(g, LI(30, 0));                     /* (bytes deleted) */
 	emit(g, LI(29, USER_CANCELED_ERR));     /* (the result) */
 	emit(g, LI(28, 0));                     /* (the file's space) */
+	/* System 7 without Appearance Manager can't confirm a deletion. */
+	emit(g, LWZ(0, (int32_t)g->layout->import[PIPPIN_STANDARD_ALERT], 2));
+	emit(g, CMPWI(0, 0));
+	branch(g, BEQ, L_DF_STORE);
 	branch(g, BL, L_DEFAULT_DIR);
 	emit(g, LI(3, 0));
 	emit(g, LI(4, -1));                     /* (any type) */
@@ -954,6 +958,7 @@ size_t pippin_build(uint8_t *out, size_t size, struct ndrv_layout *layout)
 		.hostcall = HOSTCALL_TOOLS_PIPPIN,
 		.imports = pippin_imports,
 		.import_count = PIPPIN_IMPORTS,
+		.weak_imports = UINT64_C(1) << PIPPIN_STANDARD_ALERT,
 		.extra = extra,
 		.extra_len = sizeof extra,
 	};

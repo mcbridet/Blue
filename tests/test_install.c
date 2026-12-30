@@ -98,7 +98,7 @@ static int temp_file(char *path, size_t len)
 }
 
 static struct hfs_file tools[TOOLS_FILES];
-static uint8_t older[8192];                     /* an older Enhancements: the same, but for a byte */
+static uint8_t older[4096];                     /* an older Enhancements: the same, but for a byte */
 static const uint8_t apple_pef[24] = "Joy!peffpwpc\0\0\0\1";
 
 /* Blue's libraries (OpenGL's, the Pippin's and the InputSprocket driver), current, in a folder: appended to items
@@ -167,7 +167,7 @@ static void test_check(void)
 	CHECK_EQ(ck.tool[TOOLS_GL_LIBRARY].state, INSTALL_MISSING);
 
 	/* current, under other names */
-	struct item both[16] = { folders[0], folders[1], tool_item(TOOLS_ENHANCEMENTS, EXTENSIONS, 50, "Helper", false),
+	struct item both[12] = { folders[0], folders[1], tool_item(TOOLS_ENHANCEMENTS, EXTENSIONS, 50, "Helper", false),
 				 tool_item(TOOLS_3D_ENGINE, EXTENSIONS, 51, "3D", false) };
 	CHECK_EQ(check(both, with_libs(both, 4, EXTENSIONS, 70), &ck), 0);
 	CHECK_EQ(ck.tool[TOOLS_GL_LIBRARY].state, INSTALL_CURRENT);
@@ -264,7 +264,7 @@ static void test_offer(void)
 	install_begin(&in, volume_path, 0, false);
 	CHECK_EQ(in.phase, INSTALL_OFF);
 
-	struct item both[16] = { folders[0], tool_item(TOOLS_ENHANCEMENTS, EXTENSIONS, 50, NULL, false),
+	struct item both[12] = { folders[0], tool_item(TOOLS_ENHANCEMENTS, EXTENSIONS, 50, NULL, false),
 				 tool_item(TOOLS_3D_ENGINE, EXTENSIONS, 51, NULL, false) };
 	unsigned n = with_libs(both, 3, EXTENSIONS, 70);
 	write_volume(both, n, 0);
@@ -279,7 +279,7 @@ static void test_offer(void)
 
 	/* Mac OS 9: Apple's OpenGL goes when Blue's comes; Blue's beside Apple's; Apple's back */
 	struct item folders9[] = { folder(SYSTEM, EXTENSIONS, "Extensions"), folder(SYSTEM, DISABLED, "Extensions (Disabled)") };
-	struct item nine[16] = { folders9[0], folders9[1] };
+	struct item nine[12] = { folders9[0], folders9[1] };
 	write_volume(nine, with_apple(nine, 2, EXTENSIONS, 80), 0);
 	install_begin(&in, volume_path, 0, false);
 	CHECK(strstr(in.question, "aren't installed on \"Test\"") != NULL);
@@ -294,8 +294,7 @@ static void test_offer(void)
 	CHECK(strstr(in.question, "move Apple's to \"Extensions (Disabled)\"?") != NULL);
 	nine[4] = tool_item(TOOLS_PIPPIN, EXTENSIONS, 75, NULL, false);
 	nine[5] = tool_item(TOOLS_ISP, EXTENSIONS, 76, NULL, false);
-	nine[6] = tool_item(TOOLS_HOSTWIN, EXTENSIONS, 77, NULL, false);
-	write_volume(nine, with_apple(nine, 7, DISABLED, 80), 0);
+	write_volume(nine, with_apple(nine, 6, DISABLED, 80), 0);
 	install_begin(&in, volume_path, 0, false);
 	CHECK_EQ(in.phase, INSTALL_WAIT_FINDER);
 	CHECK(strcmp(in.yes, "Put Back and Restart") == 0);
@@ -966,16 +965,15 @@ static void test_installer_apple(void)
 	run_installer(&in);
 	for (unsigned t = 0; t < TOOLS_FILES; t++)
 		CHECK(same_as(find(EXTENSIONS, tools[t].name), t));
-	CHECK(strcmp(in.news, "installed 8 guest tools in \"Extensions\"; put the printer \"Blue Printer\" on the Desktop (choose Set Default Printer in the Printing menu to use it). Mac OS is restarting.") == 0);
+	CHECK(strcmp(in.news, "installed 7 guest tools in \"Extensions\"; put the printer \"Blue Printer\" on the Desktop (choose Set Default Printer in the Printing menu to use it). Mac OS is restarting.") == 0);
 	h.running = true;
 
-	struct item items[16] = { folder(SYSTEM, EXTENSIONS, "Extensions"),
+	struct item items[12] = { folder(SYSTEM, EXTENSIONS, "Extensions"),
 				  tool_item(TOOLS_ENHANCEMENTS, EXTENSIONS, 50, NULL, false),
 				  tool_item(TOOLS_3D_ENGINE, EXTENSIONS, 51, NULL, false),
 				  tool_item(TOOLS_PIPPIN, EXTENSIONS, 52, NULL, false),
-				  tool_item(TOOLS_ISP, EXTENSIONS, 53, NULL, false),
-				  tool_item(TOOLS_HOSTWIN, EXTENSIONS, 54, NULL, false) };
-	write_volume(items, with_apple(items, 6, EXTENSIONS, 80), 0);
+				  tool_item(TOOLS_ISP, EXTENSIONS, 53, NULL, false) };
+	write_volume(items, with_apple(items, 5, EXTENSIONS, 80), 0);
 	memset(&fs, 0, sizeof fs);
 	fs.next_id = 100;
 	for (unsigned k = 0; k < 3; k++)
@@ -1002,8 +1000,7 @@ static void test_installer_apple(void)
 	items[3] = tool_item(TOOLS_3D_ENGINE, EXTENSIONS, 51, NULL, false);
 	items[4] = tool_item(TOOLS_PIPPIN, EXTENSIONS, 52, NULL, false);
 	items[5] = tool_item(TOOLS_ISP, EXTENSIONS, 53, NULL, false);
-	items[6] = tool_item(TOOLS_HOSTWIN, EXTENSIONS, 54, NULL, false);
-	write_volume(items, with_apple(items, 7, DISABLED, 80), 0);
+	write_volume(items, with_apple(items, 6, DISABLED, 80), 0);
 	install_begin(&in, volume_path, 0, false);
 	install_answer(&in, INSTALL_YES, &h);
 	CHECK(idle_until_diverted(&in, &h, &tb));
@@ -1015,7 +1012,7 @@ static void test_installer_apple(void)
 	CHECK_EQ(fs.restarts, 2);
 	/* ... after which Blue's aren't offered again, in this run */
 	CHECK(in.check.apple_kept);
-	write_volume(items, with_apple(items, 7, EXTENSIONS, 80), 0);
+	write_volume(items, with_apple(items, 6, EXTENSIONS, 80), 0);
 	install_begin(&in, volume_path, 0, false);
 	CHECK_EQ(in.phase, INSTALL_OFF);
 	in.check.apple_kept = false;            /* (another run) */
@@ -1153,6 +1150,139 @@ static void test_installer_printer(void)
 			      "the disk is full.") != NULL);
 }
 
+static void test_early(void)
+{
+	static struct install in;
+	struct helper h = { 0 };
+	struct item items[9] = { folder(SYSTEM, EXTENSIONS, "Extensions"),
+				 folder(SYSTEM, DISABLED, "Extensions (Disabled)") };
+	unsigned n = with_apple(items, 2, DISABLED, 80);
+	write_volume(items, n, 0);
+	install_begin_early(&in, volume_path, true, 0x712);
+	CHECK(!in.checked && install_unofferable(&in));
+	install_begin_early(&in, volume_path, false, 0x711);
+	CHECK(strstr(in.question, "Install Blue Enhancements and Blue Game Controllers") && !strstr(in.question, "Pippin"));
+	install_begin_early(&in, volume_path, false, 0x712);
+	CHECK(strstr(in.question, "Blue 3D Engine") && !strstr(in.question, "Pippin") && !strstr(in.question, "OpenGL"));
+	install_begin_early(&in, volume_path, false, 0x760);
+	CHECK(!strstr(in.question, "resizes") && strstr(in.question, "Blue Pippin Library"));
+	install_begin_early(&in, volume_path, false, 0x753);
+	CHECK(in.phase == INSTALL_WAIT_FINDER && in.check.apple_restore);
+	CHECK(strstr(in.question, "Install Blue Enhancements, Blue 3D Engine, Blue Pippin Library and Blue Game Controllers") &&
+	      !strstr(in.question, "OpenGL") && strstr(in.question, "resizes"));
+	memset(&fs, 0, sizeof fs);
+	fs.next_id = 100;
+	for (unsigned i = 2; i < n; i++)
+		add_file(DISABLED, items[i].name, items[i].id, NULL);
+	mem_w32(&mem, TRAP_ENTRY, ROUTINE);
+	install_answer(&in, INSTALL_YES, &h);
+	/* Finder idles during the desktop rebuild, even past the usual timeout. */
+	struct install_idle w = { &mem, &h, true, HZ, HZ, 0, DRIVE, IDLE_TRAP };
+	/* A shutdown warning can sit in front of Finder without any disk activity. */
+	mem_w32(&mem, 0x09D6, 0x30000);
+	mem_w16(&mem, 0x30000 + 108, 2);
+	mem_w8(&mem, 0x30000 + 110, 1);
+	for (unsigned i = 0; i < 100; i++, w.tb += HZ / 20)
+		CHECK(!install_idle(&in, &w));
+	CHECK_EQ(in.phase, INSTALL_WAIT_FINDER);
+	mem_w32(&mem, 0x09D6, 0);
+	for (unsigned i = 0; i < 360; i++, w.tb += HZ / 20) {
+		if (!(i % 30))
+			w.disk_bytes += 512;
+		CHECK(!install_idle(&in, &w));
+	}
+	CHECK_EQ(in.phase, INSTALL_WAIT_FINDER);
+	CHECK(idle_until_diverted(&in, &h, &w.tb));
+	run_installer(&in);
+	CHECK(same_as(find(EXTENSIONS, "Blue Enhancements"), TOOLS_ENHANCEMENTS));
+	CHECK(same_as(find(EXTENSIONS, "Blue Pippin Library"), TOOLS_PIPPIN));
+	CHECK(same_as(find(EXTENSIONS, "Blue Game Controllers"), TOOLS_ISP));
+	CHECK(same_as(find(EXTENSIONS, "Blue 3D Engine"), TOOLS_3D_ENGINE));
+	for (unsigned t = TOOLS_GL_FIRST; t < TOOLS_GL_FIRST + TOOLS_GL_FILES; t++)
+		CHECK(!find(EXTENSIONS, tools[t].name));
+	for (unsigned i = 2; i < n; i++)
+		CHECK(find(DISABLED, items[i].name));
+	CHECK(!in.printer_started && !find(DESKTOP, INSTALL_PRINTER_NAME));
+	CHECK(in.restarting && fs.flushes == 1 && fs.restarts == 1);
+	CHECK(!strcmp(in.news, "installed 4 guest tools in \"Extensions\". Mac OS is restarting."));
+
+	/* The retail 8.1 LaserWriter and spooler support an LPR desktop
+	 * printer. Neither System 7 nor a disabled spooler qualifies. */
+	items[n] = (struct item){ EXTENSIONS, 91, "LaserWriter 8", false, FOURCC('P', 'R', 'E', 'R'),
+				  FOURCC('v', 'g', 'r', 'd'), NULL, NULL, 0, 0 };
+	items[n+1] = (struct item){ DISABLED, 92, "Desktop Printer Spooler", false, FOURCC('a', 'p', 'p', 'e'),
+				    FOURCC('d', 't', 'p', 's'), NULL, NULL, 0, 0 };
+	write_volume(items, n + 2, 0);
+	install_begin_early(&in, volume_path, false, 0x810);
+	CHECK(in.check.laserwriter && !in.check.spooler && !strstr(in.question, INSTALL_PRINTER_NAME));
+	items[n+1].parent = EXTENSIONS;
+	write_volume(items, n + 2, 0);
+	install_begin_early(&in, volume_path, false, 0x753);
+	CHECK(!strstr(in.question, INSTALL_PRINTER_NAME));
+	install_begin_early(&in, volume_path, false, 0x810);
+	CHECK(strstr(in.question, INSTALL_PRINTER_NAME));
+	memset(&fs, 0, sizeof fs);
+	fs.next_id = 100;
+	install_answer(&in, INSTALL_YES, &h);
+	CHECK(idle_until_diverted(&in, &h, &w.tb));
+	run_installer(&in);
+	CHECK(in.printer_done && find(DESKTOP, INSTALL_PRINTER_NAME) && in.restarting);
+	CHECK(same_as(find(EXTENSIONS, "Blue Pippin Library"), TOOLS_PIPPIN));
+	CHECK(same_as(find(EXTENSIONS, "Blue 3D Engine"), TOOLS_3D_ENGINE) && !find(EXTENSIONS, "OpenGLLibrary"));
+
+	/* Existing Old World installations already have Enhancements. */
+	items[n] = tool_item(TOOLS_ENHANCEMENTS, EXTENSIONS, 90, NULL, false);
+	write_volume(items, n + 1, 0);
+	install_begin_early(&in, volume_path, false, 0x712);
+	CHECK(in.phase == INSTALL_WAIT_FINDER && strstr(in.question, "Install Blue 3D Engine and Blue Game Controllers on") &&
+	      !strstr(in.question, "Pippin"));
+	items[n+1] = tool_item(TOOLS_ISP, EXTENSIONS, 91, NULL, false);
+	write_volume(items, n + 2, 0);
+	install_begin_early(&in, volume_path, false, 0x712);
+	CHECK(in.phase == INSTALL_WAIT_FINDER && strstr(in.question, "Install Blue 3D Engine on"));
+	items[n+2] = tool_item(TOOLS_3D_ENGINE, EXTENSIONS, 92, NULL, false);
+	write_volume(items, n + 3, 0);
+	install_begin_early(&in, volume_path, false, 0x752);
+	CHECK(in.checked && in.phase == INSTALL_OFF);
+	install_begin_early(&in, volume_path, false, 0x753);
+	CHECK(in.phase == INSTALL_WAIT_FINDER && strstr(in.question, "Install Blue Pippin Library") &&
+	      !strstr(in.question, "Enhancements"));
+	items[n+3] = tool_item(TOOLS_PIPPIN, EXTENSIONS, 93, NULL, false);
+	write_volume(items, n + 4, 0);
+	install_begin_early(&in, volume_path, false, 0x753);
+	CHECK(in.checked && in.phase == INSTALL_OFF && !install_needed(&in.check));
+	items[n+3].rsrc_len--;
+	write_volume(items, n + 4, 0);
+	install_begin_early(&in, volume_path, false, 0x810);
+	CHECK(in.phase == INSTALL_WAIT_FINDER && strstr(in.question, "Update Blue Pippin Library") &&
+	      !strcmp(in.yes, "Update and Restart"));
+
+	/* Older File Managers fill the system area of a resource fork at creation. */
+	uint8_t *rsrc = malloc(items[n].rsrc_len);
+	CHECK(rsrc && items[n].rsrc_len > 128);
+	if (rsrc && items[n].rsrc_len > 128) {
+		memcpy(rsrc, items[n].rsrc, items[n].rsrc_len);
+		items[n].rsrc = rsrc;
+		memset(rsrc + 16, 0x5a, 112);
+		write_volume(items, n + 3, 0);
+		install_begin_early(&in, volume_path, false, 0x712);
+		CHECK(in.checked && in.phase == INSTALL_OFF && !install_needed(&in.check));
+		CHECK_EQ(in.check.tool[TOOLS_ENHANCEMENTS].state, INSTALL_CURRENT);
+		CHECK(install_unofferable(&in));
+		const unsigned offsets[] = { 15, 128, items[n].rsrc_len - 1 };
+		for (unsigned k = 0; k < sizeof offsets / sizeof offsets[0]; k++) {
+			unsigned offset = offsets[k];
+			rsrc[offset] ^= 1;
+			write_volume(items, n + 1, 0);
+			install_begin_early(&in, volume_path, false, 0x810);
+			CHECK_EQ(in.check.tool[TOOLS_ENHANCEMENTS].state, INSTALL_DIFFERS);
+			CHECK(strstr(in.question, "Update Blue Enhancements") && strstr(in.question, "resizes"));
+			rsrc[offset] ^= 1;
+		}
+	}
+	free(rsrc);
+}
+
 static void test_never(void)
 {
 	static struct install in;
@@ -1179,6 +1309,10 @@ static void test_never(void)
 				 { PREFS, 30, "Blue Preferences", false, FOURCC('p', 'r', 'e', 'f'),
 				   FOURCC('s', 'y', 'H', 'p'), (const uint8_t *)text, NULL, (uint32_t)len, 0 } };
 	write_volume(items, 3, 0);
+	install_begin_early(&in, volume_path, false, 0x753);
+	CHECK(in.checked && in.check.never && in.phase == INSTALL_OFF);
+	install_offer(&in);
+	CHECK(in.ask && strstr(in.question, "Install Blue Enhancements"));
 	install_begin(&in, volume_path, 0, false);
 	CHECK(in.check.prefs_found && in.check.never);
 	CHECK_EQ(in.check.prefs_dir, PREFS);
@@ -1272,6 +1406,7 @@ void test_install(void)
 	test_installer_busy();
 	test_installer_apple();
 	test_installer_printer();
+	test_early();
 	test_never();
 	fflush(stdout);
 	if (out >= 0)

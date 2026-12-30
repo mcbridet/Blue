@@ -75,9 +75,6 @@ static struct {
 	void (*XShapeCombineRectangles)(void *, unsigned long, int, int, int, const x11_rect *, int, int, int);
 	void (*XShapeCombineMask)(void *, unsigned long, int, int, int, unsigned long, int);
 	int (*XFlush)(void *);
-	unsigned long (*XDefaultRootWindow)(void *);
-	unsigned long (*XInternAtom)(void *, const char *, int);
-	int (*XSendEvent)(void *, unsigned long, int, long, void *);
 
 	/* Wayland */
 	void *lib_wl;
@@ -151,9 +148,6 @@ static bool probe_x11(const struct sdl_wm_info *wm)
 	*(void **)&host.XShapeCombineRectangles = dlsym(host.lib_xext, "XShapeCombineRectangles");
 	*(void **)&host.XShapeCombineMask = dlsym(host.lib_xext, "XShapeCombineMask");
 	*(void **)&host.XFlush = dlsym(host.lib_x11, "XFlush");
-	*(void **)&host.XDefaultRootWindow = dlsym(host.lib_x11, "XDefaultRootWindow");
-	*(void **)&host.XInternAtom = dlsym(host.lib_x11, "XInternAtom");
-	*(void **)&host.XSendEvent = dlsym(host.lib_x11, "XSendEvent");
 	if (!host.XShapeQueryExtension || !host.XShapeQueryVersion ||
 	    !host.XShapeCombineRectangles || !host.XShapeCombineMask || !host.XFlush)
 		return false;
@@ -408,41 +402,6 @@ void seamless_host_refresh(void *sdl_lib, void *sdl_window)
 		host.wl_proxy_marshal(host.wl_surface, WL_SURFACE_SET_OPAQUE_REGION, (void *)NULL);
 }
 
-void seamless_host_set_above(void *sdl_lib, void *sdl_window, bool above)
-{
-	enum backend_kind k = probe(sdl_lib, sdl_window);
-	if (k != BACKEND_X11 || !host.XDefaultRootWindow || !host.XInternAtom || !host.XSendEvent || !host.XFlush)
-		return;
-	unsigned long root = host.XDefaultRootWindow(host.x_display);
-	unsigned long a_state = host.XInternAtom(host.x_display, "_NET_WM_STATE", 0);
-	unsigned long a_above = host.XInternAtom(host.x_display, "_NET_WM_STATE_ABOVE", 0);
-	struct {
-		int type;
-		unsigned long serial;
-		int send_event;
-		void *display;
-		unsigned long window;
-		unsigned long message_type;
-		int format;
-		union {
-			char b[20];
-			short s[10];
-			long l[5];
-		} data;
-		char pad[64];
-	} msg;
-	memset(&msg, 0, sizeof msg);
-	msg.type = 33;                  /* ClientMessage */
-	msg.window = host.x_window;
-	msg.message_type = a_state;
-	msg.format = 32;
-	msg.data.l[0] = above ? 1 : 0;  /* _NET_WM_STATE_ADD / _NET_WM_STATE_REMOVE */
-	msg.data.l[1] = (long)a_above;
-	msg.data.l[3] = 2;              /* source indication: pager/tool */
-	host.XSendEvent(host.x_display, root, 0, (1L << 20) | (1L << 19), &msg);
-	host.XFlush(host.x_display);
-}
-
 bool seamless_host_pointer_inside(void)
 {
 	return true;
@@ -514,13 +473,6 @@ void seamless_host_refresh(void *sdl_lib, void *sdl_window)
 {
 	(void)sdl_lib;
 	(void)sdl_window;
-}
-
-void seamless_host_set_above(void *sdl_lib, void *sdl_window, bool above)
-{
-	(void)sdl_lib;
-	(void)sdl_window;
-	(void)above;
 }
 
 bool seamless_host_pointer_inside(void)

@@ -13,9 +13,10 @@
 #include <stddef.h>
 
 #include "disk.h"
+#include "drive_slots.h"
 #include "ui.h"
 
-#define DRIVES_MAX_CDS 4
+#define DRIVES_MAX_CDS DRIVE_SLOTS
 
 struct share;
 

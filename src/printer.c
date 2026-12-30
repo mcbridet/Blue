@@ -236,6 +236,20 @@ static void sink_abort(void *ctx)
 	drop_temps(p);
 }
 
+static void submit(struct printer *p, struct printer_job *j, const char *source)
+{
+	p->count++;
+	if (!p->quiet)
+		printf("printer: \"%s\" from %s: %llu bytes of PostScript, kept as %s\n", j->title, source,
+		       (unsigned long long)j->bytes, j->ps);
+	convert(p, j);
+	if (j->state == PJOB_RECEIVED && !p->quiet)
+		printf("printer: %s\n", j->why);
+	if (j->state == PJOB_RECEIVED || j->state == PJOB_FAILED)
+		tell(p, j);
+	update_status(p);
+}
+
 static void sink_job(void *ctx, const struct lpr_job *lj)
 {
 	struct printer *p = ctx;
@@ -251,18 +265,9 @@ static void sink_job(void *ctx, const struct lpr_job *lj)
 			unlink(p->files[k]);
 			continue;
 		}
-		p->count++;
-		if (!p->quiet)
-			printf("printer: \"%s\" from %s: %llu bytes of PostScript, kept as %s\n", title, lj->host[0] ? lj->host : "the Mac",
-			       (unsigned long long)j->bytes, j->ps);
-		convert(p, j);
-		if (j->state == PJOB_RECEIVED && !p->quiet)
-			printf("printer: %s\n", j->why);
-		if (j->state == PJOB_RECEIVED || j->state == PJOB_FAILED)
-			tell(p, j);
+		submit(p, j, lj->host[0] ? lj->host : "the Mac");
 	}
 	p->nfiles = 0;
-	update_status(p);
 }
 
 /* ---- the printer ---- */
@@ -401,7 +406,7 @@ void printer_converter_about(char *out, size_t size)
 	say(out, size, "Ghostscript %s: %s", version[0] ? version : "(version unknown)", gs);
 }
 
-bool printer_start(struct printer *p, struct net *net, const char *folder, char *err, size_t size)
+static bool prepare_folder(struct printer *p, const char *folder, char *err, size_t size)
 {
 	struct stat st;
 	if (!folder || !folder[0] || strlen(folder) >= sizeof p->folder) {
@@ -433,6 +438,13 @@ bool printer_start(struct printer *p, struct net *net, const char *folder, char 
 		if (getenv("BLUE_GHOSTSCRIPT") && getenv("BLUE_GHOSTSCRIPT")[0])
 			fprintf(stderr, "printer: BLUE_GHOSTSCRIPT names %s, which isn't a program\n", getenv("BLUE_GHOSTSCRIPT"));
 	}
+	return true;
+}
+
+bool printer_start(struct printer *p, struct net *net, const char *folder, char *err, size_t size)
+{
+	if (!prepare_folder(p, folder, err, size))
+		return false;
 	p->net = net;
 	bind_sink(p);                                   /* (to this struct: a restart has copied it) */
 	if (!net_service_add(net, &(struct net_service){ PRINTER_ADDRESS, PRINTER_PORT, printer_receive, p }, err, size))
@@ -440,6 +452,46 @@ bool printer_start(struct printer *p, struct net *net, const char *folder, char 
 	p->on = true;
 	update_status(p);
 	return true;
+}
+
+bool printer_imagewriter(struct printer *p, const struct imagewriter *iw)
+{
+	char folder[PRINTER_PATH], err[300];
+	const char *why = NULL;
+	struct printer_job *slot = &p->job[p->count % PRINTER_JOBS];
+	if (slot->state == PJOB_CONVERTING)
+		why = "The print queue is full. Try again when the other jobs finish.";
+	if (!why && !p->folder[0]) {
+		printer_default_folder(folder, sizeof folder);
+		if (!prepare_folder(p, folder, err, sizeof err))
+			why = err;
+	}
+	if (!why) {
+		struct printer_job job = { .title = "ImageWriter" };
+		job_path(p, job.ps, sizeof job.ps, job.title, 1);
+		FILE *f = fopen(job.ps, "wbx");
+		if (!f) {
+			say(err, sizeof err, "Can't save the ImageWriter job: %s.", strerror(errno));
+			why = err;
+		} else {
+			why = imagewriter_render(iw, f);
+			long bytes = ftell(f);
+			if ((fclose(f) || bytes < 0) && !why)
+				why = "Can't write the ImageWriter job.";
+			if (!why) {
+				job.bytes = (uint64_t)bytes;
+				*slot = job;
+				submit(p, slot, "the serial port");
+				return true;
+			}
+			unlink(job.ps);
+		}
+	}
+	if (!p->quiet)
+		fprintf(stderr, "printer: %s\n", why);
+	if (p->notify)
+		p->notify(p->notify_ctx, why);
+	return false;
 }
 
 /* BLUE_LOG_NET=1 says when the guest's bytes came (a burst after a silence of half a second) and what Blue answered */

@@ -1,12 +1,14 @@
-# Bringing up Mac OS 8.5 to 9.2.2
+# Bringing up System 7 through Mac OS 9
 
-How each version of Mac OS was made to start up on Blue's kernel, in the
-order it happened: Mac OS 8.5 and 8.6 on the NanoKernel 1 interface, then
-9.0, then 9.1 and 9.2.2 on NanoKernel 2's. It was the Status section of
+The original notes follow the order in which the systems first started
+on Blue's kernel: Mac OS 8.5 and 8.6 on the NanoKernel 1 interface, then
+9.0, then 9.1 and 9.2.2 on NanoKernel 2's. They were the Status section of
 Blue's README until November 2026, and is kept here as it was written:
 "now" means then. How to install and start Mac OS today is in the
 [README's Quick start](../README.md#quick-start); what Blue emulates is in
 [architecture.md](architecture.md) and [devices.md](devices.md).
+The [Old World Mode notes](#old-world-mode) cover the later work on
+System 7.1.2, System 7.5.3 and Mac OS 8.1.
 
 ## Mac OS 8.5
 
@@ -74,7 +76,7 @@ rom: "MacOS9Lives:System Folder:Mac OS ROM" from hd922.img (Mac OS ROM 10.2f1, 2
 
 If that disk isn't attached (or has no ROM file there now), Blue starts up
 from the first drive as before, and says why; `--rom FILE` overrides it.
-For this, a ROM file with parcels (9.1 and later) gets Open Firmware's
+For this, a ROM file with parcels gets Open Firmware's
 settings in the device tree (`/options` with `boot-device`, `/openprom`
 with `supports-bootinfo`, without which StartLib doesn't set it) and their
 NVRAM partition (`common`, which Blue makes in NVRAM's first 2 KB the first
@@ -122,8 +124,8 @@ too, startup stopped there with a bus error.
 
 ## Mac OS 9
 
-Mac OS 9.0 installs and boots too, on the same ROM file and NanoKernel
-interface. The "Mac OS 9" volume of Apple's 9.0.4 CD (9.0, with the 9.0.4
+Mac OS 9.0 also boots with the older `MOS.rom`. The "Mac OS 9" volume
+of Apple's 9.0.4 CD (9.0, with the 9.0.4
 update alongside) starts up from the CD; its installer puts 9.0 on an empty
 disk image in under a minute in real time, and the installed system starts
 up to the Setup Assistant.
@@ -147,12 +149,21 @@ its name is unique (NBP lookups). Two things were in the way of those
   globals, passes a pointer into them to a call that allocates memory, which
   can move them, and afterwards writes through that pointer. With some
   layouts of the system heap that corrupts its free list, and startup
-  stopped with an address error or hung (with the USB controller, every
-  time). On Mac OS 9.0.x (the startup disk's System file says which) the
-  sound node says the chip has output hardware only (`hardware-types` 2),
-  so the input component never claims it, and Mac OS has no sound input
-  there. 9.1 and 9.2.2 start up with input declared (see
-  [Sound](devices.md#sound)); 9.0.x with the Burgundy is untested.
+  stopped with an address error or hung in earlier tests. Blue used to
+  advertise output only on 9.0.x. With [Burgundy](devices.md#sound) and
+  input enabled, installed 9.0 and 9.0.4 reached Finder with a USB mouse
+  at 64, 128, 256 and 512 MB of RAM. In Sound, selecting Built-in Mic and
+  recording a new alert with `--mic-file` gave the same 523 Hz tone in
+  the input and playback captures. Blue no longer checks the System file
+  version to decide whether to offer sound input.
+
+The 9.0 CD's own Mac OS ROM 3.0GMc2 and the 9.0.4 update's 3.7f2 use
+parcels and the NanoKernel 2 interface. The 9.0 installer calls
+`MPGetNextTaskID` (38) from `MPTerminateProcess` to enumerate tasks owned
+by the process being shut down. On 9.0.4, the Expansion Manager asks for
+a 256 MB PCI window at `0x90000000` with `MPCreateArea` (72) and tries
+`MPMapPage` (85) even if creation failed. Blue returns `unimpErr` for
+these dynamic mappings. The ROM continues with Blue's fixed device map.
 
 Sound works in Mac OS 9 too: its DMA plug-in for the sound chip needs the
 chip's interrupts as a Driver Services interrupt set, and those sets' DMA
@@ -160,8 +171,9 @@ interrupts need acknowledging by the kernel (see [interrupt sets](devices.md#int
 
 Mac OS 8.6 and later carry a newer NanoKernel in the System file (a `krnl`
 resource) and replace the running kernel with it at startup unless that one
-is at least as new. Blue's kernel reports NanoKernelInfo version 2.28, with
-the multiprocessing fields empty (no "blue task"), so those Systems keep it;
+is at least as new. With the older `MOS.rom`, Blue's kernel reports
+NanoKernelInfo version 2.28 with the multiprocessing fields empty (no
+"blue task"), so those Systems keep it;
 their MPLibrary then doesn't use the version 2 interfaces, as on a machine
 without them. One call does come through, though: 8.6's Process Manager
 (its ProcessMgrSupport fragment), when nothing needs to run, sleeps until
@@ -412,3 +424,91 @@ plays, and a USB controller with only frame number overflow enabled wakes
 the host when a frame overflows (every 33 s), not at every frame (1 ms).
 The restored system, set up and idle at the Finder, left the host asleep
 37 s of 40.
+
+## Old World Mode
+
+Blue still presents an original iMac G3. The earlier systems use a
+compatible New World ROM supplied separately. We tested patched Mac OS
+ROM 1.7.1 from Wack0's [Universal TBXI Patchset](https://github.com/Wack0/universal-tbxi-patchset/releases/tag/v20251203).
+For installation instructions and the matching System Enablers see the
+[user guide](guide.md#old-world-mode).
+
+`src/oldworld.c` reads `vers` 2 from the System file, falling back to
+`vers` 1. The distinction matters on the retail 7.5.3 CD: the System file
+reports 7.5 in the first resource and 7.5.3 in the second. Blue checks
+for a bootable, blessed System Folder even on media without a ROM file.
+It requires Old World Mode for these systems, including when the user
+has selected a ROM explicitly.
+
+### System 7.1.2
+
+The Power Macintosh 6100/7100/8100 CD calls its startup folder **System
+Software**. The 7.1.x version of System Enabler 356 gets the Mac to
+Finder, but Finder 7.1.4 kept quitting and starting again. Blue's trap
+trace showed repeated `ExitToShell` calls. Finder had received `memFullErr`
+(-108) while setting up the Drag Manager. Increasing Finder's memory
+allocation didn't help. In the prepared copy, Blue checks the version
+and the surrounding instructions in compressed `CODE` resource 79 and
+changes one byte to take Finder's own fallback path. Dragging SimpleText
+from the CD to the disk, launching it and typing worked.
+
+The windowed run also exposed an illegal instruction during startup with
+the automatic USB mouse. Old World Mode uses the ADB mouse. The hardware
+cursor worked in a real-time window, including through twenty changes of
+resolution in a driver test. With the modem absent, offering the hardware
+cursor could cause a startup bus error, so 7.1.2 uses software drawing in
+that configuration. The installed 7.1.2 system started from a 500 MB HFS disk with
+the CD removed. With a single drive and no modem, even Special > Restart
+could trigger a bus error on the following startup. Adding a second drive
+avoided it, so Blue supplies an empty floppy drive in that configuration.
+
+Opening the original Sound control panel also crashed, independently of
+Blue Enhancements. A reloaded dialog-support code resource retained stale
+68k translations with the patched ROM. Blue Enhancements now flushes the
+ROM's code cache when `LoadResource` loads `proc` −32511 on 7.1.2; Sound
+opens with that workaround. See [guest-tools.md](guest-tools.md#blue-enhancements).
+Without an output device, Volumes lacked sliders and selecting Sound Out
+crashed Finder. The [Blue Audio component](devices.md#sound) on the prepared
+disk supplies the device and mixes uncompressed PCM for this system. With
+Blue Enhancements installed, Alert Sounds, Volumes and Sound Out opened.
+
+### System 7.5.3
+
+System Enabler 356 for 7.5.x and 7.6.x starts the retail CD. Easy Install
+didn't recognise the iMac's Gestalt ID, 406. On the temporary CD copy,
+Blue adjusts installer rule `inrl` 25611 to select the NuBus Power Mac
+installation. This gives the disk the same base System and **System 7.5
+Update** as the CD. The PCI installation used **System 7.5.2 Update**
+and stalled at startup. Moving the incompatible Mouse and Date & Time
+control panels and AppleScript extension into **Disabled by Blue** on
+the prepared disk let the installed system reach Finder repeatedly.
+
+Without an output device, selecting Sound Out crashed Finder with and
+without Blue Enhancements. Adding Blue Audio to the prepared copy let
+Sound Out and Volumes open. This system supplies its own mixer. We
+verified alert playback by capturing the audio on both System 7 installs.
+Both also recorded and played back a 523 Hz test tone from `--mic-file`
+through **Alert Sounds > Add…**. The guest records 8-bit mono. The meter
+alone receives silence, as does recording with `--no-mic`.
+
+### Mac OS 8.1
+
+The January 1998 retail CD reached Finder with the patched ROM alone.
+An AppleTalk alert at startup can be dismissed with **OK**. The full
+installer finished on a 500 MB HFS disk with 256 MB of RAM and OpenDoc
+deselected. With the default selection the installer sometimes stopped
+with error type 10 or 11. On the installed system we traced a Finder
+type 10 error to the Date & Time control panel. Blue moves that version
+into **Disabled by Blue** on the prepared copy. With the CD removed,
+the installed system reached Finder and the Mac OS Setup Assistant.
+
+With the iMac's Burgundy codec, Monitors & Sound showed no output device
+and a rate of 0.000 kHz. The retail System file has AWACS drivers, but
+its startup table for the iMac omits them. On the prepared HFS copy Blue
+enables those drivers and presents [AWACS](devices.md#sound). Monitors &
+Sound then shows Built-in at 44.100 kHz. Alert playback and mute were
+verified by capturing the samples sent to the host.
+The native input driver also expects an `awacs` device-tree node. With
+**Sound In** selected under **Sound Monitoring Source**, the Alerts panel
+recorded and played back the same test tone. The recording dialog starts
+input for the meter before Record is clicked.

@@ -38,7 +38,10 @@
  * Don't Ask Again goes the same way: Mac OS writes Blue's preferences file
  * (below) in its Preferences folder, and the check finds it next time.
  *
- * Along with the tools, the installer puts a desktop printer on the Desktop: INSTALL_PRINTER_NAME, an LPR
+ * Old World Mode installs Blue Enhancements and Blue Game Controllers,
+ * Blue 3D Engine from 7.1.2, and Blue Pippin Library from 7.5.3. On Mac OS 8.1 with
+ * LaserWriter 8 and Desktop Printer Spooler, and on Mac OS 8.5 and later,
+ * the installer also puts a desktop printer on the Desktop: INSTALL_PRINTER_NAME, an LPR
  * printer at Blue's virtual printer (printer.h), LaserWriter 8's, a folder of two invisible files (tools_printer()),
  * as Desktop Printer Utility makes one. If the Desktop has an item of that name already, it's left alone.
  * It doesn't make it the default printer: the Printing menu does, with it selected.
@@ -76,6 +79,8 @@
 enum install_tool { INSTALL_MISSING, INSTALL_DIFFERS, INSTALL_CURRENT };
 
 struct install_check {
+	unsigned early_version;                 /* Old World Mode system version, or zero for the full set */
+	bool laserwriter, spooler;              /* 8.1 desktop printing prerequisites in Extensions */
 	char volume[HFSREAD_NAME_MAX];          /* the startup disk's name (UTF-8) */
 	char system[HFSREAD_PATH_MAX];          /* its System Folder: "Volume:System Folder" */
 	uint32_t system_dir;
@@ -120,7 +125,8 @@ bool install_prefs_parse(const uint8_t *data, size_t len, bool *never);
  * the image at `path`, in its folders (Extensions, whatever its name, and
  * Extensions (Disabled)): files of the tool's type and creator whose code
  * makes the tool's host call. A copy is current if both its forks are the
- * same as this version's. Returns 0, or -1 (`err` says why).
+ * same as this version's, except the system-reserved bytes of the resource
+ * fork. Returns 0, or -1 (`err` says why).
  */
 int install_check(const char *path, unsigned part, struct install_check *ck, char *err, size_t errlen);
 
@@ -242,6 +248,9 @@ void install_init(struct install *in);
  * again after the restart that follows, nor later in the run: see nk.c).
  */
 void install_begin(struct install *in, const char *path, unsigned part, bool read_only);
+
+/* Old World Mode has a single startup volume, possibly a prepared copy. */
+void install_begin_early(struct install *in, const char *path, bool read_only, unsigned version);
 
 /*
  * At each idle call. Returns true if the guest has been diverted to the

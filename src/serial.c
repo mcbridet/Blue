@@ -243,6 +243,10 @@ bool serial_open(struct serial *s, const char *spec, char *err, size_t err_size)
 		say(err, err_size, "%s", why);
 		return false;
 	}
+	if (!strcasecmp(spec, SERIAL_IMAGEWRITER)) {
+		say(err, err_size, "ImageWriter is a virtual printer.");
+		return false;
+	}
 	bool ok = !strcasecmp(spec, SERIAL_PTY) ? open_pty(s, err, err_size) : open_device(s, spec, err, err_size);
 	if (!ok)
 		return false;
@@ -362,11 +366,10 @@ unsigned serial_poll(struct serial *s)
 
 bool serial_spec_ok(const char *spec, char *why, size_t why_size)
 {
-	if (!strcasecmp(spec, SERIAL_PTY))
+	if (!strcasecmp(spec, SERIAL_PTY) || !strcasecmp(spec, SERIAL_IMAGEWRITER))
 		return true;
 	if (spec[0] != '/') {
-		say(why, why_size, "A serial port is a device's path, as /dev/cu.usbserial-1410 or /dev/ttyUSB0, or \"%s\".",
-		    SERIAL_PTY);
+		say(why, why_size, "Enter a serial device's path, \"%s\" or \"%s\".", SERIAL_PTY, SERIAL_IMAGEWRITER);
 		return false;
 	}
 	if (strlen(spec) >= SERIAL_PATH) {

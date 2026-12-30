@@ -11,7 +11,6 @@
 static struct {
 	__weak NSWindow *window;        /* SDL owns the guest's window */
 	bool enabled;
-	bool above;
 	bool accept_all;
 	bool pointer_inside;
 	bool dragging_inside, dragging_outside;
@@ -158,9 +157,6 @@ static void configure_window(NSWindow *w, BOOL transparent)
 	w.opaque = !transparent;
 	w.backgroundColor = transparent ? [NSColor clearColor] : [NSColor blackColor];
 	w.hasShadow = !transparent;
-	w.level = (transparent && mac.above) ? NSFloatingWindowLevel : NSNormalWindowLevel;
-	if (transparent && mac.above)
-		w.hidesOnDeactivate = NO;
 	[CATransaction begin];
 	[CATransaction setDisableActions:YES];
 	set_view_transparent(w.contentView, transparent);
@@ -270,7 +266,6 @@ bool seamless_host_enable(void *sdl_lib, void *sdl_win, bool on, void (*wake_fn)
 			mac.global_monitor = nil;
 		}
 		mac.enabled = false;
-		mac.above = false;
 		mac.pointer_inside = true;
 		mac.dragging_inside = mac.dragging_outside = false;
 		configure_window(w, NO);
@@ -348,21 +343,6 @@ void seamless_host_refresh(void *sdl_lib, void *sdl_win)
 	if ([NSThread isMainThread] && mac.enabled) {
 		configure_window(mac.window, YES);
 		update_mouse();
-	}
-}
-
-void seamless_host_set_above(void *sdl_lib, void *sdl_win, bool above)
-{
-	(void)sdl_lib;
-	(void)sdl_win;
-	if (![NSThread isMainThread])
-		return;
-	mac.above = above;
-	NSWindow *w = mac.window;
-	if (w) {
-		w.level = (mac.enabled && mac.above) ? NSFloatingWindowLevel : NSNormalWindowLevel;
-		if (mac.enabled && mac.above)
-			w.hidesOnDeactivate = NO;
 	}
 }
 

@@ -157,7 +157,9 @@ static void escc_node(struct dt_node *mio, const struct bootinfo_machine *hw, bo
 	dt_prop_u32(escc, "#address-cells", 1);
 	dt_prop_u32(escc, "#size-cells", 1);
 	dt_prop_empty(escc, "ranges");
-	if (hw->modem)
+	/* With only channel B in the tree, 7.1.2 can bus-error before
+	 * Finder. Describe the pair; --no-modem still leaves A unattached. */
+	if (hw->modem || (hw->old_world && hw->early_version == 0x712))
 		escc_channel(escc, hw, true, legacy);
 	escc_channel(escc, hw, false, legacy);
 }
@@ -278,7 +280,7 @@ static struct dt_node *build_tree(const struct bootinfo_machine *hw, unsigned *p
 	for (unsigned n = 0; n < hw->disks && n < BOOTINFO_MAX_DISKS; n++) {
 		unsigned k = n == 0 ? first : n <= first ? n - 1 : n;
 		struct dt_node *disk = dt_add_node(pci, "blue,disk");
-		const uint32_t reg[5] = { PCI_SPACE_CONFIG | (PCI_DEVFN_DISK + 8 * k) << 8, 0, 0, 0, 0 };
+		const uint32_t reg[5] = { PCI_SPACE_CONFIG | disk_devfn(k) << 8, 0, 0, 0, 0 };
 		pci_ids(disk, PCI_VENDOR_BLUE, PCI_DEVICE_DISK, PCI_CLASS_DISK, 1);
 		dt_prop_str(disk, "device_type", "block");
 		dt_prop_str(disk, "compatible", "blue,disk");
@@ -351,7 +353,10 @@ static struct dt_node *build_tree(const struct bootinfo_machine *hw, unsigned *p
 	dt_prop_str(pm, "compatible", "cuda");
 	dt_prop_str(pm, "mgt-kind", "min-consumption-pwm-led");
 
-	if (hw->escc) {
+	/* Retail 8.1's DAVAudioLib has to see davbus before the SCC nodes.
+	 * With the modem present, the opposite order faults during startup. */
+	const bool awacs = bootinfo_awacs(hw);
+	if (hw->escc && !awacs) {
 		escc_node(mio, hw, true);
 		escc_node(mio, hw, false);
 	}
@@ -371,7 +376,24 @@ static struct dt_node *build_tree(const struct bootinfo_machine *hw, unsigned *p
 	dt_prop_cells(dav, "reg", dav_reg, 6);
 	dt_prop_cells(dav, "interrupts", dav_irq, 3);
 	dt_prop_cells(dav, "AAPL,address", dav_addr, 3);
-	interrupt_set(dav, dav_irq, 3, hw->interrupt_index);
+	if (awacs) {
+		/* Retail 8.1's DAVAudioLib installs its own interrupt handlers.
+		 * It byte-swaps the bit numbers in AAPL,interrupts (xor 24),
+		 * then counts from the low bit. Blue's sources count from the high
+		 * bit, so reverse the bits within each byte here. */
+		const uint32_t bits[] = { IRQ_SOUND ^ 7, IRQ_DMA_SOUND_OUT ^ 7, IRQ_DMA_SOUND_IN ^ 7 };
+		dt_prop_cells(dav, "AAPL,interrupts", bits, 3);
+		/* Retail 8.1 binds .AppleSoundInput to a direct child of Mac I/O
+		 * named awacs. DAVAudioLib can find the registers by either name,
+		 * so give the input node the very same addresses and sources. */
+		struct dt_node *input = dt_add_node(mio, "awacs");
+		dt_prop_str(input, "device_type", "sound");
+		dt_prop_str(input, "compatible", "awacs");
+		dt_prop_cells(input, "AAPL,address", dav_addr, 3);
+		dt_prop_cells(input, "AAPL,interrupts", bits, 3);
+	} else {
+		interrupt_set(dav, dav_irq, 3, hw->interrupt_index);
+	}
 	dt_prop_u32(dav, "#address-cells", 1);
 	dt_prop_u32(dav, "#size-cells", 0);
 	struct dt_node *sound = dt_add_node(dav, "sound");
@@ -381,21 +403,25 @@ static struct dt_node *build_tree(const struct bootinfo_machine *hw, unsigned *p
 	 * the sound input driver (.AppleSoundInput) comes for "awacs", the family.
 	 */
 	static const char sound_compatible[] = "burgundy\0awacs";
-	dt_prop(sound, "compatible", sound_compatible, sizeof sound_compatible);
-	dt_prop_str(sound, "model", "343S0177");
+	if (awacs)
+		dt_prop_str(sound, "compatible", "awacs");
+	else
+		dt_prop(sound, "compatible", sound_compatible, sizeof sound_compatible);
+	dt_prop_str(sound, "model", awacs ? "343S0140" : "343S0177");
 	dt_prop_u32(sound, "sub-frame", 0);
 	dt_prop_u32(sound, "vendor-id", 0x106B);        /* the iMac's sound port layout (Mac OS's sound */
-	dt_prop_u32(sound, "device-id", 1);             /* component picks its ports by these) */
-	if (!hw->sound_input)
-		dt_prop_u32(sound, "hardware-types", 2);        /* (output only; bit 0 is input) */
+	dt_prop_u32(sound, "device-id", awacs ? 3 : 1); /* component picks its ports by these) */
 
 	/*
 	 * Ethernet, as on the iMac: Paddington's "bmac+", with the PowerPC code
 	 * fragment Mac OS's driver needs for it (lanLib; see net.h), which New
-	 * World Macs' firmware supplies.
+	 * World Macs' firmware supplies. Old World Mode with Open Transport
+	 * uses MACE and the classic driver in net.c. Keep the original node on
+	 * 7.1.2: no OT, and changing the tree can break its startup.
 	 */
 	struct dt_node *enet = NULL;
-	if (hw->lanlib_size) {
+	const bool mace = bootinfo_mace(hw);
+	if (mace || hw->lanlib_size) {
 		enet = dt_add_node(mio, "ethernet");
 		const uint32_t enet_reg[6] = { MACIO_ENET - MACIO_BASE, 0x1000, MACIO_DMA_ENET_TX - MACIO_BASE, 0x100,
 					       MACIO_DMA_ENET_RX - MACIO_BASE, 0x100 };
@@ -409,13 +435,21 @@ static struct dt_node *build_tree(const struct bootinfo_machine *hw, unsigned *p
 		 */
 		const uint32_t enet_rx_irq = IRQ_DMA_ENET_RX;
 		dt_prop_str(enet, "device_type", "network");
-		dt_prop_str(enet, "compatible", "bmac+");
+		dt_prop_str(enet, "compatible", mace ? "mace" : "bmac+");
 		dt_prop_cells(enet, "reg", enet_reg, 6);
 		dt_prop_cells(enet, "interrupts", enet_irq, 3);
 		dt_prop_cells(enet, "AAPL,address", enet_addr, 3);
-		interrupt_set(enet, &enet_rx_irq, 1, hw->interrupt_index);
+		if (mace)
+			interrupt_set(enet, enet_irq, 3, hw->interrupt_index);
+		else
+			interrupt_set(enet, &enet_rx_irq, 1, hw->interrupt_index);
 		dt_prop(enet, "local-mac-address", hw->mac, 6);
-		dt_prop(enet, "lanLib,AAPL,MacOS,PowerPC", hw->lanlib, (uint32_t)hw->lanlib_size);
+		if (!mace)
+			dt_prop(enet, "lanLib,AAPL,MacOS,PowerPC", hw->lanlib, (uint32_t)hw->lanlib_size);
+	}
+	if (hw->escc && awacs) {
+		escc_node(mio, hw, true);
+		escc_node(mio, hw, false);
 	}
 
 	/*
@@ -445,7 +479,7 @@ static struct dt_node *build_tree(const struct bootinfo_machine *hw, unsigned *p
 	 */
 	char path[64] = "";
 	if (hw->parcels && hw->boot && hw->boot_disk < hw->disks) {
-		unsigned dev = (PCI_DEVFN_DISK + 8 * hw->boot_disk) >> 3;
+		unsigned dev = disk_devfn(hw->boot_disk) >> 3;
 		if (hw->boot_map_entry)
 			snprintf(path, sizeof path, "/pci/blue,disk@%x:%u,\\\\:tbxi", dev, hw->boot_map_entry);
 		else
@@ -479,7 +513,7 @@ static struct dt_node *build_tree(const struct bootinfo_machine *hw, unsigned *p
 		 * controller (bmac+'s), which goes in the node in place of the
 		 * firmware's; ours drives no such controller, so its own stays.
 		 */
-		if (enet)
+		if (enet && !mace)
 			dt_prop(enet, "lanLib,AAPL,MacOS,PowerPC", hw->lanlib, (uint32_t)hw->lanlib_size);
 	}
 	return root;

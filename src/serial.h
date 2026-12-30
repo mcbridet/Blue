@@ -20,6 +20,7 @@
 #define SERIAL_PATH 256                 /* a device's name, with its end */
 #define SERIAL_RING 4096                /* characters either way that wait */
 #define SERIAL_PTY "pty"                /* the "device" that makes a pseudo-terminal */
+#define SERIAL_IMAGEWRITER "imagewriter" /* the virtual printer on SCC B, handled by nk.c */
 
 enum serial_parity { SERIAL_PARITY_NONE, SERIAL_PARITY_ODD, SERIAL_PARITY_EVEN };
 
@@ -89,7 +90,7 @@ bool serial_lines_changed(struct serial *s);
 unsigned serial_list(char names[][SERIAL_PATH], unsigned max);
 
 /*
- * Whether `spec` is fit for a machine's setting: SERIAL_PTY, or an absolute path to a device (the existence is for
+ * Whether `spec` is fit for a machine's setting: SERIAL_PTY, SERIAL_IMAGEWRITER or an absolute path (the existence is for
  * serial_open() to say); else why not, in `why`
  */
 bool serial_spec_ok(const char *spec, char *why, size_t why_size);

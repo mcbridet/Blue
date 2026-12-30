@@ -1,16 +1,16 @@
 # Printing
 
-Mac OS in Blue prints to a virtual printer: an LPR printer on the Mac's network whose jobs end up
-on your computer as PDFs, in your own print dialog. This is how that works, what is known about the
-ways a Mac OS 8.5 to 9.2.2 can print, which of the others Blue could stand in for, and what is
-still to be checked.
+Blue accepts [ImageWriter graphics over the serial port](#imagewriter-to-pdf)
+on System 7 and LaserWriter 8 PostScript over LPR on Mac OS 8.1 to 9.2.2.
+Both use the same PDF conversion and print dialog. For setup instructions,
+see [Printing](guide.md#printing).
 
 **LPR is built** (`src/lpr.c`, `src/printer.c`, `src/printdialog_mac.m`, and `net_service_*` in
 `src/net.c`), and was tried with Mac OS 8.5's Desktop Printer Utility and LaserWriter 8 (8.6): a page
 from SimpleText came out as 399,271 bytes of PostScript, whole, and Ghostscript made a PDF of it that
 macOS draws right. Blue.app and the AppImages carry the Ghostscript. **What isn't built yet:** a
 Devices page entry and a setting for the printer (it's on with the network; `--no-printer` turns it
-off), the dialog on Linux (the PDF opens in the viewer there), and the other routes below. What was
+off), the dialog on Linux (the PDF opens in the viewer there), and AppleTalk printing. What was
 checked is said so; what wasn't is in [Open questions](#open-questions).
 
 ## What it's for
@@ -23,7 +23,7 @@ Ghostscript that makes the PDFs comes with Blue.app and the AppImages.
 
 ## What is known
 
-- **The serial port is there, and Mac OS doesn't offer it for printing.** With the Mac's
+- **Mac OS 8.5 doesn't offer the serial port for printing.** With the Mac's
   [serial port](devices.md#the-serial-port) on a pseudo-terminal, the Chooser's StyleWriter 1200
   panel says `<No Printer Port>` and `<No Modem Port>`, and AppleTalk's Connect via lists
   channel B as Infrared Port (IrDA) however the device tree names it. What would make Mac OS offer
@@ -50,7 +50,7 @@ Ghostscript that makes the PDFs comes with Blue.app and the AppImages.
 | Route | What Mac OS sends | Main obstacle |
 |---|---|---|
 | **LPR to a virtual printer** | PostScript, from LaserWriter 8 | A PostScript renderer on the host |
-| ImageWriter on the serial port | ImageWriter escape codes and bitmaps | Mac OS offering a Printer Port; the driver isn't installed |
+| ImageWriter on the serial port | ImageWriter escape codes and bitmaps | Works on System 7 with the ImageWriter driver and the printer port free |
 | StyleWriter on the serial port | Apple's own raster format | Undocumented |
 | A virtual LaserWriter on AppleTalk | PostScript | An AppleTalk responder in Blue, which isn't there |
 
@@ -139,25 +139,55 @@ Page fidelity. A LaserWriter 8 job names the printer's built-in fonts and downlo
 LaserWriter's. That is how it is without a LaserWriter, and no worse than a PDF made from a Mac OS 9
 "Save as PostScript" file by hand.
 
-## The serial route, if it's wanted
+## Old World Mode
 
-An ImageWriter (a dot-matrix printer on a serial port) is the one a serial port could stand in for,
-since its language is simple and Blue could make the PDF itself, with no PostScript. It takes:
+On retail Mac OS 8.1 we set TCP/IP to Alternate Ethernet and DHCP,
+selected Blue Printer as default and printed from SimpleText. LaserWriter
+8.5.1 sent a 568,718-byte PostScript job via LPR to `10.0.2.5`. Blue's
+bundled Ghostscript produced a one-page PDF containing the test text.
+The installer checks for LaserWriter 8 and Desktop Printer Spooler in
+Extensions before creating the printer on 8.1. For a system with Blue
+Enhancements already installed, Desktop Printer Utility is in Apple Extras,
+Apple LaserWriter Software.
 
-1. **Mac OS offering a Printer Port on channel B.** What decides that isn't known. Ways to find it: dump
-   the device tree of a real Mac that had a printer port and compare (Linux's
-   `/proc/device-tree` dumps of beige G3s and PowerBooks are common); take the Open Transport serial
-   port scanner and the printer drivers apart with `tools/pef.py` and `tools/disasm.py`; log which
-   properties and calls Mac OS makes as the Chooser draws its list.
-2. **The ImageWriter driver in Mac OS:** it's an optional part of the system software of the time, and isn't
-   in the 8.5 install here.
-3. **The protocol:** Apple's ImageWriter II reference (not read here) has the escape sequences: text, and
-   bitmap rows for graphics. The page is made as the head would, into a PDF Blue writes.
-4. **The handshake and the job's end:** the lines go both ways already (DTR and CTS); a job ends when the driver
-   closes the port, which shows as the transmitter turned off (WR5).
+The tested System 7 installs didn't include an LPR desktop printer stack.
+In Chooser, ImageWriter offered a serial printer port. Using a host
+pseudo-terminal to answer the driver's printer identification request,
+7.5.3 sent a raster job and returned to SimpleText. On 7.1.2 its original
+SimpleText started sending data but crashed. Keeping the 7.1.2 printer
+driver and using SimpleText from 7.5.3 produced the same 363-byte job as
+7.5.3, byte for byte from the ImageWriter identification request onward.
+This test used no physical printer.
 
-It is a second back end to the same job store, PDF and dialog, and its value is mostly in its being the
-way a Mac of the time printed. The StyleWriter's raster format would need taking apart first.
+## ImageWriter to PDF
+
+`--serial imagewriter` attaches a virtual ImageWriter II to SCC channel B.
+The Mac's driver sends `ESC ?` and Blue replies `IW10F` followed by a
+carriage return (narrow carriage, monochrome, sheet feeder). The receiver
+ignores traffic before the query, including LocalTalk startup traffic.
+The driver closes the port by dropping DTR. Blue then decodes the buffered
+job, up to 8 MiB and 256 sheets, and discards the buffer. A guest reset
+also discards any unfinished job.
+
+`src/imagewriter.c` handles the graphics commands seen from ImageWriter
+7.0.1. `ESC F` positions the head, `ESC T` sets the line feed in 1/144 inch
+units, and `ESC f` and `ESC r` select forward and reverse feed. In Automatic
+mode the two `ESC H` commands give the paper length and feeder travel. The
+US Letter jobs advance 1,872 units plus 72 for loading each sheet. The
+driver sends multiple copies as successive sheets in a single job.
+
+`ESC G` supplies a count followed by that many binary columns, top pin in
+bit zero. Faster uses 80 × 72 dpi. Best uses two 160 × 72 dpi passes offset
+by 1/144 inch. PostScript `imagemask` draws the ink in each pass without
+erasing earlier dots. Only numeric coordinates and hex-encoded graphics
+enter the generated PostScript. The decoder rejects unsupported commands
+and interrupted graphics jobs before submitting anything to Ghostscript.
+Draft uses printer fonts and isn't supported.
+
+With networking off, SimpleText from 7.5.3 printed through the installed
+drivers on 7.1.2 and 7.5.3. We rendered the resulting PDFs back to pixels
+and checked the text and page numbers. On 7.1.2 the original SimpleText
+still crashed with both Faster and Best.
 
 ## A virtual LaserWriter on AppleTalk
 
@@ -190,7 +220,7 @@ ends in the same PostScript and the same host half. It is the nicest to use and 
   named, not embedded, and fine. Ghostscript's PDF of the same job draws right in macOS.
 - **Linux's dialog:** a viewer is what's planned; whether Blue should ask CUPS (`lp`) for the default
   printer instead, or offer both.
-- **How a printer port is offered to Mac OS at all** (see above): for the serial route only.
+- **Serial printing after System 7:** whether later Chooser drivers can use the same port.
 
 ## Order of work
 
@@ -202,8 +232,7 @@ ends in the same PostScript and the same host half. It is the nicest to use and 
    use a stand-in for `gs`; `blue ps2pdf` and CI's smoke tests use the real one.
 4. **The Devices page and the menu:** an on switch, the address to give Mac OS, the jobs; a setting.
    Not done (`--no-printer` is the switch for now).
-5. **Later, and only if wanted:** the serial route's research (the Printer Port question), then the
-   AppleTalk responder with the bridge.
+5. **System 7 serial printing:** experimental ImageWriter graphics support. AppleTalk printing remains open.
 
 ## Sources
 

@@ -286,6 +286,10 @@ static const char machine_text[] =
 	"[Machine]\n"
 	"RAM = 256\n"
 	"rom = /roms/Mac OS ROM\n"
+	"old-world = on\n"
+	"slow-68k = on\n"
+	"68k-mhz = 40\n"
+	"enabler = /Other Folder/System Enabler.bin\n"
 	"nvram = /Users/me/blue.nvram\n"
 	"gpu = off\n"
 	"\n"
@@ -295,6 +299,7 @@ static const char machine_text[] =
 	"cdrom = /iso/9.2.2.iso\n"
 	"CDROM =\n"
 	"disk = /disks/second.img\n"
+	"boot-floppy = on\n"
 	"floppy = /flop/one.img\n"
 	"floppy = /flop/two.img\n"
 	"share = /Users/me/Shared\n"
@@ -334,6 +339,7 @@ static void test_machine(void)
 	const struct settings_machine *m = &s->machine;
 	CHECK(!warn[0] && settings_machine_given(m));
 	CHECK(m->ram_mb == 256 && !strcmp(m->rom, "/roms/Mac OS ROM") && !strcmp(m->nvram, "/Users/me/blue.nvram"));
+	CHECK(m->old_world == 1 && !strcmp(m->enabler, "/Other Folder/System Enabler.bin"));
 	CHECK(m->gpu == 0 && m->net == 1 && m->modem == 0 && m->sound == 0 && m->status_bar == 0 &&
 	      m->integer_scale == 1 && m->seamless == 1 && m->scale == 0);
 	CHECK_EQ(m->drives, 4);
@@ -351,13 +357,17 @@ static void test_machine(void)
 	out = malloc(len + 1);
 	settings_format(s, out, len + 1);
 	CHECK(strstr(out, "\n[machine]\n") && strstr(out, "\nram = 256\n") && strstr(out, "\ngpu = off\n"));
+	CHECK(strstr(out, "\nold-world = on\n"));
+	CHECK(strstr(out, "\nenabler = /Other Folder/System Enabler.bin\n"));
 	CHECK(strstr(out, "\ndisk = /Volumes/Mac/Mac OS 9.img\ncdrom = /iso/9.2.2.iso\ncdrom =\ndisk = /disks/second.img\n"
-			  "floppy = /flop/one.img\nfloppy = /flop/two.img\nshare = /Users/me/Shared\n"));
+			  "boot-floppy = on\nfloppy = /flop/one.img\nfloppy = /flop/two.img\nshare = /Users/me/Shared\n"));
 	CHECK(strstr(out, "\nscale = auto\ninteger-scale = on\nstatus-bar = off\nseamless = on\n"));
 	CHECK(strstr(out, "\nnet = on\nmodem = off\nmodem-phonebook = /Users/me/numbers.txt\n"));
 	CHECK(strstr(out, "\nmicrophone = off\n") && strstr(out, "\noutput = off\n"));
 	settings_init(again);
 	settings_parse(again, out, warn, sizeof warn);
+	CHECK(again->machine.boot_floppy);
+	CHECK(again->machine.mhz_68k == 40);
 	CHECK(!warn[0] && again->machine.drives == 4 && again->machine.floppies == 2 && again->machine.ram_mb == 256 &&
 	      again->machine.drive[2].cdrom && !again->machine.drive[2].path[0]);
 	char *twice = malloc(len + 1);
@@ -395,8 +405,10 @@ static void test_machine(void)
 	      again->machine.status_bar < 0);
 	settings_parse(again, "[drives]\ndisk =\n", warn, sizeof warn);
 	CHECK(!strcmp(warn, "line 2: [drives] disk: an image's path") && !again->machine.drives);
-	settings_parse(again, "[drives]\ndisk = 1\ndisk = 2\ndisk = 3\ncdrom = 4\ncdrom = 5\n", warn, sizeof warn);
-	CHECK(!strcmp(warn, "line 6: [drives] cdrom: too many drives") && again->machine.drives == SETTINGS_DRIVES);
+	settings_parse(again, "[drives]\ndisk = 1\ndisk = 2\ndisk = 3\ncdrom = 4\ncdrom = 5\n"
+		      "cdrom =\ndisk = 7\ncdrom = 8\ncdrom = 9\n", warn, sizeof warn);
+	CHECK(!strcmp(warn, "line 10: [drives] cdrom: too many drives") && again->machine.drives == 8);
+	CHECK(again->machine.drive[7].cdrom && !strcmp(again->machine.drive[7].path, "8"));
 	settings_parse(again, "[sound]\noutput = loud\n", warn, sizeof warn);
 	CHECK(!strcmp(warn, "line 2: [sound] output: on or off") && again->machine.sound < 0);
 	char *long_path = malloc(SETTINGS_PATH + 64);
@@ -415,6 +427,7 @@ static void test_machine(void)
 	settings_machine_overlay(&base, &over);                 /* (nothing given: nothing changes) */
 	CHECK(base.ram_mb == 256 && base.drives == 4 && base.floppies == 2 && base.net == 1 && base.scale == 0);
 	over.ram_mb = 64;
+	snprintf(over.enabler, sizeof over.enabler, "/alternate.bin");
 	over.net = 0;
 	over.scale = 2;
 	snprintf(over.share, sizeof over.share, "/other/folder");
@@ -423,14 +436,21 @@ static void test_machine(void)
 	CHECK(settings_machine_given(&over));
 	settings_machine_overlay(&base, &over);
 	CHECK(base.ram_mb == 64 && base.net == 0 && base.scale == 2 && !strcmp(base.share, "/other/folder"));
+	CHECK(!strcmp(base.enabler, "/alternate.bin"));
 	CHECK(base.drives == 1 && base.drive[0].cdrom && !strcmp(base.drive[0].path, "/new.iso"));
 	CHECK(base.floppies == 2 && base.modem == 0 && !strcmp(base.rom, "/roms/Mac OS ROM"));   /* (not given: the file's) */
+	CHECK(base.boot_floppy);
+	over.floppies = 1;
+	snprintf(over.floppy[0], sizeof over.floppy[0], "installer.img");
+	settings_machine_overlay(&base, &over);
+	CHECK(!base.boot_floppy); /* ordinary --floppy replaces the saved startup queue */
 
 	/* made absolute for the file: from the folder Blue is in */
 	char cwd[SETTINGS_PATH], want[SETTINGS_PATH + 16];
 	CHECK(getcwd(cwd, sizeof cwd) != NULL);
 	settings_machine_init(&over);
 	snprintf(over.nvram, sizeof over.nvram, "blue.nvram");
+	snprintf(over.enabler, sizeof over.enabler, "enabler.bin");
 	snprintf(over.share, sizeof over.share, "./Shared");
 	snprintf(over.phonebook, sizeof over.phonebook, "/already/absolute.txt");
 	over.drives = 2;
@@ -441,6 +461,8 @@ static void test_machine(void)
 	CHECK(settings_machine_absolute(&over));
 	snprintf(want, sizeof want, "%s/blue.nvram", cwd);
 	CHECK(!strcmp(over.nvram, want));
+	snprintf(want, sizeof want, "%s/enabler.bin", cwd);
+	CHECK(!strcmp(over.enabler, want));
 	snprintf(want, sizeof want, "%s/Shared", cwd);
 	CHECK(!strcmp(over.share, want) && !strcmp(over.phonebook, "/already/absolute.txt"));
 	snprintf(want, sizeof want, "%s/../disk.img", cwd);
@@ -479,6 +501,8 @@ static void test_machine_options(void)
 	opt.nvram = "/n.nvram";
 	opt.scale = 2;
 	opt.no_net = true;
+	opt.old_world = true;
+	opt.enabler = "/other/enabler";
 	opt.integer_scale = true;
 	CHECK(machinecfg_from_options(&given, &opt, "/rom", "/share", true, true));
 	CHECK(given.ram_mb == 64 && given.scale == 2 && given.net == 0 && given.integer_scale == 1 && given.gpu < 0 &&
@@ -488,6 +512,7 @@ static void test_machine_options(void)
 	      !given.drive[2].path[0]);
 	CHECK(given.floppies == 1 && !strcmp(given.floppy[0], "/f.img") && !strcmp(given.nvram, "/n.nvram"));
 	CHECK(!strcmp(given.rom, "/rom") && !strcmp(given.share, "/share"));
+	CHECK(given.old_world == 1 && !strcmp(given.enabler, opt.enabler));
 	/* ... without --ram and --scale given, their values aren't (they're the options' own defaults) */
 	CHECK(machinecfg_from_options(&given, &opt, NULL, NULL, false, false));
 	CHECK(!given.ram_mb && given.scale < 0 && !given.rom[0] && !given.share[0]);
@@ -506,12 +531,14 @@ static void test_machine_options(void)
 	const char *rom = NULL, *share = NULL;
 	struct settings_machine whole = file->machine;
 	machinecfg_apply(&whole, &run, &rom, &share);           /* (no options: all of it) */
+	CHECK(run.old_world && run.slow_68k && run.enabler && !strcmp(run.enabler, "/Other Folder/System Enabler.bin"));
+	CHECK_EQ(run.mhz_68k, 40);
 	CHECK_EQ(run.ram_size, 256u << 20);
 	CHECK(!strcmp(rom, "/roms/Mac OS ROM") && !strcmp(share, "/Users/me/Shared") && !strcmp(run.nvram, "/Users/me/blue.nvram"));
 	CHECK(run.disks == 4 && !run.cdrom[0] && run.cdrom[1] && run.cdrom[2] && !run.cdrom[3]);
 	CHECK(!strcmp(run.disk[0], "/Volumes/Mac/Mac OS 9.img") && !strcmp(run.disk[1], "/iso/9.2.2.iso") &&
 	      run.disk[2] == NULL && !strcmp(run.disk[3], "/disks/second.img"));
-	CHECK(run.floppies == 2 && !strcmp(run.floppy[1], "/flop/two.img"));
+	CHECK(run.boot_floppy && run.floppies == 2 && !strcmp(run.floppy[1], "/flop/two.img"));
 	CHECK(run.scale == 0 && run.integer_scale && run.no_status_bar && run.no_gpu && run.no_modem && run.no_sound &&
 	      !run.no_net);
 	CHECK(!strcmp(run.modem_phonebook, "/Users/me/numbers.txt"));
@@ -608,6 +635,16 @@ static void test_restart_needed(void)
 	b.status_bar = 0;
 	CHECK(!machinecfg_restart_needed(&a, &b));
 	/* each of the switches the machine is made with */
+	b.old_world = 1;
+	CHECK(machinecfg_restart_needed(&a, &b));
+	a.old_world = 1;
+	CHECK(!machinecfg_restart_needed(&a, &b));
+	snprintf(b.enabler, sizeof b.enabler, "/other/enabler");
+	CHECK(machinecfg_restart_needed(&a, &b));
+	a.old_world = -1;
+	b.old_world = 0;
+	CHECK(!machinecfg_restart_needed(&a, &b));
+	b.enabler[0] = '\0';
 	int8_t *const switches[] = { &b.gpu, &b.net, &b.modem, &b.sound };
 	for (unsigned k = 0; k < 4; k++) {
 		*switches[k] = 0;
@@ -656,6 +693,9 @@ static void test_restart_needed(void)
 	snprintf(a.floppy[0], SETTINGS_PATH, "/f.img");
 	snprintf(b.floppy[0], SETTINGS_PATH, "/f.img");
 	CHECK(!machinecfg_restart_needed(&a, &b));
+	b.boot_floppy = true;
+	CHECK(machinecfg_restart_needed(&a, &b));
+	b.boot_floppy = false;
 	snprintf(b.floppy[0], SETTINGS_PATH, "/g.img");
 	CHECK(machinecfg_restart_needed(&a, &b));
 	b.floppies = 0;
@@ -675,6 +715,7 @@ static void test_reset(void)
 	settings_machine_init(&first);
 	first.ram_mb = 512;
 	snprintf(first.rom, sizeof first.rom, "/rom");
+	snprintf(first.enabler, sizeof first.enabler, "/other/enabler");
 	snprintf(first.nvram, sizeof first.nvram, "/n.nvram");
 	snprintf(first.share, sizeof first.share, "/share");
 	snprintf(first.phonebook, sizeof first.phonebook, "/book");
@@ -683,6 +724,7 @@ static void test_reset(void)
 	snprintf(first.drive[0].path, SETTINGS_PATH, "/hd.img");
 	snprintf(first.drive[1].path, SETTINGS_PATH, "/cd.iso");
 	first.floppies = 1;
+	first.boot_floppy = true;
 	snprintf(first.floppy[0], SETTINGS_PATH, "/f.img");
 	first.scale = 3;
 	first.integer_scale = 1;
@@ -705,7 +747,8 @@ static void test_reset(void)
 	CHECK(opt.ram_size == (uint32_t)MACHINECFG_DEFAULT_RAM_MB << 20);
 	CHECK(opt.disks == 1 && !strcmp(opt.disk[0], "/other.img") && !opt.cdrom[0] && !opt.disk[1] && !opt.cdrom[1]);
 	CHECK(opt.floppies == 0 && !opt.floppy[0] && !opt.floppy_drive);
-	CHECK(!rom && !share && !opt.share && !opt.rom_file && !opt.nvram && !opt.modem_phonebook);
+	CHECK(!opt.boot_floppy);
+	CHECK(!rom && !share && !opt.share && !opt.rom_file && !opt.enabler && !opt.nvram && !opt.modem_phonebook);
 	CHECK(opt.scale == 0 && !opt.integer_scale);
 	CHECK(!opt.no_gpu && !opt.no_net && !opt.no_modem && !opt.no_sound && !opt.no_status_bar);
 	CHECK(!opt.auto_cdrom && !opt.rom_from_disk && !opt.rom_chosen && opt.rom_disk == 0 && opt.rom_part == 0);
@@ -867,6 +910,7 @@ static void test_machines(void)
 	snprintf(m->share, SETTINGS_PATH, "/Users/me/Shared");
 	snprintf(m->nvram, SETTINGS_PATH, "/n/86.nvram");
 	snprintf(m->rom, SETTINGS_PATH, "/r/ROM");
+	snprintf(m->enabler, SETTINGS_PATH, "/elsewhere/Enabler");
 	snprintf(m->phonebook, SETTINGS_PATH, "/p/book.txt");
 	m->scale = 3;
 	m->integer_scale = 1;
@@ -900,6 +944,7 @@ static void test_machines(void)
 	CHECK(!warn[0]);
 	CHECK(!strcmp(again->machine.name, "Mac OS 9.2.2") && again->spares == 3);
 	const struct settings_machine *r = settings_machine_nth(again, 1);
+	CHECK(r && !strcmp(r->enabler, "/elsewhere/Enabler"));
 	CHECK(r && !strcmp(r->name, "Mac OS 8.6") && r->ram_mb == 64 && r->drives == 2 && !r->drive[0].cdrom &&
 	      r->drive[1].cdrom && !r->drive[1].path[0] && !strcmp(r->drive[0].path, "/disks/86.img"));
 	CHECK(r && r->floppies == 1 && !strcmp(r->floppy[0], "/f/one.img") && !strcmp(r->share, "/Users/me/Shared") &&

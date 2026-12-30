@@ -37,7 +37,7 @@ build them in DriverServicesLib instead, and only for nodes that also
 have `AAPL,interrupt-index`, which their Trampoline makes (each
 interrupt's slot in HWInfo's VectorLookupTable, whose slot n is source n
 here: the source again). The display, the USB controller, the
-sound chip and the Ethernet node have them (the Ethernet node only for
+sound chip and the Ethernet node have them (the bmac+ node only for
 its receive DMA channel, the one Blue raises; lanLib takes its set's
 last member, which is that channel's in the iMac's set of all three as
 well, and Open Transport doesn't stall with that one either: [findings.md](findings.md),
@@ -114,6 +114,11 @@ as A does.
 
 ## The modem
 
+On System 7.1.2, 7.5.3 and Mac OS 8.1 a diagnostic in the guest opened
+`.AOut` and `.AIn`, dialled a scripted endpoint, read the connection
+response and transmitted text to it. This checks the Mac's driver and
+modem path without placing a call on the network.
+
 The iMac's built-in 56K modem "appears to the system as a serial port that
 responds to the typical AT commands" (Apple's iMac Developer Note), and
 Blue's is one: a Hayes-compatible modem (`src/modem.c`) on the SCC's
@@ -176,6 +181,15 @@ answered there too (it's only kept: the modem needs no resetting).
 
 ## The serial port
 
+On System 7.1.2, 7.5.3 and Mac OS 8.1, guest driver calls to `.BOut`
+and `.BIn` exchanged text with a host pseudo-terminal. The serial driver
+writes 5 to the legacy SCC base plus `0x80` during setup. Treating that
+as a register selector misdirected the next writes and left receive off.
+On 7.5.3 and 8.1 LocalTalk can hold the port open (`portInUse`, −97).
+Choose **AppleTalk: Inactive** in Chooser and close it. The 8.1 test
+needed a restart with the setting saved in NVRAM. For System 7 printing,
+`--serial imagewriter` connects this port to [ImageWriter to PDF](printing.md#imagewriter-to-pdf).
+
 The iMac has no serial port, and the SCC's channel B is where it had its infrared
 port. Blue gives that channel to the Mac as a serial port (`src/serial.c`, joined to
 the SCC by `serial_setup()` and `serial_step()` in `nk.c`), on a host serial device
@@ -188,7 +202,9 @@ runs are the same instruction for instruction.
 
 - **The device tree** is as it was: `ch-b` keeps its `slot-names` of `IrDA`. Changing
   it did nothing that Mac OS shows (see [findings.md](findings.md)). With the
-  serial port and no modem (`--no-modem`) the `escc` nodes have `ch-b` alone.
+  serial port and no modem (`--no-modem`) the `escc` nodes normally have
+  `ch-b` alone. System 7.1.2 needs both channels described to avoid a startup
+  bus error. Channel A stays disconnected when the modem is disabled.
 - **The host's device** is opened non-blocking, with no controlling terminal and
   exclusive (`TIOCEXCL`: no other program has it meanwhile), raw (no echo or
   translation, no hardware flow control of the host's: the lines are the Mac's to use), at
@@ -270,11 +286,13 @@ the pointer moving changes nothing in the framebuffer. Cursors the
 library can't convert, Mac OS draws itself. Headless and
 instruction-time runs have none (the driver is as it was without it),
 so Mac OS draws the pointer into the framebuffer as before; screenshots
-show it either way.
+show it either way. Old World Mode enables hardware cursors on installed
+7.1.2 (with the modem present), 7.5.3 and 8.1 systems. Installer CDs,
+startup floppies and untested early versions keep software cursors.
 
 ## Sound
 
-The sound chip (`src/burgundy.c`) is a Burgundy, the codec of the original
+By default the sound chip (`src/burgundy.c`) is a Burgundy, the codec of the original
 iMac, on the Mac I/O "davbus", which Mac OS drives with its own driver stack
 from the System file (`.DAVAudio`, DAVAudioLib, SndHWLib and its
 BurgundyPlugin, and the 'awgc' sound output, input and port components;
@@ -320,11 +338,68 @@ by it), and `vendor-id`/`device-id` (Apple, 1), which pick the iMac's port
 layout in the 'soph' component; without them the output device opens but
 never plays. The codec's status says it's valid (bit 22), which Mac OS's
 sound plug-in polls for (see [Mac OS 9.2.2](bring-up.md#mac-os-922-from-its-cd)).
-On Mac OS 9.0.x (the System file's version on the startup disk) the node
-says the chip has output only (`hardware-types` 2), which keeps that
-version's buggy sound input component away (see [Mac OS 9](bring-up.md#mac-os-9)):
-there, Mac OS records nothing. [findings.md](findings.md) has what
+The sound node omits `hardware-types`, as on the iMac. This lets Mac OS
+use both input and output, including on [9.0 and 9.0.4](bring-up.md#mac-os-9).
+`--no-mic` supplies silence without changing the device tree. [findings.md](findings.md) has what
 Mac OS sets for each input.
+
+**Old World Mode, retail Mac OS 8.1.** Blue keeps the iMac identity and
+uses an AWACS (revision 2) on the same `davbus` and DBDMA channels. The
+codec takes 12-bit writes. The host hears the speaker (output C); the
+headphone jack is empty. The driver uses `AAPL,interrupts` directly, with
+low-bit-first numbering within each byte. It installs its own handlers,
+so this node has no Driver Services interrupt set. The device tree lists
+`davbus` and Ethernet before the serial controllers on this system. With
+the modem present, listing the serial controllers first caused a startup
+fault that didn't occur in the default headless configuration.
+
+On a matching Mac OS Standard (HFS) installation without an iMac enabler,
+`src/oldworld.c` adds
+the System file's own `DAVAudioLib` and `GCAwacsLib` to the iMac startup
+table (`gtbl` 37) on the prepared copy. It also selects the port layout
+for machine 407 in the sound component and converts the driver's interrupt
+table indices to the ROM's numbering. In the mapped copy of the patched
+1.7.1 ROM, QuickDraw leaves 8 KB of stack space for interrupts instead of
+2 KB. Without that room a sound interrupt during startup drawing can
+overwrite the application heap. The source image and ROM file stay intact.
+The installer CD keeps its original driver. Blue reuses existing prepared
+disks; to prepare an older copy that lacks sound, attach that image directly.
+
+Monitors & Sound shows Built-in at 44.100 kHz and plays alerts. For the
+microphone, choose **Sound In** under **Sound Monitoring Source** on the
+Sound tab. The initial selection can be CD. The 8.1 `.AppleSoundInput`
+driver needs a separate `awacs` node under Mac I/O. It shares the addresses
+and interrupt numbers of `davbus`. Opening the recording dialog starts
+input DMA for its level meter, including before Record is clicked.
+
+**Old World Mode, System 7.1.2 and 7.5.3.** These installations lack the
+PCI audio drivers. Blue puts **Blue Audio**, a Sound Manager 3 output
+component, in the Extensions folder on the prepared HFS copy. Sound Out
+lists Blue Audio at 44.100 kHz, 16-bit stereo. A name, an icon and the
+three lists of available formats are important: the Sound control panel
+can crash when it has no device to list or gets a missing list handle.
+On 7.1.2 install Blue Enhancements as well: its `LoadResource` fix is
+needed to open the Sound control panel reliably. Installer CDs are
+unchanged. As with 8.1, attach an older
+prepared disk directly to prepare a copy with sound.
+
+The component (`tools/sound7.s`, assembled in `src/sound7.inc`) registers
+as `sdev` subtype `awgc`, the iMac's `snhw` value. A Time Manager task
+asks the System 7.5.3 mixer for up to 512 frames per tick and passes them
+to Blue through the upper half of the sound register page. The 7.1.2
+installation has no `mixr` component, so `src/sound7.c` mixes up to eight
+uncompressed PCM sources and the guest calls their completion routines.
+Both paths use the same host playback and WAV capture as the codecs.
+
+For **Sound In**, choose **Built-in**. When Blue Audio opens, Blue checks
+the resident `.AppleSoundInput` driver against the two supported System 7
+versions. In RAM only, Blue replaces the Apple Sound Chip start and stop
+routines with a Time Manager task (`tools/sound7input.s`), and the FIFO
+read with a request for 512 unsigned 8-bit mono samples. The guest driver
+still handles the Sound Manager calls, recording buffers and callbacks.
+An existing Blue Audio installation needs no update. The meter alone and
+a paused recording get silence. **Alert Sounds → Add** can record and
+play back a microphone sample on both systems.
 
 CD audio from the CD-ROM drives is described in
 [drives.md](drives.md#cds-audio-and-cue-sheets).
@@ -338,7 +413,8 @@ gaps, and a stall of the host is made up within seconds).
 The microphone is the host's default sound input, through SDL2's capture
 (`src/audio.c`, `src/mic.c`), in real time only. Blue opens it only while
 Mac OS records from the built-in microphone or the sound-in jack (input DMA
-running with one of their channels captured, for a tenth of a second), and
+with one of those channels selected, or System 7 input reads, sustained
+for a tenth of a second), and
 closes it two seconds after Mac OS stops; the status bar's Microphone
 light is on while it's open, and the F12 menu says so and turns sound
 input off (Mac OS then records silence; the choice is kept in the settings
@@ -423,7 +499,8 @@ host network's timing then makes them unreproducible), and
 `BLUE_LOG_NET=1` logs the driver's calls. Frame counts are printed at
 exit.
 
-For Ethernet (`src/net.c`), no chip is emulated. On New World Macs the
+In normal mode (`src/net.c`), Blue uses the iMac's `bmac+` interface.
+On New World Macs the
 firmware supplies the hardware layer of Mac OS's Ethernet driver, as a
 code fragment in the `ethernet` node's `lanLib,AAPL,MacOS,PowerPC`
 property, which the ROM registers as the shared library lanLib; Open
@@ -440,7 +517,77 @@ instead: every 2 ms while there has been traffic in the last second and
 every 10 ms otherwise.) Mac OS Setup Assistant needs a network interface;
 without one it quit with error type 2.
 
+### Old World Mode Ethernet
+
+**System 7.1.2** uses classic networking. Blue supplies the Ethernet
+driver. The network protocols and control panels come from your own
+Mac software, and each works independently:
+
+- For TCP/IP, put **MacTCP** in `System Folder:Control Panels` and
+  restart. Select **Ethernet Built-In** in MacTCP. For Blue's NAT, use
+  **More… → Manually**, address `10.0.2.15`, subnet mask `255.255.255.0`,
+  gateway `10.0.2.2` and DNS `10.0.2.3`. Close the panel and restart if
+  requested. MacTCP's server option predates DHCP. MacTCP 1.1.1 (on the
+  Power Macintosh CD in the VICOM demo's files for Control Panels) and
+  2.0.6 (in the 7.5.3 CD's PowerTalk connectivity extras) both worked in
+  local packet tests. EtherTalk and Open Transport aren't required.
+- For AppleTalk over Ethernet, install **EtherTalk Phase 2** in
+  `System Folder:Extensions` under that name and restart. The version
+  tested was 2.5.7 from an installed System 7.5.3. Keep AppleTalk active
+  in Chooser and use **EtherTalk Alternative** in Network. With the
+  extension installed, Blue redirects the default built-in port in PRAM
+  to that port. Choosing LocalTalk or the other EtherTalk port can
+  prevent startup. NAT does not connect AppleTalk peers; use a bridged
+  network for that. Without the extension the Network panel can report
+  that AppleTalk didn't load. This doesn't prevent MacTCP from working.
+
+On System 7.5.3 and Mac OS 8.1 with Open Transport, select **Alternate
+Ethernet** in TCP/IP, choose **Using DHCP Server** and make TCP/IP active.
+To request a lease immediately, choose **Edit → User Mode → Advanced**,
+open **Options**, uncheck **Load only when needed**, close TCP/IP and save.
+Reopen it to check the address (`10.0.2.15` behind Blue's NAT). The same
+host network settings apply as in normal mode.
+
+The iMac keeps its identity. On installed Old World Mode systems from
+System 7.5 onward, the Ethernet node describes MACE. Installer CDs keep
+the original firmware node. The `enet` 57 driver in these System
+files and the PDM driver in 7.5.3's Apple Built-In Ethernet expect a
+NuBus Power Mac's DMA buffers and interrupt tables. The 8.1 installation
+tested here has no separate built-in Ethernet extension. Open Transport's
+NuBus port scanner also looks for a classic driver named `.ENET0`. Blue
+supplies that driver in guest memory: once the System resource map is
+available, a GetNamedResource wrapper answers that one `DRVR` lookup and
+installs the driver in a free unit table slot. Other lookups go to the
+original routine. System 7.1.2 keeps the original firmware node and also
+gets a wrapper for direct `.ENET0` opens, so an application can start
+MacTCP without first opening its control panel. With EtherTalk installed,
+the `lmgr` 0 lookup starts at the System file, which has the LAP Manager
+that System Enabler 356 overrides with a stub. No driver is added to the
+System file or enabler.
+
+When the 7.1.2 enabler leaves the LAP Manager unavailable, Network and
+Chooser check for different sentinel values. Once Finder is running,
+Blue gives both a callable entry returning −1. This avoids a Chooser
+type 10 error without overriding a running LAP Manager.
+
+Blue implements the MACE reset, address and MAC enable registers used by
+this path. Blue-specific ports on the same page handle classic driver
+control requests, received packets and cancellations. `EWrite` gathers the guest's
+buffers; a VBL task hands up to eight frames per tick to registered protocol
+handlers. For protocols registered with a null handler the driver instead
+completes queued `ERead` requests (up to 32 outstanding), including
+`ERdCancel`. Protocol zero handles 802.3 frames such as EtherTalk's SNAP
+packets. The PDM DMA engine and general MACE DMA aren't emulated.
+
 ## USB
+
+Old World Mode leaves the emulated controller in the iMac device tree.
+Only 8.1 can connect host USB devices in this mode. With a simulated
+libusb device, 8.1 assigned an address and read the device, string and
+configuration descriptors. Using the device requires compatible USB
+extensions and a driver in Mac OS. Blue skips saved USB devices on
+System 7 and 8.0 and keeps the selections for later. Serial devices and
+the ADB mouse work independently of passthrough.
 
 Blue's USB controller (`src/ohci.c`) is an OpenHCI 1.0a controller (an
 OPTi 82C861's PCI IDs, class 0c0310) with a root hub of two ports, driven

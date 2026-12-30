@@ -9,6 +9,7 @@
 #include <string.h>
 #include <unistd.h>
 
+#include "../src/adb.h"
 #include "../src/be.h"
 #include "../src/density.h"
 #include "../src/display.h"
@@ -242,6 +243,17 @@ static void test_font(void)
 
 /* ---- the keys that are down, as the Mac's firmware asks (C held: start up from a CD): the real window, SDL's events ---- */
 
+/* The Extended Keyboard's raw codes, before the guest's KMAP translates them. */
+static void test_modifiers(void)
+{
+	static const uint8_t codes[] = { 0x36, 0x38, 0x3A, 0x37, 0x7D, 0x7B, 0x7C, 0x37 };
+	for (unsigned k = 0; k < sizeof codes; k++)
+		CHECK_EQ(display_hid_to_adb(224 + k), codes[k]);
+	static const uint8_t arrows[] = { 0x3C, 0x3B, 0x3D, 0x3E };
+	for (unsigned k = 0; k < sizeof arrows; k++)
+		CHECK_EQ(display_hid_to_adb(79 + k), arrows[k]);
+}
+
 struct keys_test {
 	int (*push)(void *event);       /* SDL_PushEvent */
 	bool no_window;
@@ -279,6 +291,68 @@ static bool settles(struct display *d, uint8_t adb_key, bool held)
 	return false;
 }
 
+/* Take the next key as the machine does and check what the guest reads from the keyboard. */
+static void expect_key(struct display *d, struct adb_bus *b, uint8_t code, bool down)
+{
+	struct display_event ev;
+	for (unsigned k = 0; k < 100; k++) {
+		display_wait(d, 10000000);
+		while (display_poll(d, &ev)) {
+			if (ev.type != DISPLAY_EVENT_KEY)
+				continue;
+			adb_key(b, ev.adb_key, ev.down);
+			uint8_t r[8] = { 0 };
+			CHECK_EQ(adb_command(b, 0x2C, NULL, 0, r), 2);
+			CHECK_EQ(r[0], code | (down ? 0 : 0x80));
+			CHECK_EQ(r[1], 0xFF);
+			return;
+		}
+	}
+	CHECK(false);
+}
+
+static void modifier_events(struct keys_test *t, struct display *d)
+{
+	struct adb_bus b;
+	adb_init(&b);
+	for (int sc = 224; sc <= 226; sc++) {   /* Control, Shift and Option; the right ones are four on */
+		uint8_t left = display_hid_to_adb(sc), right = display_hid_to_adb(sc + 4);
+		push_key(t, 0x300, false, sc);
+		push_key(t, 0x300, false, sc + 4);
+		expect_key(d, &b, left, true);
+		expect_key(d, &b, right, true);
+		CHECK(display_key_held(d, left) && display_key_held(d, right));
+		push_key(t, 0x301, false, sc + 4);
+		expect_key(d, &b, right, false);
+		CHECK(display_key_held(d, left) && !display_key_held(d, right));
+		CHECK(adb_key_held(&b, left) && !adb_key_held(&b, right));
+		push_key(t, 0x300, false, sc + 4);
+		expect_key(d, &b, right, true);
+		push_key(t, 0x301, false, sc);
+		expect_key(d, &b, left, false);
+		CHECK(!display_key_held(d, left) && display_key_held(d, right));
+		CHECK(!adb_key_held(&b, left) && adb_key_held(&b, right));
+		push_key(t, 0x301, false, sc + 4);
+		expect_key(d, &b, right, false);
+		CHECK(!display_key_held(d, right));
+	}
+	/* Both Commands share a code. Only the last release ends Command-C; Shift stays down. */
+	push_key(t, 0x300, false, 229);
+	push_key(t, 0x300, false, 231);
+	push_key(t, 0x300, false, 227);
+	push_key(t, 0x301, false, 231);
+	push_key(t, 0x300, false, 6);
+	expect_key(d, &b, 0x7B, true);
+	expect_key(d, &b, 0x37, true);
+	expect_key(d, &b, 0x08, true);
+	CHECK(display_key_held(d, 0x37) && display_key_held(d, 0x08));
+	push_key(t, 0x301, false, 227);
+	expect_key(d, &b, 0x37, false);
+	CHECK(!display_key_held(d, 0x37) && !display_key_held(d, 0x08) && display_key_held(d, 0x7B));
+	push_key(t, 0x301, false, 229);
+	expect_key(d, &b, 0x7B, false);
+}
+
 static int keys_body(void *arg)
 {
 	struct keys_test *t = arg;
@@ -288,6 +362,7 @@ static int keys_body(void *arg)
 		return -1;
 	}
 	CHECK(!display_key_held(d, 0x08) && !display_key_held(NULL, 0x08));
+	modifier_events(t, d);
 	push_key(t, 0x300, false, 6);                           /* C down: ADB's 0x08 */
 	CHECK(settles(d, 0x08, true));
 	CHECK(!display_key_held(d, 0x09));                      /* (V isn't) */
@@ -335,5 +410,6 @@ void test_display(void)
 	test_density();
 	test_icon();
 	test_font();
+	test_modifiers();
 	test_keys_held();
 }

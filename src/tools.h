@@ -48,13 +48,12 @@
 #define HOSTCALL_TOOLS_GL_TEST 0x107u   /* the OpenGL test application (gltest.h) */
 #define HOSTCALL_TOOLS_PIPPIN 0x108u    /* the Pippin library's (pippin.h) */
 #define HOSTCALL_TOOLS_ISP 0x109u       /* the InputSprocket driver's (isp.h) */
-#define HOSTCALL_TOOLS_HOSTWIN 0x10Au   /* reverse seamless mode's host-window proxy (hostwin.h) */
 #define TOOLS_VOLUME_SIZE (2u << 20)
 
 /* The tools' files, in the volume's order */
 enum {
 	TOOLS_ENHANCEMENTS, TOOLS_3D_ENGINE, TOOLS_GL_LIBRARY, TOOLS_GL_MEMORY, TOOLS_GL_UTILITY, TOOLS_PIPPIN, TOOLS_ISP,
-	TOOLS_HOSTWIN, TOOLS_FILES
+	TOOLS_FILES
 };
 #define TOOLS_GL_FIRST TOOLS_GL_LIBRARY
 #define TOOLS_GL_FILES 3
@@ -114,17 +113,21 @@ struct helper_click {
 
 struct helper {
 	struct ndrv_layout layout;      /* of the helper's fragment */
-	uint32_t v1_extra, v2_extra, v3_extra, v4_extra;  /* ... and where versions 1's to 4's data are */
+	uint32_t v1_extra, v2_extra, v3_extra;  /* ... and where versions 1's, 2's and 3's data are */
 	bool running;
 	bool quit;                      /* to quit when it next looks (see install.h) */
 	unsigned long quits;            /* times it has quit (asked by Blue or by the Process Manager) */
 	bool old;                       /* an older copy has run (see current()) */
 	bool patched;                   /* its Scrap Manager patches are in place */
 	uint32_t patched_toc;           /* ... by the copy with this data */
-	bool delivering;                /* a patch is putting the host's text in the scrap */
+	bool delivering;                /* front application: clipboard delivery or redraw in progress */
 	unsigned long serial;           /* ... this one (clip.h) */
 	uint32_t handle, size;          /* ... from this buffer (a handle), this big */
 	unsigned long launches, switches, failures;
+	unsigned early_version;         /* System release in Old World Mode, otherwise zero */
+	uint32_t graf;                  /* System 7: locked QuickDraw globals and switch record */
+	uint32_t load_resource;         /* 7.1.2: original LoadResource, before the cache-flush wrapper */
+	bool redraw_pending;            /* repaint in the front process after a mode switch */
 	int32_t last_error;             /* of the last mode switch that failed */
 	unsigned long scrap_calls;      /* to the patches */
 	/* which process is in front, asked for as it looks round (while Blue wants to know: a Pippin title runs) */
@@ -161,12 +164,11 @@ struct helper {
 	enum helper_open_kind open_kind;
 	int16_t open_vref;
 	unsigned long opens;            /* volumes/Trash opened in Finder */
-	/* reverse seamless mode: launch "Blue Host Windows" from Extensions */
-	bool launch_hostwin;
-	unsigned long hostwin_launches;
 };
 
 void helper_init(struct helper *h);
+bool helper_supports_resize(unsigned early_version);
+bool helper_can_resize(const struct helper *h);
 bool helper_finder_front(const struct helper *h);
 
 /* Runs the helper for one host call: its main routine, a patch, or a resumption after a callout. */

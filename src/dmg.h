@@ -19,6 +19,9 @@
 
 struct dmg;
 
+/* MacBinary I/II/III: validate the 128-byte header and locate both forks. */
+int macbinary_forks(const uint8_t *header, uint64_t size, uint32_t *data_len, uint64_t *rsrc, uint32_t *rsrc_len);
+
 /*
  * Opens an image of these kinds: 1 (and *out), 0 if the file isn't one (or
  * can't be opened), -1 if it is but can't be read here, with the reason in

@@ -20,7 +20,7 @@
 enum rom_format {
 	ROM_FORMAT_RAW,         /* 4 MB OldWorld ROM dump */
 	ROM_FORMAT_BOOTINFO,    /* NewWorld "Mac OS ROM" file with an LZSS Toolbox image */
-	ROM_FORMAT_PARCELS,     /* ... with parcels (Mac OS 9.1 on), the Toolbox image one of them */
+	ROM_FORMAT_PARCELS,     /* ... with parcels, the Toolbox image one of them */
 };
 
 struct rom {

@@ -7,7 +7,7 @@ title's own mapping; and in games that use InputSprocket (Apple Game
 Sprockets' input library), as game controllers of their own, through a
 driver among the guest tools.
 This document describes how. How to use them is in the
-[README](../README.md#game-controllers); how the window takes the pads
+[user guide](guide.md#game-controllers); how the window takes the pads
 from SDL2 is in [window.md](window.md#game-controllers).
 
 ## Pads and the mapper
@@ -141,7 +141,7 @@ the run only.
 ### The machine
 
 The file also keeps the machine `blue boot` starts (`--save`, see the
-[README](../README.md#starting-the-same-machine-each-time)), in sections
+[user guide](guide.md#starting-the-same-machine-each-time)), in sections
 of their own, which the launcher keeps as well as `--save` does, and the
 menu's Settings (F12) for a run that is the saved machine (see
 [Settings in a run](window.md#settings-in-a-run)):
@@ -261,9 +261,15 @@ Apple's own, `insi`) in the Extensions folder for each game that starts
 it, and calls those its drivers. Blue Game Controllers is one, among the
 guest tools (`src/isp.c`, a fragment built as the other tools are: every
 entry a host call, its logic Blue's, calling InputSprocket and the
-Toolbox through its imports in turn). InputSprocket itself is Apple's:
-games that use it install it. It has been tried with InputSprocket 1.4.1
-(Mac OS 8.6's era) and Unreal Tournament.
+Toolbox through its imports in turn). The installer includes the driver
+even on System 7.1.2. It has no startup code. Its InputSprocketLib imports
+are weak: if any are missing, initialization and device discovery return
+without registering pads or starting a timer. Keyboard and mouse mappings
+remain available. InputSprocket itself is Apple's and comes with many games.
+With InputSprocket 1.4 on System 7.5.3 and Mac OS 8.1, `ISpStartup` registered
+a simulated gamepad and the driver pushed data for its 18 elements. `ISpShutdown`
+completed normally. The driver has also been tried with InputSprocket 1.4.1
+and Unreal Tournament on 8.6.
 
 **Devices.** As the driver is loaded (its initialization routine, as
 Apple's drivers of the time do; and when InputSprocket 1.7 calls its

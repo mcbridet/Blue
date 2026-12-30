@@ -22,8 +22,7 @@
 #include "gltest.h"
 #include "gpu.h"
 #include "hfsread.h"
-#include "hostwin.h"
-#include "hostwin_host.h"
+#include "imagewriter.h"
 #include "install.h"
 #include "jit.h"
 #include "macio.h"
@@ -38,6 +37,7 @@
 #include "nvram.h"
 #include "ofnvram.h"
 #include "ohci.h"
+#include "oldworld.h"
 #include "pci.h"
 #include "perf.h"
 #include "physmap.h"
@@ -312,7 +312,7 @@ static int add_region(struct nk_region *out, int n, int max, struct nk_region r)
 }
 
 /*
- * ROM files from Mac OS 9.1 on leave the address space out of ConfigInfo
+ * ROM files with parcels leave the address space out of ConfigInfo
  * (the Trampoline in the same file hands the kernel a page map instead).
  * It's laid out here as earlier ROMs describe it, at the logical addresses
  * ConfigInfo still gives.
@@ -548,6 +548,7 @@ struct machine {
 	struct opengl opengl;           /* ... and OpenGL */
 	struct gltest gltest;           /* ... and its test application (gltest.h) */
 	struct install install;         /* ... and installing them (see tools_startup()) */
+	struct oldworld_startup early;  /* version and actual startup drive for the early guest tools */
 	bool tools_offer;               /* ... which is offered in this run */
 	unsigned tools_disk, tools_part;        /* ... on this drive's partition */
 	uint16_t watched_trap;          /* the trap the idle hook stops at (see watch_trap()) */
@@ -566,6 +567,9 @@ struct machine {
 	struct perf perf;
 	/* instruction time at another rate (the script's "clock"): this many million per guest second */
 	unsigned clock_mips;
+	bool slow_68k;
+	unsigned mhz_68k;
+	uint64_t slow_68k_due;
 	uint64_t clock_tb, clock_icount;
 	uint64_t perf_ns, perf_cycles, perf_insns, perf_icount, perf_idle_ns, perf_disk_read, perf_disk_written;
 	unsigned want_w, want_h;        /* screen size the window asks for (0: none) */
@@ -573,11 +577,8 @@ struct machine {
 	unsigned follow_w, follow_h;    /* the screen's size while the helper ran (0: it hasn't): what a restart goes back to */
 	struct display *display;        /* host window, if open */
 	bool window_follows;            /* ... told the screen follows its size (display_follow()) */
-	bool hw_cursor;                 /* ... and the display driver offers Mac OS a hardware cursor for it */
 	struct seamless seamless;
 	bool seamless_wanted, seamless_active, seamless_show_desktop;
-	struct hostwin hostwin;
-	bool reverse_wanted, reverse_active, reverse_launched;
 	bool host_focused;
 	bool seamless_was_active, seamless_was_focused, seamless_was_finder;
 	uint8_t shown_clut[256][3];     /* the CLUT the window was last handed */
@@ -713,6 +714,7 @@ struct machine {
 	char forward_why[300];          /* why a port forwarded to the guest isn't in place ("": all are) */
 	char net_why[240];              /* why there's no network behind the guest's Ethernet ("": there is) */
 	const struct nk_boot_options *net_opt;  /* (for net_started(), which may come later: see net.h) */
+	bool usb_allowed;               /* host passthrough: Mac OS 8.1 or newer */
 	struct usbhost_info usb_listed[UI_USB_DEVICES]; /* the host's devices, as the menu lists them */
 	unsigned usb_listed_count;
 	char usb_lost[OHCI_PORTS][16];  /* a device unplugged from the host, by VID:PID: it comes back if plugged in again */
@@ -728,7 +730,9 @@ struct machine {
 	int usb_wheel_rem;              /* fractional WHEEL_LINE remainder for usbmouse */
 	struct printer printer;         /* the virtual printer at 10.0.2.5, which a restart keeps (its jobs are on the host) */
 	/* the Mac's serial port, on the SCC's channel B where the infrared port was (see serial_setup()) */
-	bool serial_on;                 /* it's there: a host device was chosen for it (the run isn't in instruction time) */
+	bool serial_on;                 /* a host device or the virtual ImageWriter was chosen */
+	bool imagewriter_on;
+	struct imagewriter imagewriter;
 	struct serial serial;           /* ... the host's side of it, which a restart keeps open */
 	char serial_spec[SERIAL_PATH];  /* ... what it was opened as */
 	uint64_t serial_poll_ns;        /* ... host time it was last serviced */
@@ -857,7 +861,7 @@ static void init_info_records(struct machine *m)
 			put_be32(k + KDP_VEC_SYSTEM + t * KDP_VEC_COUNT * 4 + v * 4, hw_stub(m, t, v));
 
 	/*
-	 * ROM files from Mac OS 9.1 on start Multiprocessing Services
+	 * ROM files with parcels start Multiprocessing Services
 	 * themselves and want a NanoKernel 2 underneath: one that runs Mac OS
 	 * as its "blue" task, in the blue process (see mp.h). The ROM checks
 	 * that the blue process has ID 1, the first one a NanoKernel 2 makes.
@@ -1331,6 +1335,11 @@ static void scc_to_serial(void *ctx, uint8_t byte, uint64_t tb)
 {
 	struct machine *m = ctx;
 	(void)tb;
+	if (m->imagewriter_on) {
+		if (imagewriter_send(&m->imagewriter, byte))
+			scc_rx_ready(&m->scc, SCC_B);
+		return;
+	}
 	serial_send(&m->serial, byte);
 }
 
@@ -1338,13 +1347,21 @@ static int serial_to_scc(void *ctx, uint64_t tb)
 {
 	struct machine *m = ctx;
 	(void)tb;
-	return serial_recv(&m->serial);
+	return m->imagewriter_on ? imagewriter_recv(&m->imagewriter) : serial_recv(&m->serial);
 }
 
 static void scc_lines_to_serial(void *ctx, bool dtr, bool rts, uint64_t tb)
 {
 	struct machine *m = ctx;
 	(void)tb;
+	if (m->imagewriter_on) {
+		if (!dtr) {
+			if (m->imagewriter.len || m->imagewriter.failed)
+				printer_imagewriter(&m->printer, &m->imagewriter);
+			imagewriter_reset(&m->imagewriter);
+		}
+		return;
+	}
 	serial_set_lines(&m->serial, dtr, rts);
 }
 
@@ -1353,6 +1370,12 @@ static void serial_setup(struct machine *m, const struct nk_boot_options *opt)
 {
 	scc_attach(&m->scc, SCC_B, &(struct scc_port){ scc_to_serial, serial_to_scc, scc_lines_to_serial, m });
 	m->serial_why[0] = '\0';
+	m->imagewriter_on = !strcasecmp(opt->serial, SERIAL_IMAGEWRITER);
+	if (m->imagewriter_on) {
+		serial_close(&m->serial);
+		printf("serial: ImageWriter on the printer port (Faster or Best, Automatic feed)\n");
+		return;
+	}
 	if (serial_is_open(&m->serial) && !strcmp(m->serial_spec, opt->serial)) {
 		serial_set_lines(&m->serial, false, false);     /* (the Mac is new: its lines are low, and it sets its format when it opens the port) */
 		m->serial.formatted = false;
@@ -1559,28 +1582,43 @@ static bool startup_system(const struct machine *m, const struct nk_boot_options
 	return false;
 }
 
-/* The startup disk's System version, from its System file's 'vers' 1 (as 0x0922 for 9.2.2), or 0 if it isn't known */
-static unsigned system_version(const struct hfsread_found *system)
-{
-	enum { TYPE_VERS = 0x76657273 };
-	unsigned version = 0;
-	struct rsrc r;
-	for (unsigned n = 0; system && !rsrc_find(system->data, system->size, TYPE_VERS, n, &r); n++)
-		if (r.id == 1 && r.len >= 2)
-			version = (unsigned)r.data[0] << 8 | r.data[1];
-	return version;
-}
-
 /* The wrappers of new HFS+ disks (no System Folder yet) given the startup disk's System file, for Mac OS's installer */
 static void fill_wrappers(struct machine *m, const struct hfsread_found *system)
 {
-	for (unsigned k = 0; system && k < m->disks; k++) {
+	for (unsigned k = 0; k < m->disks; k++) {
 		struct disk *d = &m->disk[k];
 		for (unsigned p = 0; p < d->partitions && d->fd >= 0 && !d->read_only && !d->removable; p++)
 			if (disk_wrapper_fill(d->fd, d->part[p].offset, d->part[p].size, system->data, system->size) > 0)
 				printf("disk %u: %s: its HFS wrapper given the startup disk's System file, as Mac OS's "
 				       "installer expects of a new disk\n", k, d->path);
 	}
+}
+
+/* Only use System 7.1.2's LAP Manager if the guest has the EtherTalk
+ * extension. Otherwise it falls back to LocalTalk on a missing port. */
+static bool has_ethertalk(const struct disk *d)
+{
+	for (unsigned i = 0; i < d->partitions; i++) {
+		struct disk_reader reader = { d, i };
+		struct hfsread_volume v;
+		struct hfsread_file ext, file;
+		if (!disk_bootable(d, i) || hfsread_open_with(&v, disk_read, &reader, d->part[i].size) || !v.blessed)
+			continue;
+		if (hfsread_lookup(&v, v.blessed, "Extensions", &ext) != 1 || !ext.folder ||
+		    hfsread_lookup(&v, ext.id, "EtherTalk Phase 2", &file) != 1 ||
+		    file.type != 0x61646576 || file.creator != 0x65743230 || /* adev/et20 */
+		    !file.rsrc.size || file.rsrc.size > 1024 * 1024)
+			return false;
+		/* A compressed installer file or a file without atlk 10 can't
+		 * service that port. Don't switch the startup selection to it. */
+		uint8_t *fork = malloc(file.rsrc.size);
+		struct rsrc r;
+		bool found = fork && !hfsread_read(&v, &file.rsrc, 0, fork, file.rsrc.size) &&
+			     !rsrc_find(fork, file.rsrc.size, 0x61746C6B, 0, &r) && r.id == 10 && r.len;
+		free(fork);
+		return found;
+	}
+	return false;
 }
 
 /* The guest's Ethernet has the host's network behind it: bridged, or behind NAT with the virtual printer */
@@ -1660,7 +1698,6 @@ static int setup_machine(struct machine *m, const struct nk_boot_options *opt)
 	video_init(&m->video, &m->mem, FB_BASE, FB_SIZE, TIMEBASE_HZ);
 	helper_init(&m->helper);
 	seamless_init(&m->seamless);
-	hostwin_init(&m->hostwin);
 	m->helper.log_wheel = getenv("BLUE_LOG_WHEEL") != NULL;
 	isp_init(&m->isp, TIMEBASE_HZ);
 	m->isp.log = getenv("BLUE_LOG_PADS") != NULL;
@@ -1670,7 +1707,7 @@ static int setup_machine(struct machine *m, const struct nk_boot_options *opt)
 	m->rave.log = getenv("BLUE_LOG_RAVE") != NULL;
 	m->rave.fps = getenv("BLUE_RAVE_FPS") != NULL;
 	opengl_init(&m->opengl, &m->mem);
-	m->opengl.gpu = m->gpu;
+	m->opengl.gpu = opt->old_world ? NULL : m->gpu;
 	m->opengl.video = &m->video;
 	m->opengl.log = getenv("BLUE_LOG_GL") != NULL;
 	m->opengl.fps = getenv("BLUE_GL_FPS") != NULL;
@@ -1681,26 +1718,45 @@ static int setup_machine(struct machine *m, const struct nk_boot_options *opt)
 			fprintf(stderr, "BLUE_PERF: no processor counters here\n");
 	}
 	m->video.log = opt->log_hostcalls;
-	m->video.hw_cursor = m->hw_cursor;
-	size_t ndrv_size = video_build_ndrv(&m->video, m->display_ndrv, sizeof m->display_ndrv, HOSTCALL_VIDEO_DRIVER);
 
 	size_t disk_ndrv_size[NK_MAX_DISKS] = { 0 };
 	bool parcels = m->rom->format == ROM_FORMAT_PARCELS;
 	bool boot = false;
 	unsigned boot_disk = 0, boot_map_entry = 0;
+	unsigned prepared = NK_MAX_DISKS;
+	if (opt->old_world) {
+		char message[512];
+		int rc = oldworld_start(opt, &m->early, m->disk, &m->mem, message, sizeof message);
+		fprintf(stderr, "%s\n", message);
+		if (rc != 1)
+			return -1;
+		prepared = m->early.drive;
+		m->seamless.early = true;
+		m->helper.early_version = m->early.version;
+	}
+	m->usb_allowed = oldworld_usb(opt->old_world, m->early.version);
+	m->slow_68k = opt->realtime && opt->slow_68k;
+	m->mhz_68k = opt->mhz_68k ? opt->mhz_68k : 8;
+	m->video.hw_cursor = opt->window && opt->realtime && oldworld_cursor(opt, &m->early, m->modem_on);
+	size_t ndrv_size = video_build_ndrv(&m->video, m->display_ndrv, sizeof m->display_ndrv, HOSTCALL_VIDEO_DRIVER);
 	for (unsigned k = 0; k < opt->disks + (opt->share != NULL) && k < NK_MAX_DISKS; k++) {
 		struct disk *d = &m->disk[k];
 		bool swap = k < opt->disks && opt->cdrom[k] && m->cd_swap;
 		if (k == opt->disks && m->share_swap)
 			disk_open_removable(d, &m->mem, share_disk(opt->share));
-		else if (swap ? disk_open_cdrom(d, &m->mem, m->cd_path[k][0] ? m->cd_path[k] : NULL) :
+		else if (k != prepared && (swap ? disk_open_cdrom(d, &m->mem, m->cd_path[k][0] ? m->cd_path[k] : NULL) :
 			 k < opt->disks ? disk_open(d, &m->mem, opt->disk[k], opt->cdrom[k], opt->cdrom[k]) :
-					  disk_open_backend(d, &m->mem, share_disk(opt->share)))
+					  disk_open_backend(d, &m->mem, share_disk(opt->share)))) {
+			if (prepared < NK_MAX_DISKS && prepared > k)
+				disk_close(&m->disk[prepared]);
 			return -1;
+		}
 		m->disks = k + 1;
 		d->log = opt->log_hostcalls;
 		d->boot_gestalt = parcels;
-		d->unit = (PCI_DEVFN_DISK + 8 * k) >> 3;
+		d->fixed_icon = m->early.version && m->early.version < 0x800 && k < opt->disks &&
+				!opt->cdrom[k] && !(opt->boot_floppy && k == prepared);
+		d->unit = disk_devfn(k) >> 3;
 		disk_ndrv_size[k] = disk_build_ndrv(d, m->disk_ndrv[k], sizeof m->disk_ndrv[k],
 						    HOSTCALL_DISK_DRIVER + k);
 		if (d->removable && !d->media)
@@ -1740,7 +1796,9 @@ static int setup_machine(struct machine *m, const struct nk_boot_options *opt)
 
 	/* The floppy drive, with the image that was in it (never a startup disk: see disk.h) */
 	size_t floppy_ndrv_size = 0;
-	if (opt->floppies || opt->floppy_drive) {
+	/* With neither a modem nor a second drive, 7.1.2's CHRP startup
+	 * crashes on a clean restart. Supply the usual empty floppy drive. */
+	if (opt->floppies || opt->floppy_drive || (m->early.version == 0x712 && !m->modem_on && m->disks == 1)) {
 		char why[512];
 		m->has_floppy = true;
 		disk_open_floppy(&m->floppy, &m->mem);
@@ -1801,23 +1859,15 @@ static int setup_machine(struct machine *m, const struct nk_boot_options *opt)
 		snprintf(m->net_why, sizeof m->net_why, "libslirp wouldn't start.");     /* (else it said why) */
 	}
 
-	/*
-	 * Mac OS 9.0's sound input component corrupts the system heap at
-	 * startup whenever it finds a chip with input (see bring-up.md), so
-	 * there the sound node says it has output only, and Mac OS records
-	 * nothing.
-	 */
 	struct hfsread_found startup;
-	bool have_startup = startup_system(m, opt, &startup);
-	unsigned system = system_version(have_startup ? &startup : NULL);
-	fill_wrappers(m, have_startup ? &startup : NULL);
-	if (have_startup)
+	if (!opt->old_world && startup_system(m, opt, &startup)) {
+		fill_wrappers(m, &startup);
 		free(startup.data);
-	bool sound_input = (system & 0xFFF0) != 0x0900;
-	if (!sound_input)
-		printf("sound: no sound input with Mac OS %x.%x.%x (its sound input component's bug)\n", system >> 8,
-		       system >> 4 & 15, system & 15);
+	}
 	struct bootinfo_machine hw = {
+		.old_world = opt->old_world,
+		.startup_cd = opt->old_world && opt->cdrom[m->early.drive],
+		.early_version = m->early.version,
 		.ram_size = m->ram_size,
 		.pvr = CPU_PVR,
 		.cpu_hz = CPU_HZ,
@@ -1836,13 +1886,12 @@ static int setup_machine(struct machine *m, const struct nk_boot_options *opt)
 		.lanlib_size = lanlib_size,
 		.parcels = parcels ? &m->rom->parcels : NULL,
 		.interrupt_index = rom_interrupt_index(m->rom),
-		.sound_input = sound_input,
 		.boot = boot,
 		.boot_disk = boot_disk,
 		.boot_map_entry = boot_map_entry,
 		.settings = settings,
-		.boot_device = have_boot_device ? boot_device : NULL,
-		/* (a ROM file before 9.1's has its Start Manager take the first drive that works: the chosen one) */
+		.boot_device = have_boot_device && !opt->boot_floppy ? boot_device : NULL,
+		/* (a ROM file without parcels has its Start Manager take the first drive that works: the chosen one) */
 		.first_disk = !parcels && opt->rom_from_disk && opt->rom_chosen ? opt->rom_disk : 0,
 		.escc = m->modem_on || m->serial_on,
 		.modem = m->modem_on,
@@ -1880,11 +1929,21 @@ static int setup_machine(struct machine *m, const struct nk_boot_options *opt)
 	m->dbdma.interrupt_ctx = &m->macio;
 	mmio_add(&m->bus, MACIO_DBDMA, DBDMA_SIZE, &dbdma_mmio_ops, &m->dbdma, "dbdma");
 	scc_dma(&m->scc, &m->dbdma);
+	/* Classic networking also looks up .ENET0, without consulting the
+	 * device tree. Keep 7.1.2's firmware layout and installer CDs intact. */
+	m->net.mace.classic = hw.old_world && !hw.startup_cd && hw.early_version == 0x712;
+	m->net.mace.ethertalk = m->net.mace.classic && has_ethertalk(&m->disk[m->early.drive]);
+	if (bootinfo_mace(&hw) || m->net.mace.classic) {
+		m->net.mace.enabled = true;
+		mmio_add(&m->bus, MACIO_ENET, 0x1000, &mace_mmio_ops, &m->net, "mace");
+	}
 	if (m->modem_on)
 		modem_setup(m, opt);
 	if (m->serial_on)
 		serial_setup(m, opt);
 	burgundy_init(&m->sound, &m->dbdma, TIMEBASE_HZ);
+	m->sound.awacs = bootinfo_awacs(&hw);
+	m->sound.s7.enabled = opt->old_world && sound7_supported(m->early.version);
 	m->sound.log = getenv("BLUE_LOG_SOUND") != NULL;
 	m->audio_log = getenv("BLUE_LOG_AUDIO") != NULL;
 	m->pads_log = getenv("BLUE_LOG_PADS") != NULL;
@@ -1924,9 +1983,10 @@ static int setup_machine(struct machine *m, const struct nk_boot_options *opt)
 	pci_init(&m->pci);
 	m->pci.log = getenv("BLUE_LOG_PCI") != NULL;
 	pci_add(&m->pci, 0x00, PCI_VENDOR_MOTOROLA, PCI_DEVICE_GRACKLE, PCI_CLASS_HOST_BRIDGE, 0x40, 0, 0);
+	_Static_assert(PCI_MAX_FUNCTIONS >= NK_MAX_DISKS + 5, "room for host bridge, display, floppy, USB and Mac I/O");
 	pci_add(&m->pci, PCI_DEVFN_DISPLAY, PCI_VENDOR_BLUE, PCI_DEVICE_DISPLAY, PCI_CLASS_DISPLAY, 1, FB_BASE, FB_SIZE);
 	for (unsigned k = 0; k < m->disks; k++)
-		pci_add(&m->pci, (uint8_t)(PCI_DEVFN_DISK + 8 * k), PCI_VENDOR_BLUE, PCI_DEVICE_DISK, PCI_CLASS_DISK, 1, 0, 0);
+		pci_add(&m->pci, (uint8_t)disk_devfn(k), PCI_VENDOR_BLUE, PCI_DEVICE_DISK, PCI_CLASS_DISK, 1, 0, 0);
 	if (m->has_floppy)
 		pci_add(&m->pci, PCI_DEVFN_FLOPPY, PCI_VENDOR_BLUE, PCI_DEVICE_FLOPPY, PCI_CLASS_DISK, 1, 0, 0);
 	pci_add(&m->pci, PCI_DEVFN_USB, OHCI_PCI_VENDOR, OHCI_PCI_DEVICE, OHCI_PCI_CLASS, OHCI_PCI_REVISION, USB_BASE, OHCI_SIZE);
@@ -2436,6 +2496,10 @@ static void usb_unplug_test_disks(struct machine *m)
 /* libusb, started when first wanted (in real time only: the host's devices answer in its time) */
 static struct usbhost *usb_host(struct machine *m)
 {
+	if (!m->usb_allowed) {
+		snprintf(m->usbhost_why, sizeof m->usbhost_why, "USB passthrough requires Mac OS 8.1 or later.");
+		return NULL;
+	}
 	if (!m->usbhost && !m->usbhost_why[0]) {
 		if (!m->realtime)
 			snprintf(m->usbhost_why, sizeof m->usbhost_why, "Your computer's USB devices are passed through "
@@ -2618,6 +2682,10 @@ static void usb_state(struct machine *m)
 	static struct ui_usb u;
 	if (!m->display)
 		return;
+	if (!m->usb_allowed) {
+		display_usb_state(m->display, NULL);
+		return;
+	}
 	memset(&u, 0, sizeof u);
 	bool free_port = false;
 	for (unsigned k = 0; k < OHCI_PORTS && k < UI_USB_PORTS; k++) {
@@ -2701,6 +2769,10 @@ static void usb_startup(struct machine *m, const struct nk_boot_options *opt)
 {
 	if (opt->usb_disk)
 		usb_test_disk(m, opt->usb_disk);
+	/* Keep saved host devices for a compatible boot. The synthetic
+	 * test disk and the emulated OHCI controller don't use libusb. */
+	if (!m->usb_allowed)
+		return;
 	for (unsigned k = 0; k < opt->usbs; k++)
 		usb_take(m, opt->usb[k], -1, !m->usb_declined, true);
 	m->menu_status[0] = '\0';
@@ -3342,8 +3414,9 @@ static void mic_state(struct machine *m)
 
 /*
  * The host's microphone is open only while Mac OS records from it: input
- * DMA moving with the microphone or sound in selected, for a tenth of a
- * second at least (not for the moment it runs at startup). It closes
+ * DMA moving with the microphone or sound in selected, or the System 7
+ * input driver reading, for a tenth of a second at least (not for the
+ * moment it runs at startup). It closes
  * MIC_CLOSE_NS after (see mic_want()).
  */
 static void mic_sync(struct machine *m, uint64_t now)
@@ -3353,7 +3426,7 @@ static void mic_sync(struct machine *m, uint64_t now)
 	bool was = mic_open(m->mic);
 	bool recording = (burgundy_recording(&m->sound) & (BURGUNDY_IN_MIC | BURGUNDY_IN_LINE)) &&
 			 m->sound.run_recorded >= burgundy_rate(&m->sound) / 10;
-	mic_want(m->mic, recording, now);
+	mic_want(m->mic, recording || sound7_recording(&m->sound), now);
 	if (mic_open(m->mic) != was) {
 		printf("mic: %s\n", was ? "the microphone is closed (Mac OS stopped recording)" :
 		       "the microphone is open: Mac OS records from it");
@@ -3420,6 +3493,7 @@ static void settings_start(struct machine *m, const struct nk_boot_options *opt)
 		m->running = m->settings->machine;
 	}
 	launcher_attach(m->conf, file, session ? NULL : m->settings_path, session, &m->running, machinecfg_check, NULL);
+	m->conf->running_version = m->conf->early_version = m->early.version;
 	launcher_usb_source(m->conf, conf_usb_list, m);
 }
 
@@ -3446,7 +3520,9 @@ static void settings_state(struct machine *m)
 		snprintf(ui.net_info, sizeof ui.net_info, "%s", m->net_why);
 	}
 	if (m->serial_on) {
-		if (serial_is_open(&m->serial)) {
+		if (m->imagewriter_on) {
+			say(ui.serial_info, sizeof ui.serial_info, "In use now: ImageWriter to PDF (Faster or Best, Automatic feed).");
+		} else if (serial_is_open(&m->serial)) {
 			say(ui.serial_info, sizeof ui.serial_info, "In use now: the Mac's serial port is %s%s%s.",
 			    m->serial.pty ? "the pseudo-terminal " : "", m->serial.path,
 			    m->serial.pty ? " (another program opens it to talk to the Mac)" : "");
@@ -3573,8 +3649,6 @@ static void settings_window(struct machine *m, enum ui_action action)
 			    !launcher_switch(m->conf, UI_SWITCH_INTEGER_SCALE), NULL);
 	else if (action == UI_SEAMLESS)
 		launcher_do(m->conf, UI_LAUNCH_SWITCH, UI_SWITCH_SEAMLESS, m->seamless_wanted, NULL);
-	else if (action == UI_REVERSE_SEAMLESS)
-		launcher_do(m->conf, UI_LAUNCH_SWITCH, UI_SWITCH_REVERSE_SEAMLESS, m->reverse_wanted, NULL);
 	m->conf->news[0] = '\0';
 }
 
@@ -3583,24 +3657,6 @@ static const char *seamless_why_not(const struct machine *m)
 	if (!display_seamless_supported(m->display))
 		return "Seamless mode isn't supported on this display backend";
 	return NULL;
-}
-
-static const char *reverse_why_not(const struct machine *m, char *buf, size_t len)
-{
-	if (!display_reverse_seamless_supported(m->display, buf, len))
-		return buf;
-	if (m->helper.running && m->helper.old)
-		return "Update Guest Tools first to use reverse seamless mode";
-	return NULL;
-}
-
-static bool fullscreen_3d_active(const struct machine *m);
-
-static bool reverse_can_engage(struct machine *m)
-{
-	return m->display && display_reverse_seamless_supported(m->display, NULL, 0) && m->reverse_wanted &&
-	       !m->scripted && m->os_up && m->helper.running && !m->helper.old &&
-	       seamless_mbar_height(&m->mem) > 0 && !m->mouse_captured && !fullscreen_3d_active(m);
 }
 
 static bool fullscreen_3d_active(const struct machine *m)
@@ -3653,28 +3709,6 @@ static void seamless_sync(struct machine *m)
 	}
 	display_seamless_state(m->display, m->seamless_wanted, m->seamless_active, m->seamless_show_desktop,
 			       seamless_why_not(m));
-	bool rev = !active && reverse_can_engage(m);
-	if (rev != m->reverse_active) {
-		m->reverse_active = rev;
-		if (!rev) {
-			seamless_reset(&m->seamless);
-			m->reverse_launched = false;
-			if (m->hostwin.running)
-				m->hostwin.quit = true;
-		} else {
-			seamless_reset(&m->seamless);
-			if (!m->hostwin.running && !m->reverse_launched) {
-				m->helper.launch_hostwin = true;
-				m->reverse_launched = true;
-			}
-		}
-		printf("reverse seamless: %s\n", rev ? "on" :
-		       m->reverse_wanted ? "waiting (needs Mac OS and Guest Tools)" : "off");
-		fflush(stdout);
-	}
-	char rev_why[160];
-	display_reverse_seamless_state(m->display, m->reverse_wanted, m->reverse_active,
-				       reverse_why_not(m, rev_why, sizeof rev_why));
 }
 
 /* What the menu shows: whether the mouse will be captured when the guest resumes, and news */
@@ -3682,7 +3716,7 @@ static void menu_state(struct machine *m)
 {
 	enum ui_mouse mouse = !m->cursor_hidden_ns ? UI_MOUSE_FOLLOWS :
 			      m->mouse_released ? UI_MOUSE_RELEASED : UI_MOUSE_CAPTURED;
-	display_menu_state(m->display, mouse, m->menu_status);
+	display_menu_state(m->display, mouse, m->menu_status, m->slow_68k, m->mhz_68k);
 	seamless_sync(m);
 	drives_state(m);
 	pads_state(m);
@@ -3857,35 +3891,29 @@ static void menu_action(struct machine *m, enum ui_action action, const char *pa
 		screenshot(m);
 		break;
 	case UI_FULLSCREEN:
-		if (m->seamless_wanted || m->reverse_wanted) {
+		if (m->seamless_wanted) {
 			m->seamless_wanted = false;
 			m->seamless_show_desktop = false;
-			m->reverse_wanted = false;
 			seamless_sync(m);
 			settings_window(m, UI_SEAMLESS);
-			settings_window(m, UI_REVERSE_SEAMLESS);
 		}
 		break;
 	case UI_SEAMLESS:
 		m->seamless_wanted = !m->seamless_wanted;
-		if (m->seamless_wanted && m->reverse_wanted) {
-			m->reverse_wanted = false;
-			settings_window(m, UI_REVERSE_SEAMLESS);
-		}
 		if (!m->seamless_wanted)
 			m->seamless_show_desktop = false;
 		seamless_sync(m);
 		settings_window(m, UI_SEAMLESS);
 		break;
-	case UI_REVERSE_SEAMLESS:
-		m->reverse_wanted = !m->reverse_wanted;
-		if (m->reverse_wanted && m->seamless_wanted) {
-			m->seamless_wanted = false;
-			m->seamless_show_desktop = false;
-			settings_window(m, UI_SEAMLESS);
-		}
-		seamless_sync(m);
-		settings_window(m, UI_REVERSE_SEAMLESS);
+	case UI_68K_SE:
+	case UI_68K_II:
+	case UI_68K_IIFX:
+		m->mhz_68k = action == UI_68K_SE ? 8 : action == UI_68K_II ? 16 : 40;
+		m->slow_68k_due = 0;
+		break;
+	case UI_SLOW_68K:
+		m->slow_68k = m->realtime && !m->slow_68k;
+		m->slow_68k_due = 0;
 		break;
 	case UI_SHOW_DESKTOP:
 		m->seamless_show_desktop = !m->seamless_show_desktop;
@@ -4153,23 +4181,12 @@ static void display_frame(struct machine *m, uint64_t now)
 		.image = c->images,
 	};
 	display_cursor(m->display, &pointer);
-	bool follows = m->helper.running && !m->scripted;       /* (see follow_window()) */
+	bool follows = m->helper.running && helper_can_resize(&m->helper) && !m->scripted;   /* see follow_window() */
 	if (follows != m->window_follows) {
 		m->window_follows = follows;
 		display_follow(m->display, follows);
 	}
 	seamless_sync(m);
-	uint32_t proxy_wins[HOSTWIN_MAX];
-	unsigned nproxy = 0;
-	if (m->reverse_active) {
-		struct hostwin_geom geom;
-		struct hostwin_info list[HOSTWIN_MAX];
-		uint64_t gen = 0;
-		display_host_geometry(m->display, &geom);
-		unsigned nlist = hostwin_host_snapshot(list, HOSTWIN_MAX, &gen);
-		hostwin_set_host(&m->hostwin, &geom, list, nlist, gen);
-		nproxy = hostwin_proxy_windows(&m->hostwin, proxy_wins, HOSTWIN_MAX);
-	}
 	struct display_frame *f = display_frame_begin(m->display, w, h, bpp, rb);
 	if (f) {
 		bool all = !f->kept || now - m->shown_ns >= 1000000000u ||
@@ -4189,14 +4206,6 @@ static void display_frame(struct machine *m, uint64_t now)
 					m->host_focused, btn, m->seamless_show_desktop);
 			display_frame_mask(m->display, m->seamless.mask, m->seamless.row_words, m->seamless.rects,
 					   m->seamless.nrects, m->seamless.generation, m->seamless_show_desktop);
-		} else if (m->reverse_active) {
-			bool btn = (m->cuda.adb.button_count ? m->cuda.adb.buttons[m->cuda.adb.button_count - 1]
-							     : m->cuda.adb.button) ||
-				   usbmouse_buttons(m->usbmouse) != 0;
-			seamless_update_reverse(&m->seamless, &m->mem, f->pixels, f->changed, all, w, rows, bpp, rb,
-						btn, proxy_wins, nproxy);
-			display_frame_mask(m->display, m->seamless.mask, m->seamless.row_words, m->seamless.rects,
-					   m->seamless.nrects, m->seamless.generation, false);
 		} else {
 			display_frame_mask(m->display, NULL, 0, NULL, 0, 0, false);
 		}
@@ -4340,7 +4349,7 @@ static void display_input(struct machine *m, uint64_t now)
 			m->menu_status[0] = '\0';
 			if (m->conf)
 				m->conf->news[0] = '\0';
-			if (m->paused)
+			if (m->paused && m->usb_allowed)
 				usb_list(m);
 			menu_state(m);
 			display_menu(m->display, m->paused);
@@ -4919,6 +4928,8 @@ static void script_run(struct machine *m, struct script *s)
 
 static void follow_window(struct machine *m)
 {
+	if (!helper_can_resize(&m->helper))
+		return;
 	if (m->helper.running && !m->want_w && m->video.request < 0 && m->video.switching < 0) {
 		m->follow_w = video_width(&m->video);
 		m->follow_h = video_height(&m->video);
@@ -5889,8 +5900,17 @@ static void tools_startup(struct machine *m, const struct nk_boot_options *opt)
 	bool apple_kept = m->install.check.apple_kept;  /* (across a restart: see restart_machine()) */
 	install_init(&m->install);
 	m->install.check.apple_kept = apple_kept;
-	if (!m->tools_offer)
+	if (!m->tools_offer || opt->boot_floppy)
 		return;
+	if (opt->old_world) {
+		/* The source image may lack the enabler and guest tools even after
+		 * Mac OS has installed both on the writable .old-world.img. */
+		m->tools_disk = m->early.drive;
+		m->tools_part = 0;
+		const struct disk *d = &m->disk[m->tools_disk];
+		install_begin_early(&m->install, d->path, d->read_only, m->early.version);
+		return;
+	}
 	bool found = opt->rom_from_disk && opt->rom_disk < opt->disks;
 	unsigned disk = found ? opt->rom_disk : 0, part = found ? opt->rom_part : 0;
 	for (unsigned k = 0; k < opt->disks && !found; k++)     /* (images: a shared folder isn't a startup disk) */
@@ -5945,6 +5965,8 @@ static void tools_show(struct machine *m)
  */
 static bool tools_idle(struct machine *m, bool at_trap)
 {
+	if (m->net.mace.classic && mem_r32(&m->mem, 0xB18) == UINT32_MAX && finder_current(m))
+		net_classic_finder(&m->net);
 	bool diverted = false;
 	bool putting_away = m->putaway.phase == PUTAWAY_INJECTED || m->putaway.phase == PUTAWAY_RUNNING;
 	if (m->install.phase != INSTALL_OFF && m->install.phase != INSTALL_DONE) {
@@ -6138,6 +6160,14 @@ static const char *transfer_wait(struct machine *m)
 static const char *host_call(struct machine *m, uint32_t selector)
 {
 	struct ppc_cpu *cpu = &m->cpu;
+	if (m->net.mace.enabled && !m->net.mace.installed) {
+		net_install_enet(&m->net);
+		/* After PRAM initialization: route the default built-in Ethernet
+		 * selection to .ENET0 (EtherTalk Alternative, atlk resource 10). */
+		uint8_t *port = m->rtas.nvram + 0x1400 + 0xE0;
+		if (m->net.mace.installed && m->net.mace.ethertalk && be32(port) == 0x0001000A)
+			put_be32(port, 0xFFFF000A);
+	}
 	struct ndrv_call c = {
 		.mem = &m->mem,
 		.entry = cpu->gpr[11],
@@ -6191,9 +6221,6 @@ static const char *host_call(struct machine *m, uint32_t selector)
 	case HOSTCALL_TOOLS_ISP:
 		isp_call(&m->isp, &c, &m->pad);
 		isp_watch(m);
-		break;
-	case HOSTCALL_TOOLS_HOSTWIN:
-		hostwin_call(&m->hostwin, &c);
 		break;
 	case HOSTCALL_PUTAWAY:
 		putaway_call(&m->putaway, &c);
@@ -6336,7 +6363,7 @@ static void audio_report(struct machine *m)
  * MPDispatch: the calls Multiprocessing Services make to NanoKernel 2 (call
  * number in r0), through `sc` or kernel call 8. As Blue's kernel reports
  * itself as 2.28 (see NK_INFO_VERSION), Mac OS 8.6 and later make some;
- * ROM files from Mac OS 9.1 on, for which Blue's kernel reports a blue task too
+ * ROM files with parcels, for which Blue's kernel reports a blue task too
  * (mp_kernel), make more (see mp.h). Call 55 is the one 8.6's Process
  * Manager (its ProcessMgrSupport fragment) makes when nothing needs to
  * run, to sleep until the next process wake time (r3:r4, an AbsoluteTime;
@@ -6361,7 +6388,8 @@ static const char *mp_call_name(unsigned n)
 		[23] = "MPWaitOnSemaphore", [24] = "MPQuerySemaphore", [25] = "MPCreateCriticalRegion",
 		[26] = "MPDeleteCriticalRegion", [27] = "MPEnterCriticalRegion", [28] = "MPExitCriticalRegion",
 		[29] = "MPQueryCriticalRegion", [30] = "NKSetTimerNotify", [31] = "MPArmTimer",
-		[32] = "MPCancelTimer", [33] = "MPDelayUntil", [37] = "MPGetNextID", [39] = "MPSetQueueReserve",
+		[32] = "MPCancelTimer", [33] = "MPDelayUntil", [37] = "MPGetNextID", [38] = "MPGetNextTaskID",
+		[39] = "MPSetQueueReserve",
 		[40] = "NKCreateTimer", [41] = "NKDeleteTimer", [42] = "MPCreateProcessor",
 		[43] = "MPDeleteProcessor", [44] = "MPStartScheduling", [45] = "MPStopScheduling",
 		[46] = "MPCpuPlugin", [49] = "MPCreateEvent", [50] = "MPDeleteEvent", [51] = "MPSetEvent",
@@ -6950,7 +6978,9 @@ static void in_place(struct machine *m, bool on)
 		cpu->sc_blue = blue_running(m) ? NK2_FLAG_BLUE : 0;
 		cpu->sc_word = task->task.label;
 	}
-	if (blue_running(m)) {
+	/* When pacing the emulator, return to the loop at each context
+	 * switch so no native instructions get charged to the 68k budget. */
+	if (blue_running(m) && !(m->slow_68k && m->os_up)) {
 		cpu->kcall_until = until;
 		cpu->kcall = kcall_in_place;
 	}
@@ -7016,6 +7046,7 @@ static void stop_machine(struct machine *m)
 	rave_free(&m->rave);
 	opengl_free(&m->opengl);
 	printer_detach(&m->printer);
+	imagewriter_reset(&m->imagewriter);
 	net_free(&m->net);
 	if (m->modem_on)
 		modemnet_free(&m->modemnet);
@@ -7212,10 +7243,8 @@ static int restart_machine(struct machine *m, struct nk_boot_options *opt)
 	}
 	m->display = old.display;
 	m->window_follows = old.window_follows;
-	m->hw_cursor = old.hw_cursor;
 	seamless_free(&old.seamless);
 	m->seamless_wanted = old.seamless_wanted;
-	m->reverse_wanted = old.reverse_wanted;
 	m->host_focused = old.host_focused;
 	seamless_sync(m);
 	m->gpu = old.gpu;
@@ -7283,8 +7312,41 @@ static int restart_machine(struct machine *m, struct nk_boot_options *opt)
 	m->kept_nvram = old.rtas.nvram;
 	const bool hold_c = c_held(&old);
 	restart_from(m, opt, &old, hold_c);
+	if (!opt->old_world) {
+		/* A new installation or a swapped CD can change the System
+		 * Folder even when the same external ROM is still selected. */
+		struct nk_boot_options current = *opt;
+		const char *cds[NK_MAX_DISKS];
+		drive_paths(&old, opt, current.disk, cds);
+		struct startup selected = { .drive = opt->rom_disk, .part = opt->rom_part };
+		char why[256];
+		if (oldworld_required(&current, opt->rom_chosen ? &selected : NULL, why, sizeof why)) {
+			fprintf(stderr, "%s\n", why);
+			return -1;
+		}
+	}
 	if (start_machine(m, opt))
 		return -1;
+	/* A restart can switch startup systems. Never carry a host device
+	 * or a pending connection from 8.1 into System 7. */
+	if (!m->usb_allowed && old.usb_allowed) {
+		for (unsigned k = 0; k < OHCI_PORTS; k++) {
+			if (usb_host_info(usb[k])) {
+				usb[k]->ops->destroy(usb[k]);
+				usb[k] = NULL;
+			}
+		}
+		usbremote_stop(m->usb_helper);
+		m->usb_helper = NULL;
+		usbhost_stop(m->usbhost);
+		m->usbhost = NULL;
+		m->usb_waiting_count = m->usb_listed_count = 0;
+		memset(m->usb_lost, 0, sizeof m->usb_lost);
+	}
+	if (m->conf && old.early.version != m->early.version) {
+		m->conf->running_version = m->early.version;
+		m->conf->check_due = true;
+	}
 	m->boot_ns = host_ns();
 	m->boot_keys_seen = hold_c;     /* (C held as it restarted was dealt with there: only one pressed after is looked for) */
 	for (unsigned k = 0; k < OHCI_MAX_PORTS; k++)
@@ -7315,6 +7377,22 @@ static struct gpu *open_gpu(const struct nk_boot_options *opt)
 	return gpu_open(forced);
 }
 
+/* The SE preset budgets five million guest PowerPC instructions per
+ * second for the ROM's emulator. Scale that budget by clock ratio. The
+ * ROM translates 68k code, so these speeds are approximate. Keep the timebase in real time
+ * and discard accumulated credit after an idle period or menu pause. */
+static void pace_68k(struct machine *m, uint64_t instructions)
+{
+	uint64_t now = host_ns();
+	if (now > m->slow_68k_due + 1000000)
+		m->slow_68k_due = now;
+	m->slow_68k_due += instructions * (1600 / m->mhz_68k); /* 200, 100 or 40 ns */
+	if (m->slow_68k_due > now + 100000) {
+		struct timespec delay = { 0, (long)(m->slow_68k_due - now) };
+		nanosleep(&delay, NULL);
+	}
+}
+
 int nk_boot(const struct rom *rom, const struct nk_boot_options *options)
 {
 	static struct machine m;
@@ -7323,6 +7401,11 @@ int nk_boot(const struct rom *rom, const struct nk_boot_options *options)
 	static char kept_serial_spec[SERIAL_PATH];
 	static bool have_kept_serial;
 	struct nk_boot_options run = *options, *opt = &run;    /* (a restart may change where the ROM file comes from) */
+	char why_floppy[256];
+	if (!oldworld_floppy(opt, opt->share != NULL, why_floppy, sizeof why_floppy)) {
+		fprintf(stderr, "%s\n", why_floppy);
+		return 1;
+	}
 
 	memset(&m, 0, sizeof m);
 	printer_init(&m.printer);
@@ -7332,13 +7415,9 @@ int nk_boot(const struct rom *rom, const struct nk_boot_options *options)
 		memcpy(m.serial_spec, kept_serial_spec, sizeof m.serial_spec);
 		have_kept_serial = false;
 	}
-	m.usb_helper = kept_usb_helper;
-	kept_usb_helper = NULL;
 	m.rom = rom;
 	m.ram_size = opt->ram_size;
 	m.realtime = opt->realtime;
-	/* (only for the window: headless and instruction-time runs draw the pointer as they always have) */
-	m.hw_cursor = opt->window && opt->realtime;
 	/* the floppy images, checked now: the first goes in at startup, the others as Mac OS ejects it */
 	for (unsigned k = 0; k < opt->floppies && k < NK_MAX_FLOPPIES; k++) {
 		char why[400];
@@ -7411,6 +7490,10 @@ int nk_boot(const struct rom *rom, const struct nk_boot_options *options)
 	m.serial_on = opt->serial && (opt->window || opt->realtime);
 	if (opt->serial && !m.serial_on)
 		printf("serial: --serial is for real time (the window, or --headless --realtime): the Mac has no serial port\n");
+	if (m.serial_on && opt->no_printer && !strcasecmp(opt->serial, SERIAL_IMAGEWRITER)) {
+		printf("serial: --no-printer disables the virtual ImageWriter\n");
+		m.serial_on = false;
+	}
 	if (!m.serial_on)
 		serial_free(&m.serial);         /* (one a run left open that this one doesn't want) */
 	if (m.modem_on && opt->modem_phonebook && modem_load_phonebook(&m.phonebook, opt->modem_phonebook))
@@ -7419,9 +7502,17 @@ int nk_boot(const struct rom *rom, const struct nk_boot_options *options)
 		printf("modem: --modem-listen is for real time (the window, or --headless --realtime): no calls come in\n");
 	/* (getting ready in the background; with no window system, once the window has the screen: see gpu.h) */
 	bool gpu_late = opt->window && gpu_after_window();
-	m.gpu = gpu_late ? NULL : open_gpu(opt);
+	m.gpu = gpu_late || opt->old_world ? NULL : open_gpu(opt);
 	if (start_machine(&m, opt))
 		return 1;
+	if (m.usb_allowed)
+		m.usb_helper = kept_usb_helper;
+	else
+		usbremote_stop(kept_usb_helper);
+	kept_usb_helper = NULL;
+	/* Old World startup identifies which System is actually booting. */
+	if (opt->old_world && !gpu_late && oldworld_rave(true, m.early.version))
+		m.rave.gpu = m.gpu = open_gpu(opt);
 	bool trap_log_armed = false;
 
 	printf("boot: emulator entry 0x%08X, emulator data 0x%08X, dispatch table 0x%08X, %u MB RAM\n",
@@ -7437,14 +7528,12 @@ int nk_boot(const struct rom *rom, const struct nk_boot_options *options)
 				   strcmp(script.ev[k].cmd, "usbwheel") == 0;
 	}
 	m.wheel.enabled |= opt->window && opt->realtime && !m.scripted;
-	m.helper.seamless_enabled = opt->seamless || opt->reverse_seamless || (opt->window && opt->realtime && !m.scripted);
+	m.helper.seamless_enabled = opt->seamless || (opt->window && opt->realtime && !m.scripted);
 	if (!opt->window && opt->seamless)
 		m.helper.seamless = true;
-	if (!opt->window && opt->reverse_seamless)
-		m.helper.launch_hostwin = true;
 
 	usb_startup(&m, opt);           /* (before the Mac's clock starts: the password for a device may take a while) */
-	if ((opt->window && opt->realtime && !m.scripted) || script_usbmouse || getenv("BLUE_USB_MOUSE")) {
+	if ((opt->window && opt->realtime && !m.scripted && !opt->old_world) || script_usbmouse || getenv("BLUE_USB_MOUSE")) {
 		m.usbmouse = usbmouse_open();
 		if (m.usbmouse && !ohci_connect(&m.ohci, OHCI_MOUSE_PORT, m.usbmouse)) {
 			m.usbmouse->ops->destroy(m.usbmouse);
@@ -7464,15 +7553,15 @@ int nk_boot(const struct rom *rom, const struct nk_boot_options *options)
 			return 1;
 		}
 		jit_claim_faults();     /* (SDL's KMS/DRM took SIGSEGV for itself: see jit.h) */
-		if (gpu_late) {
-			m.gpu = open_gpu(opt);
-			m.rave.gpu = m.opengl.gpu = m.gpu;
+		if (gpu_late && oldworld_rave(opt->old_world, m.early.version)) {
+			m.rave.gpu = m.gpu = open_gpu(opt);
+			if (!opt->old_world)
+				m.opengl.gpu = m.gpu;
 		}
 		/* (the launcher's window had Command-Q and -H for Blue, as it has no Mac OS: here they're Mac OS's) */
 		display_shortcuts(m.display, false);
 		m.host_focused = true;
-		m.seamless_wanted = opt->seamless && !opt->reverse_seamless;
-		m.reverse_wanted = opt->reverse_seamless;
+		m.seamless_wanted = opt->seamless;
 		seamless_sync(&m);
 		if (!opt->no_status_bar)
 			display_status_bar(m.display, true);
@@ -7498,7 +7587,7 @@ int nk_boot(const struct rom *rom, const struct nk_boot_options *options)
 	}
 	m.boot_ns = host_ns();                  /* (C is looked for from when the window's there to see it) */
 	if (m.display && opt->realtime && !m.scripted)
-		settings_start(&m, opt);
+		settings_start(&m, options);  /* exclude the temporary floppy startup drive */
 	m.tools_offer = opt->window;
 	for (size_t k = 0; k < script.count; k++)
 		m.tools_offer |= strcmp(script.ev[k].cmd, "tools") == 0;
@@ -7579,16 +7668,19 @@ int nk_boot(const struct rom *rom, const struct nk_boot_options *options)
 			script_run(&m, &script);
 			pads_sync(&m);
 			wheel_sync(&m);
+			if (m.slow_68k && !m.os_up && finder_current(&m))
+				m.os_up = true;
 			if (m.install.phase == INSTALL_WAIT_FINDER && finder_current(&m))
 				install_finder(&m.install, cpu->tb);    /* (at idle calls it may well be another's turn) */
 			follow_window(&m);
 			cuda_poll(&m.cuda, cpu->tb / (TIMEBASE_HZ / 1000));
 			m.dev_dirty = true;
-			if (m.net.backend) {    /* (every millisecond is plenty, and polling costs) */
+			if (m.net.backend || (m.imagewriter_on && m.printer.count)) {
 				uint64_t now = host_ns();
 				if (now - m.net_poll_ns >= NET_POLL_NS) {
 					m.net_poll_ns = now;
-					net_poll(&m.net, 0);
+					if (m.net.backend)
+						net_poll(&m.net, 0);
 					printer_poll(&m.printer);
 				}
 			}
@@ -7652,7 +7744,10 @@ int nk_boot(const struct rom *rom, const struct nk_boot_options *options)
 		m.run_sample = m.run_sample * 1664525u + 1013904223u;
 		bool timed = m.display && m.run_sample < UINT32_MAX / RUN_SAMPLE;
 		uint64_t run_from = timed ? host_ns() : 0, insns_from = cpu->icount;
+		bool pacing = m.slow_68k && m.os_up && !m.fast_start && m.system && blue_running(&m) && !finder_current(&m);
 		enum ppc_exit e = ppc_run(cpu, chunk);
+		if (pacing)
+			pace_68k(&m, cpu->icount - insns_from);
 		if (timed) {
 			m.run_ns += host_ns() - run_from;
 			m.run_insns += cpu->icount - insns_from;
@@ -7919,9 +8014,6 @@ int nk_boot(const struct rom *rom, const struct nk_boot_options *options)
 		printf("\nenhancements: %s, %lu launches, %lu mode switches, %lu failed (last error %d)",
 		       m.helper.running ? "running" : "quit", m.helper.launches, m.helper.switches, m.helper.failures,
 		       m.helper.last_error);
-	if (m.hostwin.launches || m.helper.hostwin_launches)
-		printf("\nhostwin: %s, %lu launches, %lu quits",
-		       m.hostwin.running ? "running" : "stopped", m.hostwin.launches, m.hostwin.quits);
 	if (m.helper.launches && m.clip.enabled)
 		printf("; clipboard: %lu scrap calls, %lu texts to Mac OS, %lu from it", m.helper.scrap_calls,
 		       m.clip.to_mac, m.clip.to_host);
@@ -7938,7 +8030,10 @@ int nk_boot(const struct rom *rom, const struct nk_boot_options *options)
 		printf(" (%lu drawn with %s)", m.opengl.gpu_frames, gpu_renderer(m.gpu));
 	if (m.isp.calls)
 		printf("\nisp: %lu driver calls, %lu data pushed", m.isp.calls, m.isp.pushes);
-	if (m.sound.codec_writes) {
+	if (m.sound.s7.enabled && (m.sound.frames_played || m.sound.frames_recorded))
+		printf("\nsound: Blue Audio, 44100 Hz, %lu frames played, %lu recorded", m.sound.frames_played,
+		       m.sound.frames_recorded);
+	else if (m.sound.codec_writes) {
 		unsigned gl, gr;
 		burgundy_gain(&m.sound, &gl, &gr);
 		printf("\nsound: %lu codec writes, %u Hz, %lu frames played, %lu recorded, volume %.0f%% %.0f%%",

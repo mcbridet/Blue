@@ -102,6 +102,7 @@ struct ndrv_spec {
 	const struct ndrv_import *imports;
 	unsigned import_count;
 	uint64_t data_imports;          /* (bit k: import k is a data symbol, its slot its address; else a TVector) */
+	uint64_t weak_imports;          /* bit k: allow a missing symbol; a library of only weak imports is optional */
 	const uint8_t *extra;           /* driver data, copied after the description */
 	size_t extra_len;
 	uint32_t zero_len;              /* zero-filled data after it */

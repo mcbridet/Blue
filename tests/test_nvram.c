@@ -123,6 +123,9 @@ void test_nvram(void)
 	usb = flat_find(tree, NULL, "usb", "pci");
 	CHECK(usb && flat_u32(usb, "AAPL,interrupt-index", 0) == IRQ_USB);
 	const uint8_t *dav = flat_find(tree, NULL, "davbus", "mac-io");
+	const uint8_t *sound = flat_find(tree, NULL, "sound", "davbus");
+	CHECK(sound && flat_u32(sound, "device-id", 0) == 1);
+	CHECK(sound && flat_u32(sound, "hardware-types", 0) == 0xDEADBEEFu);  /* Burgundy: no output-only override */
 	CHECK(dav != NULL);
 	if (dav) {
 		const uint32_t want[3] = { IRQ_SOUND, IRQ_DMA_SOUND_OUT, IRQ_DMA_SOUND_IN };
@@ -138,6 +141,64 @@ void test_nvram(void)
 	display = flat_find(tree, NULL, "display", "pci");
 	CHECK(display && flat_u32(display, "AAPL,interrupt-index", 0) == IRQ_DISPLAY);
 	hw.interrupt_index = false;
+	hw.old_world = true;
+	hw.early_version = 0x810;
+	hw.escc = hw.modem = true;
+	CHECK(bootinfo_build(&mem, &bi, &hw) == 0);
+	tree = mem_ptr(&mem, bi.device_tree);
+	dav = flat_find(tree, NULL, "davbus", "mac-io");
+	const uint8_t *scc = flat_find(tree, NULL, "escc-legacy", "mac-io");
+	enet = flat_find(tree, NULL, "ethernet", "mac-io");
+	CHECK(dav && enet && scc && dav < enet && enet < scc);
+	CHECK(dav && flat_u32(dav, "AAPL,interrupts", 0) == 22);
+	CHECK(dav && flat_u32(dav, "AAPL,interrupts", 1) == 15);
+	CHECK(dav && flat_u32(dav, "AAPL,interrupts", 2) == 14);
+	CHECK(dav && flat_u32(dav, "AAPL,interrupt-priorities", 0) == 0xDEADBEEFu);
+	sound = flat_find(tree, NULL, "sound", "davbus");
+	CHECK(sound && flat_u32(sound, "device-id", 0) == 3);
+	const uint8_t *input = flat_find(tree, NULL, "awacs", "mac-io");
+	CHECK(input && flat_u32(input, "AAPL,address", 2) == MACIO_DMA_SOUND_IN);
+	CHECK(input && flat_u32(input, "AAPL,interrupts", 2) == 14);
+	hw.startup_cd = true;
+	CHECK(bootinfo_build(&mem, &bi, &hw) == 0);
+	tree = mem_ptr(&mem, bi.device_tree);
+	sound = flat_find(tree, NULL, "sound", "davbus");
+	CHECK(sound && flat_u32(sound, "device-id", 0) == 1);
+	CHECK(!flat_find(tree, NULL, "awacs", "mac-io"));
+	enet = flat_find(tree, NULL, "ethernet", "mac-io");
+	CHECK(enet && flat_u32(enet, "AAPL,interrupt-vectors", 0) == IRQ_DMA_ENET_RX);
+	hw.startup_cd = hw.escc = hw.modem = false;
+	hw.early_version = 0x712;
+	hw.escc = true;   /* a serial port, no modem */
+	CHECK(bootinfo_build(&mem, &bi, &hw) == 0);
+	tree = mem_ptr(&mem, bi.device_tree);
+	CHECK(flat_find(tree, NULL, "ch-a", "escc") && flat_find(tree, NULL, "ch-b", "escc"));
+	CHECK(flat_find(tree, NULL, "ch-a", "escc-legacy") && flat_find(tree, NULL, "ch-b", "escc-legacy"));
+	enet = flat_find(mem_ptr(&mem, bi.device_tree), NULL, "ethernet", "mac-io");
+	CHECK(enet != NULL);
+	if (enet) {
+		uint32_t len;
+		const uint8_t *compat = flat_prop(enet, "compatible", &len);
+		CHECK(compat && len == 6 && !memcmp(compat, "bmac+", 6));
+		CHECK(flat_prop(enet, "lanLib,AAPL,MacOS,PowerPC", &len) && len == sizeof lib);
+	}
+	hw.early_version = 0x753;
+	CHECK(bootinfo_build(&mem, &bi, &hw) == 0);
+	CHECK(!flat_find(mem_ptr(&mem, bi.device_tree), NULL, "ch-a", "escc"));
+	hw.escc = false;
+	enet = flat_find(mem_ptr(&mem, bi.device_tree), NULL, "ethernet", "mac-io");
+	CHECK(enet != NULL);
+	if (enet) {
+		uint32_t len;
+		const uint8_t *compat = flat_prop(enet, "compatible", &len);
+		CHECK(compat && len == 5 && !memcmp(compat, "mace", 5));
+		CHECK(!flat_prop(enet, "lanLib,AAPL,MacOS,PowerPC", &len));
+		CHECK_EQ(flat_u32(enet, "AAPL,address", 0), MACIO_ENET);
+		CHECK_EQ(flat_u32(enet, "AAPL,interrupt-vectors", 0), IRQ_ENET);
+		CHECK_EQ(flat_u32(enet, "AAPL,interrupt-vectors", 2), IRQ_DMA_ENET_RX);
+	}
+	hw.old_world = false;
+	hw.early_version = 0;
 	hw.lanlib = NULL;
 	hw.lanlib_size = 0;
 
@@ -192,6 +253,22 @@ void test_nvram(void)
 	CHECK(bootinfo_build(&mem, &bi, &hw) == 0);
 	CHECK_EQ(flat_u32(flat_find(mem_ptr(&mem, bi.device_tree), NULL, "blue,disk", "pci"), "reg", 0),
 		 (PCI_DEVFN_DISK + 8) << 8);
+	/* Slot eight first, with the floppy and USB addresses still reserved. */
+	hw.disks = 8;
+	hw.first_disk = hw.boot_disk = 7;
+	hw.floppy_ndrv = bytes;
+	hw.floppy_ndrv_size = 1;
+	CHECK(bootinfo_build(&mem, &bi, &hw) == 0);
+	tree = mem_ptr(&mem, bi.device_tree);
+	CHECK_EQ(flat_u32(flat_find(tree, NULL, "blue,disk", "pci"), "reg", 0), 11u << 11);
+	CHECK_EQ(flat_u32(flat_find(tree, NULL, "blue,floppy", "pci"), "reg", 0), 7u << 11);
+	CHECK_EQ(flat_u32(flat_find(tree, NULL, "usb", "pci"), "reg", 0), 6u << 11);
+	uint32_t path_len;
+	const char *boot = (const char *)flat_prop(flat_find(tree, NULL, "chosen", NULL), "bootpath", &path_len);
+	CHECK(boot && !strcmp(boot, "/pci/blue,disk@b:3,\\\\:tbxi"));
+	hw.floppy_ndrv_size = 0;
+	hw.disks = 2;
+	hw.boot_disk = 1;
 	hw.first_disk = 0;
 	hw.settings = false;
 	hw.boot_device = NULL;

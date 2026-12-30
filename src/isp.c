@@ -162,6 +162,7 @@ size_t isp_build(uint8_t *out, size_t size, struct ndrv_layout *layout)
 		.hostcall = HOSTCALL_TOOLS_ISP,
 		.imports = imports,
 		.import_count = IMP_COUNT,
+		.weak_imports = (UINT64_C(1) << IMP_INS_TIME) - 1,  /* InputSprocketLib */
 		.extra = extra,
 		.extra_len = sizeof extra,
 	};
@@ -1208,7 +1209,20 @@ void isp_call(struct isp *s, struct ndrv_call *c, const struct pad *pads)
 		ndrv_finish(c, 0);
 		return;
 	}
-	struct isp_instance *in = instance(s, c->toc, c->entry == E_INIT || c->entry == E_FIND);
+	/* Old systems may have no InputSprocket, or an incomplete set of
+	 * entry points. Leave keyboard/mouse mappings alone in that case. */
+	bool loading = c->entry == E_INIT || c->entry == E_FIND;
+	if (loading) {
+		for (unsigned k = 0; k < IMP_INS_TIME; k++) {
+			if (ndrv_import(c, &s->layout, k))
+				continue;
+			if (c->entry == E_FIND && c->arg[0] && mem_ok(c->mem, c->arg[0], 1, MEM_W))
+				mem_w8(c->mem, c->arg[0], 0);  /* keepDriverLoaded */
+			ndrv_finish(c, 0);
+			return;
+		}
+	}
+	struct isp_instance *in = instance(s, c->toc, loading);
 	struct isp_program *p = in ? begin(s, (unsigned)(in - s->inst)) : NULL;
 	if (s->log && c->entry != E_TIMER && c->entry != E_TICKLE && c->entry != E_SEL + SEL_TICKLE - 1 &&
 	    c->entry != E_SEL + SEL_INTERRUPT_TICKLE - 1) {

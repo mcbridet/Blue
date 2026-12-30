@@ -34,6 +34,7 @@
 #include "ndrv.h"
 
 #define DISK_MAX_PARTITIONS 8
+#define DISK_FIRST_DRIVE 8              /* first drive number in the Mac OS drive queue */
 
 /* A drive whose blocks come from code rather than a file (a shared folder): one writable volume */
 struct disk_backend {
@@ -63,6 +64,7 @@ struct disk {
 	uint64_t size;                  /* bytes */
 	bool read_only;
 	bool cdrom;                     /* report as a CD-ROM */
+	bool fixed_icon;                /* System 7 Finder needs an icon from the hard disk driver */
 	struct disk_partition part[DISK_MAX_PARTITIONS];
 	unsigned partitions;
 	uint16_t ref_num;
@@ -156,15 +158,6 @@ int disk_create(const char *path, uint64_t size, const char *volume_name, bool e
 int disk_grow(const char *path, uint64_t size, bool check_only, char *why, size_t len);
 
 /*
- * Puts the Mac OS Extended (HFS+) volume filling the disk image at `path`
- * in an HFS wrapper, so that Mac OS 9 starts up from it (hfs.h): the image
- * is made again, the volume HFS_WRAPPER_OFFSET into it, and a little
- * bigger for that; its boot blocks go to the wrapper's. Returns 0, or -1
- * with why not in `why` (as disk_grow()'s).
- */
-int disk_wrap(const char *path, char *why, size_t len);
-
-/*
  * Brings the HFS wrapper of the disk (or partition) of `size` bytes at
  * `base` in `fd` up to date, if it's Blue's (hfs.h): named as its HFS+
  * volume is, with the System file its System Folder calls for (Mac OS
@@ -201,6 +194,8 @@ void disk_driver_call(struct disk *d, struct ndrv_call *c, uint32_t timebase_hz)
  * ejects when Mac OS asks (Put Away, Eject), which empties the drive.
  */
 void disk_open_floppy(struct disk *d, struct mem *mem);
+/* Open an image for startup inspection and copying, always read-only. */
+int disk_floppy_source(struct disk *d, const char *path, char *why, size_t len);
 
 /*
  * A CD-ROM drive whose discs can be swapped, with the image at `path` in

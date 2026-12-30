@@ -14,6 +14,7 @@
 extern "C" {
 #endif
 
+#include "drive_slots.h"
 #include "pad.h"
 
 struct ui;
@@ -47,7 +48,7 @@ enum ui_key { UI_KEY_TAB, UI_KEY_LEFT, UI_KEY_RIGHT, UI_KEY_UP, UI_KEY_DOWN, UI_
 	      UI_KEY_ESCAPE, UI_KEY_BACKSPACE, UI_KEY_DELETE, UI_KEY_HOME, UI_KEY_END, UI_KEY_PAGE_UP, UI_KEY_PAGE_DOWN,
 	      UI_KEY_A, UI_KEY_C, UI_KEY_V, UI_KEY_X };
 
-#define UI_DRIVES 5                     /* drives with removable media: the floppy drive, CD-ROM drives */
+#define UI_DRIVES (DRIVE_SLOTS + 1)     /* CD-ROM drives plus the floppy drive */
 #define UI_USB_PORTS 2                  /* the Mac's USB ports */
 #define UI_USB_DEVICES 12               /* the host's USB devices listed */
 #define UI_SCALES 5                     /* the window's scales: Auto, 1x to 4x */
@@ -79,8 +80,7 @@ enum ui_action { UI_NONE, UI_RESUME, UI_RESTART, UI_SHUT_DOWN, UI_SCREENSHOT, UI
 		 UI_INTEGER_SCALE,              /* (whole-number scaling only, or not: the window's) */
 		 UI_SEAMLESS,                   /* (seamless mode: Mac OS's windows among the host's) */
 		 UI_SHOW_DESKTOP,               /* (... with the Mac's desktop shown in place, for its icons) */
-		 UI_REVERSE_SEAMLESS,           /* (reverse seamless: host windows inside Mac OS with Platinum frames) */
-		 UI_REVERSE_PERMISSION };       /* (... ask macOS for Accessibility permission / open System Settings) */
+		 UI_SLOW_68K, UI_68K_SE, UI_68K_II, UI_68K_IIFX };
 
 /* What becomes of the mouse after the menu */
 enum ui_mouse {
@@ -164,7 +164,7 @@ struct ui_pad_edit {
  * UI_LAUNCH, with a ui_launch_event(): the chosen file, folder or place
  * for a new disk (the host's chooser) comes with it from the window.
  */
-#define UI_LAUNCH_DRIVES 4              /* (NK_MAX_DISKS: the shared folder's counts as one) */
+#define UI_LAUNCH_DRIVES DRIVE_SLOTS
 #define UI_LAUNCH_FLOPPIES 16           /* (NK_MAX_FLOPPIES) */
 
 enum ui_launch_what {
@@ -180,6 +180,7 @@ enum ui_launch_what {
 	UI_LAUNCH_SHARE,                /* a folder to share, to choose */
 	UI_LAUNCH_REMOVE_SHARE,
 	UI_LAUNCH_RAM,                  /* value: megabytes */
+	UI_LAUNCH_68K_MHZ,              /* value: 8, 16 or 40 */
 	UI_LAUNCH_SCALE,                /* value: 0 for Auto, else 1 to 4 */
 	UI_LAUNCH_SWITCH,               /* index: which (ui_launch_switch), value: 1 (on) or 0 */
 	UI_LAUNCH_NEW_DISK,             /* value: its size in megabytes, index: 1 for HFS+ (else HFS); where it goes is to choose */
@@ -203,7 +204,7 @@ enum ui_launch_what {
 };
 
 /* Paths on Mac & Startup and Modem */
-enum ui_launch_file { UI_FILE_ROM, UI_FILE_NVRAM, UI_FILE_PHONEBOOK, UI_FILES };
+enum ui_launch_file { UI_FILE_ROM, UI_FILE_NVRAM, UI_FILE_PHONEBOOK, UI_FILE_ENABLER, UI_FILES };
 
 #define UI_LAUNCH_FORWARDS 16           /* (SETTINGS_FORWARDS) */
 #define UI_LAUNCH_USBS 16               /* the devices USB & Serial lists: the host's, and the Mac's that aren't plugged in */
@@ -217,11 +218,13 @@ enum ui_launch_file { UI_FILE_ROM, UI_FILE_NVRAM, UI_FILE_PHONEBOOK, UI_FILES };
 #define UI_RECENT_PATH 512              /* (a longer path isn't offered again) */
 
 enum ui_launch_switch {
-	UI_SWITCH_INTEGER_SCALE, UI_SWITCH_STATUS_BAR, UI_SWITCH_SEAMLESS, UI_SWITCH_REVERSE_SEAMLESS, UI_SWITCH_NET,
+	UI_SWITCH_INTEGER_SCALE, UI_SWITCH_STATUS_BAR, UI_SWITCH_SEAMLESS, UI_SWITCH_NET,
 	UI_SWITCH_MODEM,
-	UI_SWITCH_SOUND, UI_SWITCH_GPU, UI_SWITCH_NVRAM,
+	UI_SWITCH_SOUND, UI_SWITCH_GPU, UI_SWITCH_NVRAM, UI_SWITCH_SLOW_68K,
 	UI_SWITCH_MIC, UI_SWITCH_RIGHT_CLICK,   /* (the settings file's, for every machine: not a machine's lines) */
 	UI_SWITCH_SKIP_LAUNCHER,
+	UI_SWITCH_OLD_WORLD,
+	UI_SWITCH_BOOT_FLOPPY,
 	UI_SWITCHES
 };
 
@@ -271,6 +274,7 @@ struct ui_launcher {
 	bool share;                     /* a folder is shared: */
 	struct ui_launch_item folder;
 	unsigned ram_mb;
+	unsigned mhz_68k;
 	int scale;                      /* 0: Auto, else 1 to 4 */
 	bool on[UI_SWITCHES];
 	bool can_start;
@@ -296,10 +300,13 @@ struct ui_launcher {
 	unsigned usbs;
 	struct ui_launch_usb usb[UI_LAUNCH_USBS];
 	unsigned usbs_saved;            /* ... how many the Mac connects at startup (it has two ports) */
+	bool usb_disabled;              /* system without USB: keep serial settings available */
+	bool gpu_disabled;              /* no RAVE support on the selected startup disk */
 	char usb_why[240];              /* why there are no host devices to list ("": there may be) */
 	char net_info[400];             /* the Mac's network, in words */
 	bool net_problem;               /* ... and it isn't working, or off (shown as a problem) */
 	char file[UI_FILES][UI_LAUNCH_TEXT];    /* the paths ("": none) */
+	char enabler_hint[128];         /* what the selected startup system needs */
 	bool file_missing[UI_FILES];    /* ... one that isn't there (a keep for NVRAM needn't be) */
 	/* Settings, in a run: */
 	bool running;                   /* it's that (the window's scale, whole-number scaling and status bar are the run's own) */
@@ -337,6 +344,8 @@ struct ui_state {
 	struct ui_status bar;
 	/* what the menu shows */
 	bool fullscreen;
+	bool slow_68k;
+	unsigned mhz_68k;
 	enum ui_mouse mouse;
 	const char *news;               /* (where a screenshot went, say), or NULL */
 	/* a question or news over the screen (the guest runs on), or NULL: its buttons (`no`, `alt` may be NULL) */
@@ -364,9 +373,6 @@ struct ui_state {
 	/* seamless mode: whether it's chosen, active now, showing the Mac's desktop, or why it can't be chosen */
 	bool seamless, seamless_active, show_desktop;
 	const char *seamless_why_not;
-	/* reverse seamless mode: host windows inside Mac OS with Platinum frames */
-	bool reverse_seamless, reverse_seamless_active, reverse_needs_permission;
-	const char *reverse_seamless_why_not;
 	/* the file browser, over whatever else is shown (NULL: none): the window's, which ui_draw() uses and changes */
 	struct browser *browser;
 };

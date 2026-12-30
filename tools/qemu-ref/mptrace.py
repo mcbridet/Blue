@@ -56,7 +56,7 @@ NAMES = {
     24: 'MPQuerySemaphore', 25: 'MPCreateCriticalRegion', 26: 'MPDeleteCriticalRegion',
     27: 'MPEnterCriticalRegion', 28: 'MPExitCriticalRegion', 29: 'MPQueryCriticalRegion',
     30: 'NKSetTimerNotify', 31: 'MPArmTimer', 32: 'MPCancelTimer', 33: 'MPDelayUntil',
-    34: 'MPCall_34', 35: 'MPCall_35', 36: 'MPCall_36', 37: 'MPGetNextID', 38: 'MPCall_38',
+    34: 'MPCall_34', 35: 'MPCall_35', 36: 'MPCall_36', 37: 'MPGetNextID', 38: 'MPGetNextTaskID',
     39: 'MPSetQueueReserve', 40: 'NKCreateTimer', 41: 'NKDeleteTimer', 42: 'MPCreateProcessor',
     43: 'MPDeleteProcessor', 44: 'MPStartScheduling', 45: 'MPStopScheduling', 46: 'MPCpuPlugin',
     47: 'MPCall_47', 48: 'MPCall_48', 49: 'MPCreateEvent', 50: 'MPDeleteEvent', 51: 'MPSetEvent',

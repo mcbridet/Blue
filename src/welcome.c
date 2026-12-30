@@ -202,8 +202,8 @@ void welcome_no_startup(const struct welcome_boot *b, char *text, size_t text_le
 		if (!added)
 			append(command, command_len, "--disk <your Mac OS disk>", true);
 		snprintf(text, text_len,
-			 "\"%.200s\" is a Pippin disc. Pippin titles run inside Mac OS: start Blue with your Mac OS "
-			 "8.5 to 9.2.2 disk as well, and the disc will be in its CD drive:\n\n%s", b->pippin, command);
+			 "\"%.200s\" is a Pippin disc. Pippin titles run inside Mac OS: start Blue with your "
+			 "System 7.5.3 or later disk as well, and the disc will be in its CD drive:\n\n%s", b->pippin, command);
 	} else if (b->images) {
 		snprintf(text, text_len,
 			 "No Mac OS startup disk: none of the disks or CDs has a System Folder with a Mac OS ROM "

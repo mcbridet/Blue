@@ -2,11 +2,11 @@
  * Blue Pippin Library: Blue's own PippinPPC, the shared library of the
  * Bandai Pippin's system software (its "Pippin" enabler's 'nlib' 777), with
  * Apple's exports, for Pippin titles that link to it. Its code is the
- * library's own and calls Mac OS through InterfaceLib (and AppearanceLib);
+ * library's own and calls Mac OS through InterfaceLib (and optional AppearanceLib);
  * its only host calls tell Blue of the title's AppleJack (below).
  *
  * On a Pippin each call is a selector of the enabler's trap $AA6F (Pippin.h,
- * Pippin SDK 1.1); here they map onto Mac OS 8.5 to 9.2.2:
+ * Pippin SDK 1.1); here they map onto System 7.5.3 and later:
  *
  *   PippinFindFolder          finds (or makes) the title's folder: on a
  *                             Pippin at the root of its 120 KB of flash or of
@@ -23,7 +23,7 @@
  *   PippinStandardDeleteFile  a file chosen with StandardGetFile (from the
  *                             title's folder), deleted once a caution alert
  *                             has been answered Delete; the space it took in
- *                             *bytesRequested
+ *                             *bytesRequested. Cancelled without AppearanceLib.
  *   MakeWritesPermanent       FlushVol of the Preferences folder's volume, and
  *                             of where PippinStandardPutFile's last file went
  *   GetDriveRefNum            the Preferences folder's volume (kPippinStorage-

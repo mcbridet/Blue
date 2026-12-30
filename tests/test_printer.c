@@ -215,6 +215,61 @@ static bool dialog_show(void *ctx, const char *pdf, const char *title)
 	return dialog.take;
 }
 
+/* The same conversion queue, with serial ImageWriter data instead of LPR. */
+static void test_imagewriter(void)
+{
+	struct imagewriter iw = { 0 };
+	/* Traffic before the driver's ID request doesn't start a job. */
+	CHECK(!imagewriter_send(&iw, 0x81) && !iw.receiving && !iw.len);
+	CHECK(!imagewriter_send(&iw, 27) && imagewriter_send(&iw, '?'));
+	for (const char *s = "IW10F\r"; *s; s++)
+		CHECK_EQ(imagewriter_recv(&iw), *s);
+	CHECK_EQ(imagewriter_recv(&iw), -1);
+	/* Two short synthetic forms, with ESC '?' inside a graphics block.
+	 * Faster doubles the pins, Best interleaves two passes. */
+	static const char stream[] = "\r\033H1584\033H1872\033O\033f\033T72\n\033T18\033r\n\033f\n"
+		"\033N\033F0007\033K0\033G0004\001\200\033?\r"
+		"\033T99\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\033T90\n"
+		"\033T72\n\033P\033F0014\033G0002\001\200\r\033T01\n\033F0014\033G0002\200\001\r"
+		"\033T99\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\033T89\n"
+		"\033T24\033E\033<\033\"\033o\0 ";
+	for (size_t k = 0; k < sizeof stream - 1; k++)
+		CHECK(!imagewriter_send(&iw, (uint8_t)stream[k]));
+	CHECK_EQ(imagewriter_recv(&iw), -1);
+	static struct printer p;
+	new_printer(&p, "imagewriter");
+	p.on = false;   /* the serial printer works without a network */
+	snprintf(p.converter, sizeof p.converter, "%s/fakegs", root);
+	CHECK(printer_imagewriter(&p, &iw));
+	CHECK_EQ(p.count, 1);
+	settle(&p);
+	if (p.count) {
+		char ps[2048];
+		CHECK_EQ(last(&p)->state, PJOB_READY);
+		read_file(last(&p)->ps, ps, sizeof ps);
+		CHECK(strstr(ps, "14 72 translate 2 1 scale 16 4 true") && strstr(ps, "c0000003"));
+		CHECK(strstr(ps, "14 72 translate 1 1 scale 16 2 true") && strstr(ps, "80000002"));
+		CHECK(strstr(ps, "14 73 translate 1 1 scale 16 2 true") && strstr(ps, "00028000"));
+		CHECK(strstr(ps, "%%Pages: 2\n%%EOF"));
+	}
+	/* Don't present a partial print after an aborted job, a short band,
+	 * invalid numbers, or text from Draft mode. */
+	iw.len -= 3;
+	CHECK(!printer_imagewriter(&p, &iw));
+	static const char *const bad[] = { "\033H1584\033H1872\033N\033G0003xx", "\033H0x00", "\033q\017text" };
+	for (size_t k = 0; k < sizeof bad / sizeof bad[0]; k++) {
+		iw.len = 0;
+		for (const char *s = bad[k]; *s; s++)
+			imagewriter_send(&iw, (uint8_t)*s);
+		CHECK(!printer_imagewriter(&p, &iw));
+	}
+	CHECK_EQ(files_in(p.folder, ".ps", NULL, 0), 1);
+	CHECK_EQ(files_in(p.folder, ".pdf", NULL, 0), 1);
+	imagewriter_reset(&iw);
+	CHECK(!iw.bytes && !iw.len && !iw.receiving);
+	printer_stop(&p);
+}
+
 /* A PDF that's made goes to the host's print dialog first; the viewer only where there's none (or it doesn't take it) */
 static void test_dialog(void)
 {
@@ -527,6 +582,7 @@ void test_printer(void)
 	}
 	setenv("BLUE_GHOSTSCRIPT", "/nonexistent/blue-test-gs", 1);     /* (the tests don't take the host's Ghostscript) */
 	test_converted();
+	test_imagewriter();
 	test_dialog();
 	test_without_converter();
 	test_failing_converter();

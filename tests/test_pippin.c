@@ -405,6 +405,10 @@ static void test_fragment(void)
 	CHECK_EQ(be32(ld + 20), l.entry[TERM]);
 	CHECK_EQ(be32(ld + 24), 2);                             /* InterfaceLib, AppearanceLib */
 	CHECK_EQ(be32(ld + 28), PIPPIN_IMPORTS);
+	CHECK_EQ(ld[56 + 20], 0);                               /* InterfaceLib is required */
+	CHECK_EQ(ld[56 + 24 + 20], 0x40);                       /* AppearanceLib is optional */
+	for (unsigned k = 0; k < PIPPIN_IMPORTS; k++)
+		CHECK_EQ(ld[56 + 48 + 4 * k], k == PIPPIN_STANDARD_ALERT ? 0x82 : 2);
 	unsigned power = be32(ld + 48), nexports = be32(ld + 52);
 	CHECK_EQ(nexports, PIPPIN_EXPORTS);
 	const uint8_t *strings = ld + be32(ld + 40), *hash = ld + be32(ld + 44);
@@ -877,6 +881,14 @@ static void test_delete(void)
 	reset_os();
 	load_library();
 	const uint32_t bytes = ARGS;
+	/* System 7 without AppearanceLib: no deletion without confirmation. */
+	mem_w32(&mem, TOC + layout.import[PIPPIN_STANDARD_ALERT], 0);
+	mem_w32(&mem, bytes, 5000);
+	CHECK_EQ(CALL("PippinStandardDeleteFile", bytes, 0, 0, 0, 0), (uint32_t)-128);
+	CHECK_EQ(mem_r32(&mem, bytes), 0);
+	CHECK_EQ(os.calls[PIPPIN_STANDARD_GET_FILE], 0);
+	CHECK_EQ(os.calls[PIPPIN_FSP_DELETE], 0);
+	load_library();
 	/* cancelled in the dialog */
 	mem_w32(&mem, bytes, 5000);
 	CHECK_EQ(CALL("PippinStandardDeleteFile", bytes, 0, 0, 0, 0), (uint32_t)-128);

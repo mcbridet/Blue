@@ -1,6 +1,6 @@
 /*
- * Multiprocessing Services as NanoKernel 2 provides them, for ROM files from
- * Mac OS 9.1 on, which start them themselves: calls through `sc` (or kernel
+ * Multiprocessing Services as NanoKernel 2 provides them, for ROM files with
+ * parcels, which start them themselves: calls through `sc` (or kernel
  * call 8) with their number in r0, arguments from r3 and results in r3 (a
  * status) and the registers after it. There's one processor. Mac OS runs
  * as the blue task (in the blue process); calls are added as Mac OS makes

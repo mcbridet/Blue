@@ -5,6 +5,7 @@
 #include <string.h>
 
 #include "hfsread.h"
+#include "oldworld.h"
 #include "rom.h"
 #include "rtas.h"
 #include "serial.h"
@@ -53,13 +54,15 @@ bool machinecfg_from_options(struct settings_machine *m, const struct nk_boot_op
 {
 	settings_machine_init(m);
 	bool ok = copy_path(m->rom, rom) && copy_path(m->nvram, opt->nvram) && copy_path(m->share, share) &&
-		  copy_path(m->phonebook, opt->modem_phonebook);
+		  copy_path(m->phonebook, opt->modem_phonebook) && copy_path(m->enabler, opt->enabler);
 	if (ram)
 		m->ram_mb = opt->ram_size >> 20;
 	if (scale)
 		m->scale = (int8_t)opt->scale;
 	if (opt->no_gpu)
 		m->gpu = 0;
+	if (opt->old_world)
+		m->old_world = 1;
 	if (opt->no_net)
 		m->net = 0;
 	if (opt->no_modem)
@@ -72,13 +75,15 @@ bool machinecfg_from_options(struct settings_machine *m, const struct nk_boot_op
 		m->integer_scale = 1;
 	if (opt->seamless)
 		m->seamless = 1;
-	if (opt->reverse_seamless)
-		m->reverse_seamless = 1;
+	if (opt->slow_68k)
+		m->slow_68k = 1;
+	m->mhz_68k = opt->mhz_68k;
 	for (unsigned k = 0; k < opt->disks && k < SETTINGS_DRIVES; k++) {
 		struct settings_drive *d = &m->drive[m->drives++];
 		d->cdrom = opt->cdrom[k];
 		ok = ok && copy_path(d->path, opt->disk[k]);
 	}
+	m->boot_floppy = opt->boot_floppy;
 	for (unsigned k = 0; k < opt->floppies && k < SETTINGS_FLOPPIES; k++)
 		ok = ok && copy_path(m->floppy[m->floppies++], opt->floppy[k]);
 	if (opt->modem_listen) {
@@ -110,6 +115,10 @@ void machinecfg_apply(const struct settings_machine *m, struct nk_boot_options *
 		opt->ram_size = (uint32_t)m->ram_mb << 20;
 	if (m->rom[0])
 		*rom = m->rom;
+	if (m->enabler[0])
+		opt->enabler = m->enabler;
+	if (m->old_world >= 0)
+		opt->old_world = m->old_world == 1;
 	if (m->nvram[0])
 		opt->nvram = m->nvram;
 	if (m->share[0])
@@ -125,9 +134,10 @@ void machinecfg_apply(const struct settings_machine *m, struct nk_boot_options *
 	opt->no_status_bar = m->status_bar == 0 ? true : opt->no_status_bar;
 	opt->integer_scale = m->integer_scale == 1 ? true : opt->integer_scale;
 	opt->seamless = m->seamless == 1 ? true : opt->seamless;
-	opt->reverse_seamless = m->reverse_seamless == 1 ? true : opt->reverse_seamless;
-	if (opt->reverse_seamless)
-		opt->seamless = false;
+	if (m->slow_68k >= 0)
+		opt->slow_68k = m->slow_68k == 1;
+	if (m->mhz_68k)
+		opt->mhz_68k = m->mhz_68k;
 	if (m->drives) {
 		opt->disks = m->drives;
 		for (unsigned k = 0; k < m->drives; k++) {
@@ -135,6 +145,7 @@ void machinecfg_apply(const struct settings_machine *m, struct nk_boot_options *
 			opt->disk[k] = m->drive[k].path[0] ? m->drive[k].path : NULL;
 		}
 	}
+	opt->boot_floppy = m->boot_floppy;
 	if (m->floppies) {
 		opt->floppies = m->floppies;
 		for (unsigned k = 0; k < m->floppies; k++)
@@ -165,9 +176,12 @@ void machinecfg_reset(struct nk_boot_options *opt)
 	opt->disks = 0;
 	memset(opt->floppy, 0, sizeof opt->floppy);
 	opt->floppies = 0;
+	opt->boot_floppy = false;
 	opt->floppy_drive = false;
 	opt->share = NULL;
 	opt->rom_file = NULL;
+	opt->enabler = NULL;
+	opt->old_world = false;
 	opt->rom_from_disk = opt->rom_chosen = opt->rom_cd = false;     /* (a start looks for them again: see main.c's start_machine()) */
 	opt->rom_disk = opt->rom_part = 0;
 	opt->auto_cdrom = false;
@@ -181,13 +195,15 @@ void machinecfg_reset(struct nk_boot_options *opt)
 	opt->scale = 0;
 	opt->integer_scale = false;
 	opt->seamless = false;
-	opt->reverse_seamless = false;
+	opt->slow_68k = false;
+	opt->mhz_68k = 0;
 	opt->no_gpu = opt->no_net = opt->no_modem = opt->no_sound = opt->no_status_bar = false;
 }
 
-bool machinecfg_check(const struct settings_machine *m, char *what, size_t size, void *arg)
+bool machinecfg_check(const struct settings_machine *m, char *what, size_t size, unsigned *early_version, void *arg)
 {
 	(void)arg;
+	*early_version = 0;
 	static struct nk_boot_options opt;
 	static uint8_t nvram[RTAS_NVRAM_SIZE];
 	const char *rom_path = NULL, *share = NULL;
@@ -197,7 +213,29 @@ bool machinecfg_check(const struct settings_machine *m, char *what, size_t size,
 	unsigned drive;
 	memset(&opt, 0, sizeof opt);
 	machinecfg_apply(m, &opt, &rom_path, &share);
+	if (share && opt.disks >= NK_MAX_DISKS) {
+		snprintf(what, size, "The shared folder needs a free drive. Remove a disk or CD-ROM drive first.");
+		return false;
+	}
+	if (!oldworld_floppy(&opt, share != NULL, what, size))
+		return false;
+	if (opt.old_world) {
+		struct oldworld_startup early;
+		/* Keep the disk's version for the picker even when the selected
+		 * ROM or enabler prevents startup. This check never prepares a disk. */
+		opt.rom_file = rom_path;
+		int rc = oldworld_start(&opt, &early, NULL, NULL, what, size);
+		*early_version = early.version;
+		if (rc != 1)
+			return false;
+		if (oldworld_rom(rom_path, &rom, what, size))
+			return false;
+		rom_free(&rom);
+		return true;
+	}
 	if (rom_path) {
+		if (oldworld_required(&opt, NULL, what, size))
+			return false;
 		if (rom_load(rom_path, &rom, err, sizeof err)) {
 			snprintf(what, size, "The ROM file can't be used: %s", err);
 			return false;
@@ -212,6 +250,11 @@ bool machinecfg_check(const struct settings_machine *m, char *what, size_t size,
 		fclose(f);
 	int found = startup_rom(opt.disk, opt.disks, have_nvram ? nvram : NULL, sizeof nvram, &rom, &start, note,
 				sizeof note);
+	if (oldworld_required(&opt, start.chosen ? &start : NULL, what, size)) {
+		if (!found)
+			rom_free(&rom);
+		return false;
+	}
 	if (found < 0) {
 		snprintf(what, size, "A disk or CD couldn't be read (the terminal says which).");
 		return false;
@@ -248,6 +291,11 @@ static bool is_on(int8_t v)
 
 bool machinecfg_restart_needed(const struct settings_machine *r, const struct settings_machine *w)
 {
+	if ((r->slow_68k == 1) != (w->slow_68k == 1) ||
+	    (w->slow_68k == 1 && (r->mhz_68k ? r->mhz_68k : 8) != (w->mhz_68k ? w->mhz_68k : 8)))
+		return true;
+	if ((r->old_world == 1) != (w->old_world == 1) || (w->old_world == 1 && strcmp(r->enabler, w->enabler)))
+		return true;
 	if ((r->ram_mb ? r->ram_mb : MACHINECFG_DEFAULT_RAM_MB) != (w->ram_mb ? w->ram_mb : MACHINECFG_DEFAULT_RAM_MB))
 		return true;
 	if (strcmp(r->rom, w->rom) || strcmp(r->nvram, w->nvram) || strcmp(r->share, w->share) ||
@@ -256,7 +304,7 @@ bool machinecfg_restart_needed(const struct settings_machine *r, const struct se
 	if (is_on(r->gpu) != is_on(w->gpu) || is_on(r->net) != is_on(w->net) || is_on(r->modem) != is_on(w->modem) ||
 	    is_on(r->sound) != is_on(w->sound))
 		return true;
-	if (r->drives != w->drives || r->floppies != w->floppies)
+	if (r->drives != w->drives || r->floppies != w->floppies || r->boot_floppy != w->boot_floppy)
 		return true;
 	for (unsigned k = 0; k < r->drives; k++)
 		if (r->drive[k].cdrom != w->drive[k].cdrom || strcmp(r->drive[k].path, w->drive[k].path))

@@ -472,6 +472,8 @@ static uint32_t scc_read(void *ctx, uint32_t offset, unsigned size)
 	struct scc *s = ctx;
 	int ch, data;
 	(void)size;
+	if (offset == 0x80)             /* separate port control, not channel B's register selector */
+		return 0;
 
 	decode(offset, &ch, &data);
 	struct scc_channel *c = &s->ch[ch];
@@ -492,6 +494,11 @@ static void scc_write(void *ctx, uint32_t offset, unsigned size, uint32_t value)
 	struct scc *s = ctx;
 	int ch, data;
 	(void)size;
+	/* SerialDMA writes 5 at legacy base + 0x80 while opening .BOut.
+	 * Aliasing that to WR0 turns the next WR14 selector into WR5 data
+	 * and leaves the receiver disabled. */
+	if (offset == 0x80)
+		return;
 
 	decode(offset, &ch, &data);
 	struct scc_channel *c = &s->ch[ch];

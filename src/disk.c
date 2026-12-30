@@ -57,13 +57,14 @@
 #define DATA_SIZE (DATA_TIMER + 4)
 #define DATA_REG_ENTRY DATA_SIZE                                /* (with boot_gestalt) the node's RegEntryID */
 #define DATA_SIZE_REG_ENTRY (DATA_REG_ENTRY + 16)
-/* The floppy drive's and CD-ROM drives': their icons and where they are, which the driver hands out pointers to */
+/* Icons and locations, which the driver hands out pointers to */
 #define MEDIA_ICN DATA_SIZE_REG_ENTRY                           /* 'ICN#' (Control 22) */
 #define DRIVE_ICN (MEDIA_ICN + FLOPPY_ICN_SIZE)                 /* 'ICN#' (Control 21) ... */
 #define DRIVE_WHERE (DRIVE_ICN + FLOPPY_ICN_SIZE)               /* ... and where it is: Str31 */
 #define MEDIA_ICNS (DRIVE_WHERE + 32)                           /* 'icns' data ('mics') */
 #define DRIVE_ICNS (MEDIA_ICNS + FLOPPY_ICNS_SIZE)              /* ('dics') */
 #define DATA_SIZE_ICONS (DRIVE_ICNS + FLOPPY_ICNS_SIZE)
+#define DATA_SIZE_FIXED (MEDIA_ICN + FLOPPY_ICN_SIZE + 32)      /* one ICN# and Str31 for both requests */
 
 enum { IMP_IO_COMPLETE, IMP_POST_EVENT, IMP_SET_TIMER, IMP_COUNT };
 
@@ -76,7 +77,6 @@ enum { IMP_IO_COMPLETE, IMP_POST_EVENT, IMP_SET_TIMER, IMP_COUNT };
 #define STEP_REARMING 0x41524D32u       /* 'ARM2': SetInterruptTimer returned, timer done */
 
 #define DRIVER_VERSION 0x01008000u
-#define FIRST_DRIVE_NUMBER 8
 
 static uint32_t os_type(const char *s)
 {
@@ -391,20 +391,19 @@ static int wrapper_update(int fd, uint64_t base, uint64_t size, uint64_t at, con
 		if (fork && !read_system(&v, &f.rsrc, fork))
 			len = hfs_wrapper_system(fork, (size_t)f.rsrc.size, stub, sizeof stub, boot);
 		free(fork);
-	} else if (mdb && (len = wrapper_stub(fd, base, mdb, stub)) != 0) {
+	} else if ((len = wrapper_stub(fd, base, mdb, stub)) != 0) {
 		memset(boot, 0, sizeof boot);   /* (it has its boot blocks already) */
 	}
 	/* boot blocks, if there are none (Mac OS's, from the System file, as it writes them) */
 	if (len && be16(boot) == 0x4C4B && (pread(fd, boot_there, 2, (off_t)base) != 2 || be16(boot_there) != 0x4C4B) &&
 	    pwrite(fd, boot, sizeof boot, (off_t)base) != (ssize_t)sizeof boot)
 		return -1;
-	if (!force && mdb && be16(mdb + 12) == (len ? 2 : 0) && !memcmp(mdb + 36, pname, 1u + n)) {
+	if (!force && be16(mdb + 12) == (len ? 2 : 0) && !memcmp(mdb + 36, pname, 1u + n)) {
 		uint64_t room = base + (uint64_t)be16(mdb + 28) * 512 + 2ull * be32(mdb + 20);
 		if (!len || (pread(fd, now_there, len, (off_t)room) == (ssize_t)len && !memcmp(now_there, stub, len)))
 			return 0;
 	}
-	uint32_t created = mdb ? be32(mdb + 2) : hfs_mac_time(now);
-	return hfs_wrapper_write(fd, base, size, at, pname, created, hfs_mac_time(now), stub, len) ? -1 : 1;
+	return hfs_wrapper_write(fd, base, size, at, pname, be32(mdb + 2), hfs_mac_time(now), stub, len) ? -1 : 1;
 }
 
 int disk_wrapper_refresh(int fd, uint64_t base, uint64_t size)
@@ -678,106 +677,6 @@ int disk_grow(const char *path, uint64_t size, bool check_only, char *why, size_
 	return rc;
 }
 
-/* Copies `len` bytes from `in` at `from` to `out` at `to`, leaving holes for zeros */
-static int copy_sparse(int in, uint64_t from, int out, uint64_t to, uint64_t len)
-{
-	enum { CHUNK = 1 << 20 };
-	static const uint8_t zero[64 * 1024];
-	uint8_t *buf = malloc(CHUNK);
-	int rc = buf ? 0 : -1;
-	for (uint64_t at = 0; !rc && at < len; at += CHUNK) {
-		size_t n = len - at < CHUNK ? (size_t)(len - at) : CHUNK;
-		if (pread(in, buf, n, (off_t)(from + at)) != (ssize_t)n) {
-			rc = -1;
-			break;
-		}
-		bool empty = true;
-		for (size_t k = 0; empty && k < n; k += sizeof zero)
-			empty = !memcmp(buf + k, zero, n - k < sizeof zero ? n - k : sizeof zero);
-		if (!empty && pwrite(out, buf, n, (off_t)(to + at)) != (ssize_t)n)
-			rc = -1;
-	}
-	free(buf);
-	return rc;
-}
-
-int disk_wrap(const char *path, char *why, size_t len)
-{
-	int fd = open(path, O_RDONLY);
-	if (fd < 0) {
-		snprintf(why, len, "it can't be opened: %s", strerror(errno));
-		return -1;
-	}
-	struct stat st;
-	uint8_t vh[512];
-	if (fstat(fd, &st) || st.st_size < 4096 || pread(fd, vh, sizeof vh, 1024) != (ssize_t)sizeof vh)
-		return grow_fail(fd, why, len, "it isn't a disk image Blue knows");
-	if (be16(vh) == 0x4244 && be16(vh + 0x7C) == 0x482B)
-		return grow_fail(fd, why, len, "its volume is in an HFS wrapper already");
-	if (be16(vh) != 0x482B)
-		return grow_fail(fd, why, len, "it isn't a disk image of one Mac OS Extended (HFS+) volume");
-	uint64_t old = (uint64_t)st.st_size & ~(uint64_t)511, size = old + HFS_WRAPPER_OFFSET;
-	uint32_t bs = be32(vh + 40);
-	while (size <= DISK_MAX_SIZE && hfs_wrapper_fit(size, HFS_WRAPPER_OFFSET) < old + bs)
-		size += 4096;
-	if (size > DISK_MAX_SIZE)
-		return grow_fail(fd, why, len, "it's too big to grow by its wrapper");
-	uint64_t volume = hfs_wrapper_fit(size, HFS_WRAPPER_OFFSET);
-
-	struct hfsread_volume v;
-	if (hfsread_open(&v, fd, 0, old))
-		return grow_fail(fd, why, len, "its volume is damaged");
-	if ((be32(vh + 4) & 0x0900) != 0x0100)  /* (unmounted cleanly, not inconsistent: as hfsplus_grow() wants) */
-		return grow_fail(fd, why, len, "its volume wasn't put away cleanly: start Mac OS with it, and shut "
-				 "down, first");
-
-	/* a new image beside it, which takes its place once it's all there */
-	char tmp[4096];
-	snprintf(tmp, sizeof tmp, "%s.wrapping", path);
-	int out = open(tmp, O_RDWR | O_CREAT | O_TRUNC, st.st_mode & 0777);
-	if (out < 0) {
-		snprintf(why, len, "%s can't be made: %s", tmp, strerror(errno));
-		close(fd);
-		return -1;
-	}
-	int rc = 0;
-	uint8_t boot[1024];
-	if (ftruncate(out, (off_t)size) || copy_sparse(fd, 0, out, HFS_WRAPPER_OFFSET, old) ||
-	    pread(fd, boot, sizeof boot, 0) != (ssize_t)sizeof boot) {
-		snprintf(why, len, "it can't be copied: %s", strerror(errno));
-		rc = -1;
-	}
-	close(fd);
-
-	/* the alternate volume header (missing on some), then the volume grown to fill its wrapper */
-	static const uint8_t zero[1024];
-	int64_t now = hfs_unix_now();
-	if (!rc && (pwrite(out, vh, sizeof vh, (off_t)(HFS_WRAPPER_OFFSET + old - 1024)) != (ssize_t)sizeof vh ||
-		    pwrite(out, boot, sizeof boot, 0) != (ssize_t)sizeof boot ||
-		    pwrite(out, zero, sizeof zero, HFS_WRAPPER_OFFSET) != (ssize_t)sizeof zero)) {
-		snprintf(why, len, "it can't be written: %s", strerror(errno));
-		rc = -1;
-	}
-	if (!rc)
-		rc = hfsplus_grow(out, HFS_WRAPPER_OFFSET, old, volume, false, now, why, len);
-	if (!rc && wrapper_update(out, 0, size, HFS_WRAPPER_OFFSET, NULL, true, now) < 0) {
-		snprintf(why, len, "its volume's HFS wrapper can't be written");
-		rc = -1;
-	}
-	if (!rc && fsync(out)) {
-		snprintf(why, len, "it can't be written: %s", strerror(errno));
-		rc = -1;
-	}
-	close(out);
-	if (!rc && rename(tmp, path)) {
-		snprintf(why, len, "it can't be replaced: %s", strerror(errno));
-		rc = -1;
-	}
-	if (rc)
-		unlink(tmp);
-	return rc;
-}
-
 size_t disk_build_ndrv(struct disk *d, uint8_t *out, size_t size, uint32_t hostcall)
 {
 	static const struct ndrv_import imports[IMP_COUNT] = {
@@ -809,6 +708,10 @@ size_t disk_build_ndrv(struct disk *d, uint8_t *out, size_t size, uint32_t hostc
 		memcpy(icons + DRIVE_WHERE + 1, where, strlen(where));
 		spec.extra = icons;
 		spec.extra_len = sizeof icons;
+	} else if (d->fixed_icon) {
+		/* Keep the firmware's driver image the same size. Growing it can
+		 * cause a 7.1.2 startup bus error. Fill the extra RAM at Initialize. */
+		spec.zero_len = DATA_SIZE_FIXED - spec.extra_len;
 	}
 	if (d->floppy) {
 		spec.device_name = "blue,floppy";
@@ -832,7 +735,7 @@ static bool drive_number_used(struct mem *m, uint16_t num)
 static void add_drives(struct disk *d, uint32_t toc, uint16_t ref_num)
 {
 	struct mem *m = d->mem;
-	uint16_t num = FIRST_DRIVE_NUMBER;
+	uint16_t num = DISK_FIRST_DRIVE;
 
 	d->ref_num = ref_num;
 	for (unsigned k = 0; k < d->partitions; k++) {
@@ -976,7 +879,27 @@ static int32_t transfer(struct disk *d, uint32_t pb, bool write)
 	return NO_ERR;
 }
 
-static int32_t control(struct disk *d, uint32_t pb)
+/* System 7 falls back to a blank document for an unrecognised drive.
+ * Draw a 32x32 hard disk with a sloping lid, activity light and shadow.
+ * An ICN# is 32 bitmap rows followed by 32 mask rows, high bit first. */
+static void fixed_disk_icon(uint8_t *icon)
+{
+	static const uint32_t rows[] = {
+		0x03FFFFC0, 0x04000020, 0x08000010, 0x10000008, 0x20000004, 0x40000002,
+		0x80000001, 0xFFFFFFFF, 0x80000001, 0x80000001, 0x80000001, 0x8C000001,
+		0x80000001, 0x95555555, 0xFFFFFFFF, 0x3FFFFFFC
+	};
+	memset(icon, 0, FLOPPY_ICN_SIZE);
+	for (unsigned y = 0; y < sizeof rows / sizeof rows[0]; y++) {
+		unsigned inset = y < 6 ? 6 - y : y == 15 ? 2 : 0;
+		unsigned at = 4 * (8 + y);
+		put_be32(icon + at, rows[y]);
+		put_be32(icon + 128 + at, (UINT32_MAX << inset) & (UINT32_MAX >> inset));
+	}
+	memcpy(icon + FLOPPY_ICN_SIZE, "\016Blue hard disk", 15);
+}
+
+static int32_t control(struct disk *d, uint32_t pb, uint32_t toc)
 {
 	switch (mem_r16(d->mem, pb + PB_CS_CODE)) {
 	case 1:         /* KillIO */
@@ -984,7 +907,13 @@ static int32_t control(struct disk *d, uint32_t pb)
 		return NO_ERR;
 	case 6:         /* Format: nothing to do below the file system */
 		return d->read_only ? WRITE_PROTECTED_ERR : NO_ERR;
-	default:        /* Eject (drives are fixed), icons, drive info, ... */
+	case 21:        /* drive icon and location */
+	case 22:        /* media icon */
+		if (!d->fixed_icon)
+			return CONTROL_ERR;
+		mem_w32(d->mem, pb + PB_CS_PARAM, toc + d->layout.extra + MEDIA_ICN);
+		return NO_ERR;
+	default:        /* Eject (drives are fixed), drive info, ... */
 		return CONTROL_ERR;
 	}
 }
@@ -1065,6 +994,8 @@ static int32_t driver_io(struct disk *d, uint32_t toc, uint32_t contents, uint32
 	switch (code) {
 	case NDRV_INITIALIZE:
 	case NDRV_REPLACE:      /* DriverInitInfo: refNum, RegEntryID */
+		if (d->fixed_icon)
+			fixed_disk_icon(mem_ptr(d->mem, toc + d->layout.extra + MEDIA_ICN));
 		if (d->boot_gestalt)
 			memcpy(mem_ptr(d->mem, toc + d->layout.extra + DATA_REG_ENTRY), mem_ptr(d->mem, contents + 2), 16);
 		add_drives(d, toc, mem_r16(d->mem, contents));
@@ -1084,7 +1015,7 @@ static int32_t driver_io(struct disk *d, uint32_t toc, uint32_t contents, uint32
 	case NDRV_CONTROL:
 		return d->floppy ? floppy_control(d, contents, toc) :
 		       d->cdrom ? cdrom_control(d, contents, toc, tb) :
-		       d->removable ? removable_control(d, contents, toc) : control(d, contents);
+		       d->removable ? removable_control(d, contents, toc) : control(d, contents, toc);
 	case NDRV_STATUS:
 		return d->floppy ? floppy_status(d, contents, toc) :
 		       d->cdrom ? cdrom_status(d, contents, toc, tb) :
@@ -1401,6 +1332,14 @@ int disk_open_cdrom(struct disk *d, struct mem *mem, const char *path)
 	return 0;
 }
 
+static int insert_floppy(struct disk *d, const char *path, bool read_only, char *why, size_t len);
+
+int disk_floppy_source(struct disk *d, const char *path, char *why, size_t len)
+{
+	disk_open_floppy(d, NULL);
+	return insert_floppy(d, path, true, why, len);
+}
+
 int disk_insert(struct disk *d, const char *path, char *why, size_t len)
 {
 	if (!d->floppy) {
@@ -1426,7 +1365,11 @@ int disk_insert(struct disk *d, const char *path, char *why, size_t len)
 		d->media_gen++;
 		return 0;
 	}
-	bool read_only = false;
+	return insert_floppy(d, path, false, why, len);
+}
+
+static int insert_floppy(struct disk *d, const char *path, bool read_only, char *why, size_t len)
+{
 	struct floppy_image image;
 	struct dmg *packed;
 	int fd = -1, rc = floppy_packed(path, &packed, &image, why, len);
@@ -1435,8 +1378,8 @@ int disk_insert(struct disk *d, const char *path, char *why, size_t len)
 	if (rc > 0) {                   /* (compressed: read-only) */
 		read_only = true;
 	} else {
-		fd = open(path, O_RDWR);
-		if (fd < 0 && (errno == EACCES || errno == EROFS || errno == EPERM)) {
+		fd = open(path, read_only ? O_RDONLY : O_RDWR);
+		if (!read_only && fd < 0 && (errno == EACCES || errno == EROFS || errno == EPERM)) {
 			read_only = true;       /* (EPERM: locked in the Finder) */
 			fd = open(path, O_RDONLY);
 		}
@@ -1895,7 +1838,7 @@ static int32_t cdrom_control(struct disk *d, uint32_t pb, uint32_t toc, uint64_t
 	}
 	if (d->cd && cdrom_control_call(d->cd, disc_in(d), d->mem, pb, tb, &err))
 		return err;
-	return control(d, pb);
+	return control(d, pb, toc);
 }
 
 static int32_t cdrom_status(struct disk *d, uint32_t pb, uint32_t toc, uint64_t tb)
@@ -2085,7 +2028,7 @@ static int32_t removable_control(struct disk *d, uint32_t pb, uint32_t toc)
 		mem_w32(d->mem, pb + PB_CS_PARAM, data + MEDIA_ICN);
 		return NO_ERR;
 	default:
-		return control(d, pb);
+		return control(d, pb, toc);
 	}
 }
 

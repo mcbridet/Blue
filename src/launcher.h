@@ -35,6 +35,7 @@ struct launcher_usb {
  * (launcher_usb_source()), or its own, which has libusb listed them. Without any, `why` says why there are none.
  */
 typedef unsigned (*launcher_usb_list)(void *arg, struct launcher_usb *out, unsigned max, char *why, size_t why_size);
+typedef bool (*launcher_check)(const struct settings_machine *, char *, size_t, unsigned *early_version, void *arg);
 
 struct launcher {
 	struct settings *file;          /* the settings file's: its machine is the one chosen */
@@ -48,7 +49,8 @@ struct launcher {
 	 * starts up from, or false, with why not (it opens the images, and
 	 * needn't be quick: it's asked again only when the drives change)
 	 */
-	bool (*check)(const struct settings_machine *m, char *what, size_t size, void *arg);
+	launcher_check check;
+	unsigned early_version, running_version; /* staged startup disk and current guest, zero outside Old World Mode */
 	void *arg;
 	bool check_due;
 	bool missing;                   /* an image of the machine's isn't there (as the last check found) */
@@ -86,8 +88,7 @@ void launcher_usb_source(struct launcher *l, launcher_usb_list list, void *arg);
  * A machine that was never chosen starts with the Mac's settings kept
  * (NVRAM in a file beside the settings).
  */
-bool launcher_init(struct launcher *l, const char *option,
-		   bool (*check)(const struct settings_machine *, char *, size_t, void *), void *arg);
+bool launcher_init(struct launcher *l, const char *option, launcher_check check, void *arg);
 
 /*
  * The launcher's machine for a run that's going on (the menu's Settings): `file` is the run's
@@ -97,8 +98,7 @@ bool launcher_init(struct launcher *l, const char *option,
  * it's running; the drives are looked at when they change.
  */
 void launcher_attach(struct launcher *l, struct settings *file, const char *path, bool session,
-		     const struct settings_machine *running,
-		     bool (*check)(const struct settings_machine *, char *, size_t, void *), void *arg);
+		     const struct settings_machine *running, launcher_check check, void *arg);
 
 void launcher_free(struct launcher *l);
 

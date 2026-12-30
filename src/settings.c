@@ -36,8 +36,8 @@ bool settings_default_path(char *out, size_t size)
 void settings_machine_init(struct settings_machine *m)
 {
 	memset(m, 0, sizeof *m);
-	m->gpu = m->net = m->modem = m->sound = m->status_bar = m->integer_scale = m->seamless = m->reverse_seamless =
-		m->scale = -1;
+	m->gpu = m->net = m->modem = m->sound = m->status_bar = m->integer_scale = m->seamless =
+		m->old_world = m->slow_68k = m->scale = -1;
 }
 
 void settings_init(struct settings *s)
@@ -58,9 +58,9 @@ void settings_run_path(const char *option, bool window, bool realtime, bool scri
 
 bool settings_machine_given(const struct settings_machine *m)
 {
-	return m->ram_mb || m->rom[0] || m->nvram[0] || m->share[0] || m->phonebook[0] || m->gpu >= 0 || m->net >= 0 ||
+	return m->ram_mb || m->rom[0] || m->enabler[0] || m->nvram[0] || m->share[0] || m->phonebook[0] || m->gpu >= 0 || m->net >= 0 ||
 	       m->modem >= 0 || m->sound >= 0 || m->status_bar >= 0 || m->integer_scale >= 0 || m->seamless >= 0 ||
-	       m->reverse_seamless >= 0 ||
+	       m->old_world >= 0 || m->slow_68k >= 0 || m->mhz_68k || m->boot_floppy ||
 	       m->scale >= 0 || m->drives || m->floppies || m->forwards || m->modem_listen[0] || m->usbs || m->serial[0];
 }
 
@@ -68,22 +68,26 @@ void settings_machine_overlay(struct settings_machine *base, const struct settin
 {
 	if (over->ram_mb)
 		base->ram_mb = over->ram_mb;
+	if (over->mhz_68k)
+		base->mhz_68k = over->mhz_68k;
 #define TAKE_PATH(f) do { if (over->f[0]) memcpy(base->f, over->f, sizeof base->f); } while (0)
 #define TAKE_SWITCH(f) do { if (over->f >= 0) base->f = over->f; } while (0)
 	TAKE_PATH(rom);
+	TAKE_PATH(enabler);
 	TAKE_PATH(nvram);
 	TAKE_PATH(share);
 	TAKE_PATH(phonebook);
 	TAKE_PATH(modem_listen);
 	TAKE_PATH(serial);
 	TAKE_SWITCH(gpu);
+	TAKE_SWITCH(old_world);
+	TAKE_SWITCH(slow_68k);
 	TAKE_SWITCH(net);
 	TAKE_SWITCH(modem);
 	TAKE_SWITCH(sound);
 	TAKE_SWITCH(status_bar);
 	TAKE_SWITCH(integer_scale);
 	TAKE_SWITCH(seamless);
-	TAKE_SWITCH(reverse_seamless);
 	TAKE_SWITCH(scale);
 #undef TAKE_PATH
 #undef TAKE_SWITCH
@@ -91,6 +95,8 @@ void settings_machine_overlay(struct settings_machine *base, const struct settin
 		base->drives = over->drives;
 		memcpy(base->drive, over->drive, sizeof base->drive);
 	}
+	if (over->floppies || over->boot_floppy)
+		base->boot_floppy = over->boot_floppy;
 	if (over->floppies) {
 		base->floppies = over->floppies;
 		memcpy(base->floppy, over->floppy, sizeof base->floppy);
@@ -124,8 +130,8 @@ static bool make_absolute(char *path)
 
 bool settings_machine_absolute(struct settings_machine *m)
 {
-	bool ok = make_absolute(m->rom) && make_absolute(m->nvram) && make_absolute(m->share) &&
-		  make_absolute(m->phonebook);
+	bool ok = make_absolute(m->rom) && make_absolute(m->enabler) && make_absolute(m->nvram) &&
+		  make_absolute(m->share) && make_absolute(m->phonebook);
 	for (unsigned k = 0; k < m->drives; k++)
 		ok = ok && make_absolute(m->drive[k].path);
 	for (unsigned k = 0; k < m->floppies; k++)
@@ -590,9 +596,12 @@ static void named_line(struct settings *s, struct settings_machine *m, char *lin
 		enum section section;
 	} keys[] = {
 		{ "ram", SEC_MACHINE }, { "rom", SEC_MACHINE }, { "nvram", SEC_MACHINE }, { "gpu", SEC_MACHINE },
+		{ "old-world", SEC_MACHINE }, { "enabler", SEC_MACHINE }, { "slow-68k", SEC_MACHINE },
+		{ "68k-mhz", SEC_MACHINE },
+		{ "boot-floppy", SEC_DRIVES },
 		{ "disk", SEC_DRIVES }, { "cdrom", SEC_DRIVES }, { "floppy", SEC_DRIVES }, { "share", SEC_DRIVES },
 		{ "scale", SEC_DISPLAY }, { "integer-scale", SEC_DISPLAY }, { "status-bar", SEC_DISPLAY },
-		{ "seamless", SEC_DISPLAY }, { "reverse-seamless", SEC_DISPLAY },
+		{ "seamless", SEC_DISPLAY },
 		{ "net", SEC_NETWORK }, { "modem", SEC_NETWORK }, { "modem-phonebook", SEC_NETWORK }, { "sound", SEC_SOUND },
 		{ "forward", SEC_NETWORK }, { "modem-listen", SEC_NETWORK }, { "device", SEC_USB }, { "serial-port", SEC_SERIAL },
 	};
@@ -675,6 +684,17 @@ static void section_line(struct settings *s, struct settings_machine *m, enum se
 			warn_in(warn, warn_size, n, sec, name, why);
 	} else if (sec == SEC_MACHINE && !strcasecmp(name, "rom")) {
 		path = m->rom;
+	} else if (sec == SEC_MACHINE && !strcasecmp(name, "enabler")) {
+		path = m->enabler;
+	} else if (sec == SEC_MACHINE && !strcasecmp(name, "old-world")) {
+		flag = &m->old_world;
+	} else if (sec == SEC_MACHINE && !strcasecmp(name, "slow-68k")) {
+		flag = &m->slow_68k;
+	} else if (sec == SEC_MACHINE && !strcasecmp(name, "68k-mhz")) {
+		if (!strcmp(value, "8") || !strcmp(value, "16") || !strcmp(value, "40"))
+			m->mhz_68k = (unsigned)strtoul(value, NULL, 10);
+		else
+			warn_in(warn, warn_size, n, sec, name, "8, 16 or 40 (MHz)");
 	} else if (sec == SEC_MACHINE && !strcasecmp(name, "nvram")) {
 		path = m->nvram;
 	} else if (sec == SEC_MACHINE && !strcasecmp(name, "gpu")) {
@@ -692,6 +712,11 @@ static void section_line(struct settings *s, struct settings_machine *m, enum se
 			d->cdrom = cdrom;
 			memcpy(d->path, value, strlen(value) + 1);      /* (an empty one: an empty CD-ROM drive) */
 		}
+	} else if (sec == SEC_DRIVES && !strcasecmp(name, "boot-floppy")) {
+		if (parse_switch(value, &on))
+			m->boot_floppy = on;
+		else
+			warn_in(warn, warn_size, n, sec, name, "on or off");
 	} else if (sec == SEC_DRIVES && !strcasecmp(name, "floppy")) {
 		if (!value[0] || strlen(value) >= SETTINGS_PATH)
 			warn_in(warn, warn_size, n, sec, name, value[0] ? "too long a path" : "an image's path");
@@ -714,8 +739,6 @@ static void section_line(struct settings *s, struct settings_machine *m, enum se
 		flag = &m->status_bar;
 	} else if (sec == SEC_DISPLAY && !strcasecmp(name, "seamless")) {
 		flag = &m->seamless;
-	} else if (sec == SEC_DISPLAY && !strcasecmp(name, "reverse-seamless")) {
-		flag = &m->reverse_seamless;
 	} else if (sec == SEC_NETWORK && !strcasecmp(name, "net")) {
 		flag = &m->net;
 	} else if (sec == SEC_NETWORK && !strcasecmp(name, "modem")) {
@@ -833,6 +856,7 @@ void settings_parse(struct settings *s, const char *text, char *warn, size_t war
 					sec = sections[k].section;
 			if (sec == SEC_DRIVES && !drives_seen) {
 				s->machine.drives = s->machine.floppies = 0;
+				s->machine.boot_floppy = false;
 				drives_seen = true;
 			}
 			if (sec == SEC_NETWORK && !network_seen) {
@@ -940,7 +964,8 @@ size_t settings_format(const struct settings *s, char *out, size_t size)
 	if (other)
 		PUT("\n%.*s\n", (int)other, s->other);
 	const struct settings_machine *m = &s->machine;
-	if (m->name[0] || m->ram_mb || m->rom[0] || m->nvram[0] || m->gpu >= 0) {
+	if (m->name[0] || m->ram_mb || m->rom[0] || m->enabler[0] || m->nvram[0] || m->gpu >= 0 ||
+	    m->old_world >= 0 || m->slow_68k >= 0 || m->mhz_68k) {
 		PUT("\n[machine]\n"
 		    "# The machine's name; RAM in MB (8 to 1024); a ROM file to start from, instead of the\n"
 		    "# startup disk's; a file to keep the Mac's NVRAM in; whether the 3D engine draws with your GPU\n");
@@ -950,12 +975,20 @@ size_t settings_format(const struct settings *s, char *out, size_t size)
 			PUT("ram = %u\n", m->ram_mb);
 		if (m->rom[0])
 			PUT("rom = %s\n", m->rom);
+		if (m->old_world >= 0)
+			PUT("old-world = %s\n", m->old_world ? "on" : "off");
+		if (m->enabler[0])
+			PUT("enabler = %s\n", m->enabler);
 		if (m->nvram[0])
 			PUT("nvram = %s\n", m->nvram);
 		if (m->gpu >= 0)
 			PUT("gpu = %s\n", m->gpu ? "on" : "off");
+		if (m->slow_68k >= 0)
+			PUT("slow-68k = %s\n", m->slow_68k ? "on" : "off");
+		if (m->mhz_68k)
+			PUT("68k-mhz = %u\n", m->mhz_68k);
 	}
-	if (m->drives || m->floppies || m->share[0]) {
+	if (m->drives || m->floppies || m->share[0] || m->boot_floppy) {
 		PUT("\n[drives]\n"
 		    "# The Mac's drives, in order (the first with a Mac OS to start from is the startup\n"
 		    "# disk, unless NVRAM says otherwise): disk images, and CD-ROM drives with an image\n"
@@ -964,13 +997,14 @@ size_t settings_format(const struct settings *s, char *out, size_t size)
 		for (unsigned k = 0; k < m->drives; k++)
 			PUT("%s =%s%s\n", m->drive[k].cdrom ? "cdrom" : "disk", m->drive[k].path[0] ? " " : "",
 			    m->drive[k].path);
+		if (m->boot_floppy)
+			PUT("boot-floppy = on\n");
 		for (unsigned k = 0; k < m->floppies; k++)
 			PUT("floppy = %s\n", m->floppy[k]);
 		if (m->share[0])
 			PUT("share = %s\n", m->share);
 	}
-	if (m->scale >= 0 || m->integer_scale >= 0 || m->status_bar >= 0 || m->seamless >= 0 ||
-	    m->reverse_seamless >= 0) {
+	if (m->scale >= 0 || m->integer_scale >= 0 || m->status_bar >= 0 || m->seamless >= 0) {
 		PUT("\n[display]\n"
 		    "# The window's scale (Auto, or 1 to 4 pixels of your display to each of the Mac's);\n"
 		    "# whole-number scaling only, when the window scales a screen that isn't its own\n"
@@ -986,8 +1020,6 @@ size_t settings_format(const struct settings *s, char *out, size_t size)
 			PUT("status-bar = %s\n", m->status_bar ? "on" : "off");
 		if (m->seamless >= 0)
 			PUT("seamless = %s\n", m->seamless ? "on" : "off");
-		if (m->reverse_seamless >= 0)
-			PUT("reverse-seamless = %s\n", m->reverse_seamless ? "on" : "off");
 	}
 	if (m->net >= 0 || m->modem >= 0 || m->phonebook[0] || m->modem_listen[0] || m->forwards) {
 		PUT("\n[network]\n"
@@ -1058,12 +1090,22 @@ size_t settings_format(const struct settings *s, char *out, size_t size)
 			PUT("ram = %u\n", sp->ram_mb);
 		if (sp->rom[0])
 			PUT("rom = %s\n", sp->rom);
+		if (sp->old_world >= 0)
+			PUT("old-world = %s\n", sp->old_world ? "on" : "off");
+		if (sp->enabler[0])
+			PUT("enabler = %s\n", sp->enabler);
 		if (sp->nvram[0])
 			PUT("nvram = %s\n", sp->nvram);
 		if (sp->gpu >= 0)
 			PUT("gpu = %s\n", sp->gpu ? "on" : "off");
+		if (sp->slow_68k >= 0)
+			PUT("slow-68k = %s\n", sp->slow_68k ? "on" : "off");
+		if (sp->mhz_68k)
+			PUT("68k-mhz = %u\n", sp->mhz_68k);
 		for (unsigned j = 0; j < sp->drives; j++)
 			PUT("%s =%s%s\n", sp->drive[j].cdrom ? "cdrom" : "disk", sp->drive[j].path[0] ? " " : "", sp->drive[j].path);
+		if (sp->boot_floppy)
+			PUT("boot-floppy = on\n");
 		for (unsigned j = 0; j < sp->floppies; j++)
 			PUT("floppy = %s\n", sp->floppy[j]);
 		if (sp->share[0])
@@ -1078,8 +1120,6 @@ size_t settings_format(const struct settings *s, char *out, size_t size)
 			PUT("status-bar = %s\n", sp->status_bar ? "on" : "off");
 		if (sp->seamless >= 0)
 			PUT("seamless = %s\n", sp->seamless ? "on" : "off");
-		if (sp->reverse_seamless >= 0)
-			PUT("reverse-seamless = %s\n", sp->reverse_seamless ? "on" : "off");
 		if (sp->net >= 0)
 			PUT("net = %s\n", sp->net ? "on" : "off");
 		if (sp->modem >= 0)

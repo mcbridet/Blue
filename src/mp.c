@@ -875,6 +875,10 @@ static bool call(struct mp *mp, struct ppc_cpu *cpu, int32_t *result)
 		if (!r[4])
 			status = MP_INVALID_ID_ERR;
 		break;
+	case 38:        /* MPGetNextTaskID(process r3, task r4, 0: from the first) -> the next task r4 */
+		if (!mp_lookup(mp, r[3], MP_PROCESS) || !(r[4] = next_owned(mp, r[3], MP_TASK, r[4])))
+			status = MP_INVALID_ID_ERR;
+		break;
 	case 62: {      /* MPGetNextCpuID(coherence group r3, 0: the current processor's; CPU r4, 0: from the first) -> the next r4 in it */
 		uint32_t next = next_id(mp, MP_CPU, r[4]);
 		if ((r[3] && !mp_lookup(mp, r[3], MP_COHERENCE_GROUP)) || !next)
@@ -1067,6 +1071,13 @@ static bool call(struct mp *mp, struct ppc_cpu *cpu, int32_t *result)
 			o->note.flags = r[5];
 		else
 			status = MP_PARAM_ERR;
+		break;
+	case 72:        /* MPCreateArea */
+	case 85:        /* MPMapPage */
+		/* The 9.0.4 Expansion Manager asks for a PCI window at 0x90000000,
+		 * then tries to map it even if creation failed. Blue has fixed
+		 * mappings. Report this to the caller without changing any of them. */
+		status = MP_UNIMPLEMENTED;
 		break;
 	case 77:        /* MPSetAreaBackingProvider(area r3, notification r4, r5) */
 		if (!(o = mp_lookup(mp, r[3], MP_AREA)) || (r[4] && !mp_lookup(mp, r[4], MP_NOTIFICATION))) {

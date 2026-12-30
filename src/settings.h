@@ -18,8 +18,9 @@
  * doesn't know are kept as they are when it writes the file.
  *
  * The machine a run starts is here too, for what `blue boot` has options
- * for (struct settings_machine): [machine] (name; ram, in MB; rom; nvram; gpu),
- * [drives] (disk, cdrom and floppy images, one to a line, in order, and
+ * for (struct settings_machine): [machine] (name; ram, in MB; rom; old-world;
+ * enabler; nvram; gpu; slow-68k; 68k-mhz),
+ * [drives] (disk, cdrom and floppy images, one to a line, in order, boot-floppy and
  * share, a folder), [display] (scale, integer-scale, status-bar, seamless),
  * [network] (net, modem, modem-phonebook, modem-listen, and a forward line for
  * each host port forwarded to the guest: "tcp 8080 80"), [usb] (a device
@@ -46,13 +47,14 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "drive_slots.h"
 #include "pad.h"
 
 #define SETTINGS_PADS 32                /* pad types with mappings of their own */
 #define SETTINGS_ID 64
 #define SETTINGS_OTHER (16u << 10)      /* what Blue doesn't know, kept */
 #define SETTINGS_PATH 1024              /* a path in the machine's lines, with its end */
-#define SETTINGS_DRIVES 4               /* (NK_MAX_DISKS) */
+#define SETTINGS_DRIVES DRIVE_SLOTS
 #define SETTINGS_FLOPPIES 16            /* (NK_MAX_FLOPPIES) */
 #define SETTINGS_RECENT 8               /* images and folders of each kind kept as used lately */
 #define SETTINGS_NAME 64                /* a machine's name, with its end */
@@ -92,15 +94,18 @@ struct settings_usb {
 struct settings_machine {
 	char name[SETTINGS_NAME];       /* what it's called ("": "Mac": see settings_machine_label()) */
 	unsigned ram_mb;
+	unsigned mhz_68k;               /* 0: unspecified, defaults to 8 */
 	char rom[SETTINGS_PATH];
+	char enabler[SETTINGS_PATH];
 	char nvram[SETTINGS_PATH];
 	char share[SETTINGS_PATH];
 	char phonebook[SETTINGS_PATH];
-	int8_t gpu, net, modem, sound, status_bar, integer_scale, seamless, reverse_seamless;
+	int8_t gpu, net, modem, sound, status_bar, integer_scale, seamless, old_world, slow_68k;
 	int8_t scale;
 	unsigned drives;
 	struct settings_drive drive[SETTINGS_DRIVES];
 	unsigned floppies;
+	bool boot_floppy;
 	char floppy[SETTINGS_FLOPPIES][SETTINGS_PATH];
 	unsigned forwards;              /* [network] forward: host ports for the guest to serve on */
 	struct settings_forward forward[SETTINGS_FORWARDS];

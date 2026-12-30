@@ -14,6 +14,7 @@
 #include <unistd.h>
 
 #include "../src/be.h"
+#include "../src/bootinfo.h"
 #include "../src/mem.h"
 #include "../src/net.h"
 #include "test.h"
@@ -361,6 +362,165 @@ static void test_service(void)
 	net_free(&g);
 }
 
+static int16_t enet_pb(uint32_t pb, unsigned code, unsigned type, uint32_t data)
+{
+	mem_w16(&mem, pb + 26, code);
+	mem_w16(&mem, pb + 28, type);
+	mem_w32(&mem, pb + 30, data);
+	mace_mmio_ops.write(&n, 0x800, 4, pb);
+	return (int16_t)mace_mmio_ops.read(&n, 0x800, 2);
+}
+
+static int16_t control(unsigned code, unsigned type, uint32_t data)
+{
+	return enet_pb(FRAME, code, type, data);
+}
+
+static void test_enet_reads(void)
+{
+	/* EtherTalk Phase 2 uses SNAP inside 802.3, attached as protocol zero. */
+	uint8_t snap[60] = { 9, 0, 7, 255, 255, 255, [13] = 36, 0xaa, 0xaa, 3, [20] = 0x80, 0xf3 };
+	CHECK_EQ(control(247, 0, RECEIVE), 0);
+	net_input(&n, snap, sizeof snap);
+	CHECK_EQ(mace_mmio_ops.read(&n, 0x804, 4), RECEIVE);
+	CHECK(!memcmp(mem_ptr(&mem, BOOTINFO_ENET + 0x240), snap, sizeof snap));
+	CHECK(control(250, 0, BUF) < 0);                /* a handler owns this protocol */
+	CHECK_EQ(control(248, 0, 0), 0);
+	CHECK_EQ(control(247, 0, 0), 0);
+	CHECK(control(247, 0, 0) < 0);
+	const uint32_t a = FRAME + 64, b = FRAME + 128;
+	memset(mem_ptr(&mem, a), 0, 128);
+	mem_w16(&mem, a + 34, 13);
+	CHECK(enet_pb(a, 250, 0, BUF) == -3101);
+	mem_w16(&mem, a + 34, sizeof snap);
+	mem_w16(&mem, b + 34, 16);
+	mem_w16(&mem, a + 16, 1);
+	mem_w16(&mem, b + 16, 1);
+	CHECK_EQ(enet_pb(a, 250, 0, BUF), 1);
+	CHECK_EQ(enet_pb(b, 250, 0, BUF + 64), 1);
+	net_input(&n, snap, sizeof snap);
+	CHECK_EQ(mace_mmio_ops.read(&n, 0x804, 4), BOOTINFO_ENET + 0x8C0);
+	CHECK_EQ(mem_r32(&mem, BOOTINFO_ENET + 0x8F0), a);
+	CHECK_EQ(mem_r16(&mem, a + 16), 0);
+	CHECK_EQ(mem_r16(&mem, b + 16), 1);
+	CHECK(!memcmp(mem_ptr(&mem, BUF), snap, sizeof snap));
+	mem_w8(&mem, BUF + 80, 0xA5);
+	net_input(&n, snap, sizeof snap);
+	CHECK_EQ(mace_mmio_ops.read(&n, 0x804, 4), BOOTINFO_ENET + 0x8C0);
+	CHECK_EQ(mem_r32(&mem, BOOTINFO_ENET + 0x8F0), b);
+	CHECK((int16_t)mem_r16(&mem, b + 16) == -3101);
+	CHECK_EQ(mem_r16(&mem, b + 36), sizeof snap);
+	CHECK(!memcmp(mem_ptr(&mem, BUF + 64), snap, 16));
+	CHECK_EQ(mem_r8(&mem, BUF + 80), 0xA5);
+	CHECK_EQ(enet_pb(a, 250, 0, BUF), 1);
+	CHECK_EQ(enet_pb(b, 250, 0, BUF + 64), 1);
+	CHECK_EQ(control(251, 0, b), 0);
+	CHECK(control(251, 0, b) == -1102);
+	CHECK_EQ(mace_mmio_ops.read(&n, 0x808, 4), b);
+	CHECK((int16_t)mem_r16(&mem, b + 16) == -1105);
+	CHECK_EQ(control(248, 0, 0), 0);
+	CHECK_EQ(mace_mmio_ops.read(&n, 0x808, 4), a);
+	CHECK((int16_t)mem_r16(&mem, a + 16) == -1105);
+	CHECK_EQ(mace_mmio_ops.read(&n, 0x808, 4), 0);
+	CHECK_EQ(control(247, 0, 0), 0);
+	CHECK_EQ(enet_pb(a, 250, 0, BUF), 1);
+	mem_w32(&mem, a + 30, 0xFFFFFFF0); /* buffer no longer valid at delivery */
+	net_input(&n, snap, sizeof snap);
+	CHECK_EQ(mace_mmio_ops.read(&n, 0x804, 4), BOOTINFO_ENET + 0x8C0);
+	CHECK((int16_t)mem_r16(&mem, a + 16) == -50);
+	for (unsigned i = 0; i <= 32; i++) {
+		uint32_t pb = a + i * 64;
+		mem_w16(&mem, pb + 6, 0xA404);
+		mem_w16(&mem, pb + 34, 60);
+		CHECK(enet_pb(pb, 250, 0, BUF) == (i == 32 ? -108 : 1));
+	}
+	CHECK_EQ(control(1, 0, 0), 0);
+	for (unsigned i = 0; i < 32; i++)
+		CHECK_EQ(mace_mmio_ops.read(&n, 0x808, 4), a + i * 64);
+	CHECK_EQ(n.mace.reads, 0);
+}
+
+static void test_mace(const uint8_t mac[6])
+{
+	net_init(&n, &mem, mac, TIMEBASE);
+	mem_map(&mem, BOOTINFO_ENET, MEM_PAGE_SIZE, MEM_RW);
+	mem_w32(&mem, 0x1484, 0x12345678); /* GetNamedResource */
+	mem_w32(&mem, 0x400, 0x12345670); /* Open */
+	net_install_enet(&n);
+	CHECK(!n.mace.installed);
+	mem_w32(&mem, 0xA54, DATA);
+	mem_w32(&mem, DATA, DATA + 4);
+	mem_w16(&mem, DATA + 4 + 20, 2);
+	mem_w16(&mem, DATA + 4 + 24, 28);
+	net_install_enet(&n);
+	CHECK(n.mace.installed);
+	CHECK_EQ(mem_r32(&mem, 0x1484), BOOTINFO_ENET + 0x10);
+	CHECK_EQ(mem_r32(&mem, BOOTINFO_ENET + 0x44), 0x12345678);
+	CHECK_EQ(mem_r32(&mem, 0x400), 0x12345670);
+	CHECK(!memcmp(mem_ptr(&mem, BOOTINFO_ENET + 0x112), "\006.ENET0", 7));
+	mace_mmio_ops.write(&n, 0xb0, 1, 1);
+	CHECK_EQ(mace_mmio_ops.read(&n, 0xb0, 1), 0);
+	CHECK_EQ(mace_mmio_ops.read(&n, 0x100, 1), 0x41);
+	for (unsigned i = 0; i < 6; i++)
+		CHECK_EQ(mace_mmio_ops.read(&n, 0x150, 1), mac[i]);
+	mace_mmio_ops.write(&n, 0xd0, 1, 3);
+	mem_w16(&mem, FRAME + 34, 128);
+	CHECK_EQ(control(252, 0, BUF), 0);
+	CHECK_EQ(mem_r16(&mem, FRAME + 36), 78);
+	CHECK(!memcmp(mem_ptr(&mem, BUF), mac, 6));
+	CHECK(control(252, 0, 0xfffffff0) < 0);
+	CHECK_EQ(control(247, 0x806, RECEIVE), 0);
+	CHECK(control(247, 0x806, RECEIVE) < 0);
+	uint8_t arp[42] = { [12] = 8, [13] = 6 };
+	memcpy(arp, mac, 6);
+	net_input(&n, arp, sizeof arp);
+	CHECK_EQ(mace_mmio_ops.read(&n, 0x804, 4), RECEIVE);
+	CHECK_EQ(mem_r16(&mem, BOOTINFO_ENET + 0x230), 46);
+	CHECK(!memcmp(mem_ptr(&mem, BOOTINFO_ENET + 0x240), arp, sizeof arp));
+	CHECK_EQ(control(248, 0x806, 0), 0);
+	net_input(&n, arp, sizeof arp);
+	CHECK_EQ(mace_mmio_ops.read(&n, 0x804, 4), 0);
+	CHECK_EQ(n.received, 1);
+	CHECK_EQ(n.dropped, 1);
+	mem_w16(&mem, DATA, 14);
+	mem_w32(&mem, DATA + 2, BUF);
+	mem_w16(&mem, DATA + 6, 28);
+	mem_w32(&mem, DATA + 8, BUF + 14);
+	mem_w16(&mem, DATA + 12, 0);
+	CHECK_EQ(control(249, 0, DATA), 0);
+	CHECK_EQ(n.bytes_sent, 42);
+	mem_w16(&mem, DATA + 6, NET_FRAME_MAX);
+	CHECK(control(249, 0, DATA) < 0);
+	CHECK(control(249, 0, 0xffffffff) < 0);
+	CHECK_EQ(n.sent, 1);
+	test_enet_reads();
+	net_free(&n);
+	net_init(&n, &mem, mac, TIMEBASE);
+	n.mace.classic = true;
+	n.mace.ethertalk = true;
+	mem_w32(&mem, 0x1480, 0x12345674);
+	mem_w32(&mem, 0x1484, 0x12345678);
+	mem_w32(&mem, DATA, DATA + 4);
+	net_install_enet(&n);
+	CHECK_EQ(mem_r32(&mem, 0x400), BOOTINFO_ENET + 0xB0);
+	CHECK_EQ(mem_r32(&mem, BOOTINFO_ENET + 0xD8), 0x12345670);
+	CHECK_EQ(mem_r32(&mem, 0x1480), BOOTINFO_ENET + 0x900);
+	CHECK_EQ(mem_r32(&mem, BOOTINFO_ENET + 0x930), 0x12345674);
+	CHECK_EQ(mem_r32(&mem, BOOTINFO_ENET + 0x95A), 0x12345674);
+	CHECK_EQ(mem_r32(&mem, BOOTINFO_ENET + 0x976), 0x12345674);
+	CHECK_EQ(mem_r32(&mem, BOOTINFO_ENET + 0x988), 0x12345674);
+	/* Network checks for nil, Chooser for -1. Neither may jump to an
+	 * invalid LAP Manager address when the enabler has disabled it. */
+	mem_w32(&mem, 0xB18, UINT32_MAX);
+	net_classic_finder(&n);
+	CHECK_EQ(mem_r32(&mem, 0xB18), BOOTINFO_ENET + 0xA00);
+	CHECK_EQ(mem_r32(&mem, BOOTINFO_ENET + 0xA02), 0x70FF4E75);
+	mem_w32(&mem, 0xB18, 0x12340);  /* a loaded LAP Manager */
+	net_classic_finder(&n);
+	CHECK_EQ(mem_r32(&mem, 0xB18), 0x12340);
+	net_free(&n);
+}
+
 void test_net(void)
 {
 	if (mem_init(&mem)) {
@@ -520,6 +680,7 @@ void test_net(void)
 	CHECK(!n.queued);
 
 	net_free(&n);
+	test_mace(mac);
 	test_forwards();
 	test_service();
 	mem_free(&mem);

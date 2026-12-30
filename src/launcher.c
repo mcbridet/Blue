@@ -13,6 +13,7 @@
 #include "hfsplus.h"
 #include "machinecfg.h"
 #include "net.h"
+#include "oldworld.h"
 #include "say.h"
 #include "serial.h"
 #include "usbhost.h"
@@ -86,11 +87,13 @@ static int8_t switch_get(const struct settings_machine *m, enum ui_launch_switch
 	case UI_SWITCH_INTEGER_SCALE: return m->integer_scale;
 	case UI_SWITCH_STATUS_BAR: return m->status_bar;
 	case UI_SWITCH_SEAMLESS: return m->seamless;
-	case UI_SWITCH_REVERSE_SEAMLESS: return m->reverse_seamless;
 	case UI_SWITCH_NET: return m->net;
 	case UI_SWITCH_MODEM: return m->modem;
 	case UI_SWITCH_SOUND: return m->sound;
 	case UI_SWITCH_GPU: return m->gpu;
+	case UI_SWITCH_SLOW_68K: return m->slow_68k == 1;
+	case UI_SWITCH_OLD_WORLD: return m->old_world == 1;
+	case UI_SWITCH_BOOT_FLOPPY: return m->boot_floppy;
 	case UI_SWITCH_NVRAM: return m->nvram[0] != '\0';
 	default: return -1;
 	}
@@ -101,20 +104,18 @@ static void switch_set(struct settings_machine *m, enum ui_launch_switch which, 
 	switch (which) {
 	case UI_SWITCH_INTEGER_SCALE: m->integer_scale = on; break;
 	case UI_SWITCH_STATUS_BAR: m->status_bar = on; break;
-	case UI_SWITCH_SEAMLESS:
-		m->seamless = on;
-		if (on && m->reverse_seamless == 1)
-			m->reverse_seamless = 0;
-		break;
-	case UI_SWITCH_REVERSE_SEAMLESS:
-		m->reverse_seamless = on;
-		if (on && m->seamless == 1)
-			m->seamless = 0;
-		break;
+	case UI_SWITCH_SEAMLESS: m->seamless = on; break;
 	case UI_SWITCH_NET: m->net = on; break;
 	case UI_SWITCH_MODEM: m->modem = on; break;
 	case UI_SWITCH_SOUND: m->sound = on; break;
 	case UI_SWITCH_GPU: m->gpu = on; break;
+	case UI_SWITCH_SLOW_68K: m->slow_68k = on; break;
+	case UI_SWITCH_OLD_WORLD:
+		m->old_world = on;
+		if (!on)
+			m->boot_floppy = false;
+		break;
+	case UI_SWITCH_BOOT_FLOPPY: m->boot_floppy = on; break;
 	default: break;
 	}
 }
@@ -123,8 +124,7 @@ static void switch_set(struct settings_machine *m, enum ui_launch_switch which, 
 static bool switch_on(const struct settings_machine *m, enum ui_launch_switch which)
 {
 	int8_t v = switch_get(m, which);
-	return v < 0 ? (which != UI_SWITCH_INTEGER_SCALE && which != UI_SWITCH_SEAMLESS &&
-			which != UI_SWITCH_REVERSE_SEAMLESS) : v != 0;
+	return v < 0 ? (which != UI_SWITCH_INTEGER_SCALE && which != UI_SWITCH_SEAMLESS) : v != 0;
 }
 
 bool launcher_switch(const struct launcher *l, enum ui_launch_switch which)
@@ -138,7 +138,7 @@ bool launcher_switch(const struct launcher *l, enum ui_launch_switch which)
 	return switch_on(&l->file->machine, which);
 }
 
-/* For a missing ROM or phone book, say which page can fix it. */
+/* For a missing startup file or phone book, say which page can fix it. */
 static bool all_there(const struct settings_machine *m, char *name, size_t size, const char **page)
 {
 	*page = NULL;
@@ -158,11 +158,11 @@ static bool all_there(const struct settings_machine *m, char *name, size_t size,
 		name_of(m->share, name, size);
 		return false;
 	}
-	const char *files[] = { m->rom, m->phonebook };
-	for (unsigned k = 0; k < 2; k++) {
-		if (files[k][0] && access(files[k], R_OK)) {
+	const char *files[UI_FILES] = { m->rom, NULL, m->phonebook, m->old_world == 1 ? m->enabler : NULL };
+	for (unsigned k = 0; k < UI_FILES; k++) {
+		if (files[k] && files[k][0] && access(files[k], R_OK)) {
 			name_of(files[k], name, size);
-			*page = k ? "Modem" : "Mac & Startup";
+			*page = k == UI_FILE_PHONEBOOK ? "Modem" : "Mac & Startup";
 			return false;
 		}
 	}
@@ -181,6 +181,13 @@ static void refresh(struct launcher *l)
 		l->check_due = true;
 	}
 	if (missing) {
+		/* A missing auxiliary file doesn't stop us identifying the disk. */
+		if (l->check_due) {
+			l->early_version = 0;
+			if (page && m->old_world == 1 && l->check)
+				l->check(m, l->status, sizeof l->status, &l->early_version, l->arg);
+			l->check_due = false;
+		}
 		l->can_start = false;
 		snprintf(l->status, sizeof l->status, "\"%s\" isn't there: put it back, or %s%s.", name,
 			 page ? "choose another or clear it in " : "take it out of the list", page ? page : "");
@@ -189,13 +196,18 @@ static void refresh(struct launcher *l)
 	if (!l->check_due)
 		return;
 	l->check_due = false;
-	if (!m->drives) {
+	l->early_version = 0;
+	if (!m->drives && !m->boot_floppy) {
 		l->can_start = false;
 		snprintf(l->status, sizeof l->status,
 			 "Nothing to start up from: add a disk with Mac OS on it, or a Mac OS CD.");
 		return;
 	}
-	l->can_start = l->check ? l->check(m, l->status, sizeof l->status, l->arg) : true;
+	l->can_start = !l->check || l->check(m, l->status, sizeof l->status, &l->early_version, l->arg);
+	if (m->old_world == 1 && !m->rom[0]) {
+		l->can_start = false;
+		snprintf(l->status, sizeof l->status, "Old World Mode needs a startup ROM. Choose patched Mac OS ROM 1.7.1.");
+	}
 	if (l->can_start && !l->status[0])
 		snprintf(l->status, sizeof l->status, "Starts the Mac up.");
 }
@@ -216,13 +228,14 @@ void launcher_describe(struct launcher *l, struct ui_launcher *out)
 		for (unsigned j = 0; l->running && j < l->running->drives; j++)
 			it->busy |= !strcmp(l->running->drive[j].path, m->drive[k].path);
 	}
-	out->drives_full = m->drives + (m->share[0] ? 1 : 0) >= UI_LAUNCH_DRIVES;
+	out->drives_full = m->drives + m->boot_floppy + (m->share[0] ? 1 : 0) >= UI_LAUNCH_DRIVES;
 	out->floppies = m->floppies;
 	for (unsigned k = 0; k < m->floppies; k++)
 		show_item(&out->floppy[k], false, m->floppy[k], false);
 	out->share = m->share[0] != '\0';
 	show_item(&out->folder, false, m->share, true);
 	out->ram_mb = m->ram_mb ? m->ram_mb : MACHINECFG_DEFAULT_RAM_MB;
+	out->mhz_68k = m->mhz_68k ? m->mhz_68k : 8;
 	out->scale = m->scale > 0 ? m->scale : 0;
 	for (unsigned k = 0; k < UI_SWITCHES; k++)
 		out->on[k] = switch_on(m, (enum ui_launch_switch)k);
@@ -234,6 +247,9 @@ void launcher_describe(struct launcher *l, struct ui_launcher *out)
 	if (out->pending && !l->status[0])      /* (a run says what it would start from once it would be started again) */
 		l->check_due = true;
 	refresh(l);
+	if (m->old_world == 1)
+		oldworld_enabler_hint(l->early_version, l->can_start && !m->enabler[0], out->enabler_hint, sizeof out->enabler_hint);
+	out->gpu_disabled = !oldworld_rave(m->old_world == 1, l->early_version);
 	out->can_start = l->can_start;
 	snprintf(out->status, sizeof out->status, "%s", l->status);
 	out->armed = l->armed;
@@ -257,10 +273,11 @@ void launcher_describe(struct launcher *l, struct ui_launcher *out)
 			if (strlen(path) < UI_RECENT_PATH && access(path, F_OK) == 0)
 				memcpy(out->recent[k][out->recents[k]++], path, strlen(path) + 1);
 		}
-	const char *files[UI_FILES] = { m->rom, m->nvram, m->phonebook };
+	const char *files[UI_FILES] = { m->rom, m->nvram, m->phonebook, m->enabler };
 	for (unsigned k = 0; k < UI_FILES; k++) {
 		snprintf(out->file[k], sizeof out->file[k], "%s", files[k]);
-		out->file_missing[k] = k != UI_FILE_NVRAM && files[k][0] && access(files[k], R_OK) != 0;
+		out->file_missing[k] = k != UI_FILE_NVRAM && (k != UI_FILE_ENABLER || m->old_world == 1) &&
+				       files[k][0] && access(files[k], R_OK) != 0;
 	}
 	describe_devices(l, out);
 	if (l->session) {
@@ -303,8 +320,7 @@ static void places(struct launcher *l)
 	say(l->disks, sizeof l->disks, "%s/Disks", dir);
 }
 
-bool launcher_init(struct launcher *l, const char *option,
-		   bool (*check)(const struct settings_machine *, char *, size_t, void *), void *arg)
+bool launcher_init(struct launcher *l, const char *option, launcher_check check, void *arg)
 {
 	memset(l, 0, sizeof *l);
 	l->file = calloc(1, sizeof *l->file);
@@ -336,8 +352,7 @@ bool launcher_init(struct launcher *l, const char *option,
 }
 
 void launcher_attach(struct launcher *l, struct settings *file, const char *path, bool session,
-		     const struct settings_machine *running,
-		     bool (*check)(const struct settings_machine *, char *, size_t, void *), void *arg)
+		     const struct settings_machine *running, launcher_check check, void *arg)
 {
 	memset(l, 0, sizeof *l);
 	l->file = file;
@@ -377,7 +392,7 @@ enum add { ADDED, NO_ROOM, TOO_LONG };
 
 static bool has_room(const struct settings_machine *m)
 {
-	return m->drives + (m->share[0] ? 1 : 0) < SETTINGS_DRIVES;
+	return m->drives + m->boot_floppy + (m->share[0] ? 1 : 0) < SETTINGS_DRIVES;
 }
 
 static enum add add_drive(struct settings_machine *m, bool cdrom, const char *path)
@@ -396,8 +411,8 @@ static enum add add_drive(struct settings_machine *m, bool cdrom, const char *pa
 static const char *why_not(const struct settings_machine *m, enum add result)
 {
 	if (result == NO_ROOM)
-		return m->share[0] ? "The Mac has four drives, and the shared folder is one of them: take one away first." :
-				     "The Mac has four drives: take one away first.";
+		return m->share[0] ? "The Mac has eight drives, and the shared folder is one of them: take one away first." :
+				     "The Mac has eight drives: take one away first.";
 	if (result == TOO_LONG)
 		return "That file's path is too long for Blue's settings.";
 	return NULL;
@@ -521,14 +536,15 @@ static bool expand(char *out, size_t size, const char *in)
 }
 
 /*
- * A path chosen: the ROM file or phone book, which are there, or the file Mac OS's settings
+ * A path chosen: the ROM, enabler or phone book, which are there, or the file Mac OS's settings
  * are kept in, which needs only a folder to be in (an empty path: none). Else why not.
  */
 static const char *set_file(struct launcher *l, int which, const char *text)
 {
 	static char problem[SETTINGS_PATH + 100];
 	struct settings_machine *m = &l->file->machine;
-	char *field = which == UI_FILE_ROM ? m->rom : which == UI_FILE_NVRAM ? m->nvram : m->phonebook;
+	char *fields[UI_FILES] = { m->rom, m->nvram, m->phonebook, m->enabler };
+	char *field = fields[which];
 	char path[SETTINGS_PATH], dir[SETTINGS_PATH], name[SETTINGS_PATH];
 	struct stat st;
 	while (*text == ' ')
@@ -682,6 +698,13 @@ static const char *machine_op(struct launcher *l, enum ui_launch_what what, cons
 
 /* ---- Network, Modem and USB & Serial: forwarded ports, the modem's address, USB devices ---------------------- */
 
+/* Settings can stage a mode change while a different mode is running. */
+static bool usb_disabled(const struct launcher *l)
+{
+	return !oldworld_usb(l->file->machine.old_world == 1, l->check_due || !l->can_start ? 0 : l->early_version) ||
+	       (l->running && !oldworld_usb(l->running->old_world == 1, l->running_version));
+}
+
 /* The rows of the USB list: the host's devices (those the Mac connects marked), then the Mac's that aren't plugged in */
 static void describe_usb(struct launcher *l, struct ui_launcher *out)
 {
@@ -735,7 +758,9 @@ static void describe_devices(struct launcher *l, struct ui_launcher *out)
 	say(out->serial, sizeof out->serial, "%s", m->serial);
 	out->serials = l->serials;
 	memcpy(out->serial_name, l->serial_name, sizeof out->serial_name);
-	describe_usb(l, out);
+	out->usb_disabled = usb_disabled(l);
+	if (!out->usb_disabled)
+		describe_usb(l, out);
 	if (!l->net_looked) {
 		l->net_ok = net_available(l->net_why, sizeof l->net_why);
 		l->net_looked = true;
@@ -955,9 +980,12 @@ const char *launcher_do(struct launcher *l, enum ui_launch_what what, int index,
 		if (strlen(path) >= SETTINGS_PATH)
 			return why_not(m, TOO_LONG);
 		memcpy(m->floppy[m->floppies++], path, strlen(path) + 1);
+		l->check_due = true;
 		break;
 	case UI_LAUNCH_REMOVE_FLOPPIES:
 		m->floppies = 0;
+		m->boot_floppy = false;
+		l->check_due = true;
 		break;
 	case UI_LAUNCH_SHARE:
 		if (!path)
@@ -967,9 +995,15 @@ const char *launcher_do(struct launcher *l, enum ui_launch_what what, int index,
 		if (strlen(path) >= SETTINGS_PATH)
 			return why_not(m, TOO_LONG);
 		memcpy(m->share, path, strlen(path) + 1);
+		l->check_due = true;
 		break;
 	case UI_LAUNCH_REMOVE_SHARE:
 		m->share[0] = '\0';
+		l->check_due = true;
+		break;
+	case UI_LAUNCH_68K_MHZ:
+		if (value == 8 || value == 16 || value == 40)
+			m->mhz_68k = (unsigned)value;
 		break;
 	case UI_LAUNCH_RAM:
 		if (value >= 8 && value <= 1024)
@@ -993,7 +1027,11 @@ const char *launcher_do(struct launcher *l, enum ui_launch_what what, int index,
 		} else if (index == UI_SWITCH_SKIP_LAUNCHER) {
 			l->file->skip_launcher = value != 0;
 		} else if (index >= 0 && index < UI_SWITCHES) {
+			if (index == UI_SWITCH_BOOT_FLOPPY && value && !m->boot_floppy && !has_room(m))
+				return why_not(m, NO_ROOM);
 			switch_set(m, (enum ui_launch_switch)index, value != 0);
+			if (index == UI_SWITCH_OLD_WORLD || index == UI_SWITCH_BOOT_FLOPPY)
+				l->check_due = true;
 		}
 		break;
 	case UI_LAUNCH_NEW_DISK:
@@ -1024,12 +1062,15 @@ const char *launcher_do(struct launcher *l, enum ui_launch_what what, int index,
 		msg = modem_listen(l, path);
 		break;
 	case UI_LAUNCH_USB_SET:
+		if (usb_disabled(l))
+			return "USB passthrough requires Mac OS 8.1 or later.";
 		if (!path)
 			return NULL;
 		msg = usb_set(l, path, value != 0);
 		break;
 	case UI_LAUNCH_USB_REFRESH:
-		usb_refresh(l);
+		if (!usb_disabled(l))
+			usb_refresh(l);
 		serial_refresh(l);
 		return NULL;                    /* (nothing changed in the machine: nothing to keep or say) */
 	case UI_LAUNCH_SERIAL:

@@ -13,11 +13,14 @@ bool startup_choice(const uint8_t *nvram, size_t size, unsigned *drive, unsigned
 {
 	char path[OFNVRAM_VALUE_MAX];
 	unsigned dev;
-	if (!ofnvram_get(nvram, size, "boot-device", path, sizeof path) || !ofnvram_disk_path(path, &dev, map_entry) ||
-	    dev < PCI_DEVFN_DISK >> 3)
+	if (!ofnvram_get(nvram, size, "boot-device", path, sizeof path) || !ofnvram_disk_path(path, &dev, map_entry))
 		return false;
-	*drive = dev - (PCI_DEVFN_DISK >> 3);
-	return true;
+	for (unsigned k = 0; k < BOOTINFO_MAX_DISKS; k++)
+		if (dev == disk_devfn(k) >> 3) {
+			*drive = k;
+			return true;
+		}
+	return false;
 }
 
 /* The ROM file found, loaded (its data freed): 0, or -1 (err says why) */

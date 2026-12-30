@@ -732,6 +732,13 @@ static void test_areas(void)
 	CHECK(ram && io);
 	CHECK_EQ(mp_add_area(&mp, 0x07FFF000u, 0x2000, MP_AREA_READ_ONLY, false), 0);  /* (overlapping) */
 	CHECK_EQ(mp_add_area(&mp, 0x10000000u, 0x1000, MP_AREA_READ_WRITE, true), 0);  /* (a second paged one) */
+	/* ROM 3.7f2 requests a PCI window that isn't part of the fixed map. */
+	uint32_t window[] = { mp.blue_process, 0x27, 0x10000000u, 0, 0xEC00, 0x90000000u };
+	uint32_t map[] = { 0x39, 0x90000000u, 0x90000000u, 0 }, query[] = { 0, 0x90000000u };
+	CHECK_EQ(call(72, 6, window), MP_UNIMPLEMENTED);
+	CHECK_EQ(call(85, 4, map), MP_UNIMPLEMENTED);
+	CHECK_EQ(call(80, 2, query), MP_PARAM_ERR);
+	CHECK_EQ(cpu.gpr[5], 0);
 	CHECK_EQ(call(64, 0, NULL), MP_NO_ERR);
 	uint32_t provider[] = { ram, cpu.gpr[4], 0 };
 	CHECK_EQ(call(77, 3, provider), MP_NO_ERR);
@@ -824,6 +831,15 @@ static void test_processes(void)
 	uint32_t that[] = { process };
 	CHECK_EQ(call(6, 1, that), MP_INSUFFICIENT_RESOURCES_ERR);
 	CHECK_EQ(call(5, 1, that), MP_NO_ERR);
+	/* Mac OS 9.0 enumerates a terminating process's tasks with call 38. */
+	uint32_t cursor[] = { process, 0 }, other[] = { mp.blue_process, 0 }, invalid[] = { queue, 0 };
+	CHECK_EQ(call(38, 2, invalid), MP_INVALID_ID_ERR);
+	CHECK_EQ(call(38, 2, other), MP_INVALID_ID_ERR);
+	CHECK_EQ(call(38, 2, cursor), MP_NO_ERR);
+	CHECK_EQ(cpu.gpr[4], blue);
+	cursor[1] = blue;
+	CHECK_EQ(call(38, 2, cursor), MP_INVALID_ID_ERR);
+	CHECK_EQ(cpu.gpr[4], 0);
 	CHECK_EQ(call(5, 1, that), MP_INSUFFICIENT_RESOURCES_ERR);
 	uint32_t create[] = { process, queue, 0, 0, 0, 0xFFCE03A0u, 0 };
 	CHECK_EQ(call(7, 7, create), MP_INSUFFICIENT_RESOURCES_ERR);

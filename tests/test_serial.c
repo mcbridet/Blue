@@ -80,6 +80,7 @@ static void test_specs(void)
 	char why[200];
 	CHECK(serial_spec_ok("pty", why, sizeof why));
 	CHECK(serial_spec_ok("PTY", why, sizeof why));
+	CHECK(serial_spec_ok("imagewriter", why, sizeof why));
 	CHECK(serial_spec_ok("/dev/cu.usbserial-1410", why, sizeof why));
 	CHECK(serial_spec_ok("/dev/ttyUSB0", why, sizeof why));
 	CHECK(!serial_spec_ok("", why, sizeof why));

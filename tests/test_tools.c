@@ -506,7 +506,7 @@ enum { IMP_WNE, IMP_GET_MAIN_DEVICE, IMP_DM_SET_DISPLAY_MODE, IMP_CALL_UNIVERSAL
        IMP_AE_PUT_PARAM_DESC, IMP_AE_SEND, IMP_AE_DISPOSE_DESC };
 #define IMPORT(k) (TVECTORS + 8u * (k))
 
-/* (version: 1, 2, 3 or 4, this one's) */
+/* Version 5 had 31 imports, padding to 128 bytes, then six TVectors. */
 static void helper_load(struct helper *h, unsigned version)
 {
 	helper_init(h);
@@ -514,8 +514,7 @@ static void helper_load(struct helper *h, unsigned version)
 	memset(mem_ptr(&mem, TOC), 0, 0x1000);
 	for (unsigned k = 0; k < NDRV_MAX_IMPORTS && (k == 0 || h->layout.import[k]); k++)
 		mem_w32(&mem, TOC + h->layout.import[k], IMPORT(k));
-	uint32_t data = TOC + (version == 5 ? h->layout.extra : version == 4 ? h->v4_extra :
-			       version == 3 ? h->v3_extra : h->v2_extra);
+	uint32_t data = TOC + (version == 5 ? 176 : version >= 4 ? h->layout.extra : version == 3 ? h->v3_extra : h->v2_extra);
 	if (version > 1) {                                      /* 'syHp', its version */
 		mem_w32(&mem, data, FOURCC('s', 'y', 'H', 'p'));
 		mem_w32(&mem, data + 4, version);
@@ -536,7 +535,7 @@ static void test_helper(void)
 {
 	struct helper h;
 	struct clip clip = { 0 };
-	helper_load(&h, 5);
+	helper_load(&h, 6);
 	video_init(&video, &mem, FB, FB_SIZE, 16600000);
 	const uint32_t event = TOC + h.layout.extra + 8;
 	struct ndrv_call c;
@@ -620,7 +619,7 @@ static void test_helper_clipboard(void)
 {
 	struct helper h;
 	struct clip clip = { .enabled = true };
-	helper_load(&h, 5);
+	helper_load(&h, 6);
 	video_init(&video, &mem, FB, FB_SIZE, 16600000);
 	const uint32_t event = TOC + h.layout.extra + 8;
 	struct ndrv_call c;
@@ -802,7 +801,7 @@ static void null_event(void)
 	mem_w32(&mem, EVENT + 6, 1234);                         /* (when) */
 }
 
-/* The filter, in the program in front (or not), up to FindWindow's callout */
+/* The event filter's front process check, shared by scrolling and redraw. */
 static void wheel_front(struct helper *h, struct clip *clip, struct ndrv_call *c, bool front)
 {
 	patch_step(h, clip, c, 3, EVENT);
@@ -816,6 +815,120 @@ static void wheel_front(struct helper *h, struct clip *clip, struct ndrv_call *c
 	CHECK_EQ(c->tvector, IMPORT(IMP_SAME_PROCESS));
 	mem_w8(&mem, c->out[2], front);
 	patch_step(h, clip, c, NDRV_ENTRY_RESUME, 0);
+}
+
+/* System 7 needs its own QuickDraw globals before calling the Display Manager. */
+static void test_system7_resize(void)
+{
+	struct helper h;
+	struct clip clip = { 0 };
+	struct ndrv_call c;
+	const uint32_t graf = TEMP + 16, a5 = TEMP + 512;
+	CHECK(helper_supports_resize(0x712) && helper_supports_resize(0x753));
+	CHECK(!helper_supports_resize(0x760) && !helper_supports_resize(0x800));
+	const uint32_t load_resource = 0xE00 + 4 * 0x1A2;
+	for (unsigned pass = 0; pass < 5; pass++) {
+		helper_load(&h, 6);
+		h.early_version = pass == 2 ? 0x753 : 0x712;
+		video_init(&video, &mem, FB, FB_SIZE, 16600000);
+		mem_w32(&mem, 0x904, a5);
+		mem_w32(&mem, a5, 0);
+		mem_w32(&mem, 0xE00 + 4 * 0x6E, 0x4242);
+		mem_w32(&mem, load_resource, 0x4343);
+		mem_w32(&mem, TEMP, graf);
+		helper_step(&h, &clip, &c, 0, 0);
+		CHECK(h.patched && !helper_can_resize(&h));
+		CHECK(c.tvector == IMPORT(IMP_TEMP_NEW_HANDLE) && c.out[0] == 272);
+		helper_step(&h, &clip, &c, NDRV_ENTRY_RESUME, pass ? TEMP : 0);
+		if (pass) {
+			CHECK(c.tvector == IMPORT(IMP_HLOCK) && c.out[0] == TEMP);
+			helper_step(&h, &clip, &c, NDRV_ENTRY_RESUME, 0);
+			CHECK_EQ(c.tvector, IMPORT(IMP_CALL_UNIVERSAL_PROC));
+			CHECK(c.out[0] == 0x4242 && c.out[1] == 0xC0 && c.out[2] == graf + 202);
+			if (pass >= 2)
+				mem_w32(&mem, a5, c.out[2]);  /* InitGraf installed thePort */
+			helper_step(&h, &clip, &c, NDRV_ENTRY_RESUME, 0);
+		}
+		CHECK_EQ(c.tvector, IMPORT(IMP_WNE));
+		if (pass >= 3) {
+			CHECK_EQ(h.load_resource, 0x4343);
+			CHECK_EQ(mem_r32(&mem, load_resource), graf + 224);
+			CHECK_EQ(mem_r32(&mem, graf + 224), 0x2F2F0004);
+			CHECK_EQ(mem_r32(&mem, graf + 230), 0x4343);
+			CHECK_EQ(mem_r32(&mem, graf + 244), FOURCC('p', 'r', 'o', 'c'));
+			CHECK_EQ(mem_r32(&mem, graf + 254), 0x3F3C8101);
+			CHECK_EQ(mem_r16(&mem, graf + 262), 0xA0BD);
+			CHECK_EQ(mem_r32(&mem, graf + 268), 0x4E740004);
+		} else {
+			CHECK(!h.load_resource && mem_r32(&mem, load_resource) == 0x4343);
+		}
+		CHECK(video_request_size(&video, 1000, 702));
+		helper_step(&h, &clip, &c, NDRV_ENTRY_RESUME, 0);
+		if (pass < 2) {
+			CHECK(!helper_can_resize(&h) && c.tvector == IMPORT(IMP_WNE));
+		} else {
+			CHECK(helper_can_resize(&h) && c.tvector == IMPORT(IMP_GET_MAIN_DEVICE));
+			helper_step(&h, &clip, &c, NDRV_ENTRY_RESUME, 0x5000);
+			CHECK_EQ(c.tvector, IMPORT(IMP_DM_SET_DISPLAY_MODE));
+			CHECK(c.out[3] == graf + 208 && !c.out[4]);
+			CHECK_EQ(mem_r16(&mem, c.out[3]), 0x83);
+			CHECK_EQ(mem_r32(&mem, c.out[3] + 2), video_mode_count + 1);
+			CHECK_EQ(mem_r16(&mem, c.out[3] + 6), 0);
+			driver(&video, NDRV_CONTROL, 10, c.out[3], 0);
+			CHECK(video_width(&video) == 1000 && video_height(&video) == 702);
+			helper_step(&h, &clip, &c, NDRV_ENTRY_RESUME, 0);
+			CHECK(h.redraw_pending && h.switches == 1);
+		}
+		if (pass == 4)
+			mem_w32(&mem, load_resource, 0x4545);  /* another extension patched over us */
+		quit(&h, &clip, TOC + h.layout.extra + 8);
+		CHECK_EQ(mem_r32(&mem, load_resource), pass == 4 ? 0x4545 : 0x4343);
+		CHECK(!h.load_resource);
+		CHECK(!h.graf && !helper_can_resize(&h));
+	}
+}
+
+/* Mac OS 8.1: a resize with no clipboard or wheel still needs the event filter. */
+static void test_helper_redraw(void)
+{
+	struct helper h;
+	struct clip clip = { 0 };
+	struct ndrv_call c;
+	helper_load(&h, 6);
+	h.early_version = 0x810;
+	video_init(&video, &mem, FB, FB_SIZE, 16600000);
+	helper_step(&h, &clip, &c, 0, 0);
+	CHECK(h.patched && !h.redraw_pending);
+	video_request_size(&video, 1024, 768);
+	helper_step(&h, &clip, &c, NDRV_ENTRY_RESUME, 0);
+	helper_step(&h, &clip, &c, NDRV_ENTRY_RESUME, 0x5000);
+	CHECK_EQ(c.tvector, IMPORT(IMP_DM_SET_DISPLAY_MODE));
+	video.mode = c.out[1] - 1;
+	helper_step(&h, &clip, &c, NDRV_ENTRY_RESUME, 0);
+	CHECK(h.redraw_pending && h.switches == 1);
+	mem_w32(&mem, LM_WINDOW_LIST, WINDOW);
+	mem_w32(&mem, 0x9EE, HANDLES);
+	mem_w16(&mem, 0xBAA, 20);
+	mem_w32(&mem, 0xE00 + 4 * 0xE4, 0x1111);
+	mem_w32(&mem, 0xE00 + 4 * 0x10D, 0x2222);
+	null_event();
+	wheel_front(&h, &clip, &c, false);
+	CHECK(c.done && h.redraw_pending);
+	wheel_front(&h, &clip, &c, true);
+	CHECK_EQ(c.tvector, IMPORT(IMP_CALL_UNIVERSAL_PROC));
+	CHECK(c.out[0] == 0x1111 && c.out[1] == 0xFC0 && c.out[2] == HANDLES && c.out[4] == HANDLES);
+	uint32_t rect = mem_r32(&mem, c.out[3]);
+	CHECK_EQ(mem_r16(&mem, rect), 10);
+	CHECK_EQ(mem_r32(&mem, rect + 2), 20u << 16);
+	CHECK_EQ(mem_r32(&mem, rect + 6), (768u << 16) | 1024);
+	patch_step(&h, &clip, &c, NDRV_ENTRY_RESUME, 0);
+	CHECK_EQ(c.tvector, IMPORT(IMP_CALL_UNIVERSAL_PROC));
+	CHECK(c.out[0] == 0x2222 && c.out[1] == 0x3C0 && c.out[2] == WINDOW && c.out[3] == HANDLES);
+	patch_step(&h, &clip, &c, NDRV_ENTRY_RESUME, 0);
+	CHECK_EQ(c.tvector, IMPORT(IMP_DRAW_MENU_BAR));
+	patch_step(&h, &clip, &c, NDRV_ENTRY_RESUME, 0);
+	CHECK(c.done && !h.redraw_pending && !h.delivering);
+	quit(&h, &clip, TOC + h.layout.extra + 8);
 }
 
 /* ... FindWindow: the window (inContent) */
@@ -873,7 +986,7 @@ static void test_helper_wheel(void)
 {
 	struct helper h;
 	struct clip clip = { 0 };
-	helper_load(&h, 5);
+	helper_load(&h, 6);
 	wheel.enabled = true;
 	video_init(&video, &mem, FB, FB_SIZE, 16600000);
 	struct ndrv_call c;
@@ -1031,15 +1144,15 @@ static void test_helper_v3(void)
 }
 
 /* Seamless mode: Finder's Go menu (volumes + Trash) and opening disks via 'aevt' 'odoc' */
-static void test_helper_seamless(void)
+static void test_helper_seamless(unsigned version)
 {
 	struct helper h;
 	struct clip clip = { 0 };
-	helper_load(&h, 5);
+	helper_load(&h, version);
 	h.seamless_enabled = true;
 	h.seamless = true;
 	video_init(&video, &mem, FB, FB_SIZE, 16600000);
-	const uint32_t event = TOC + h.layout.extra + 8;
+	const uint32_t event = TOC + (version == 5 ? 176 : h.layout.extra) + 8;
 	struct ndrv_call c;
 
 	/* Finder is current; one online volume "Macintosh HD" (-1) in VCB queue */
@@ -1061,7 +1174,8 @@ static void test_helper_seamless(void)
 	mem_w32(&mem, JGNE_FILTER, 0);
 	helper_step(&h, &clip, &c, 0, 0);
 	CHECK(h.patched);
-	check_descriptor(mem_r32(&mem, MENU_SELECT_ENTRY), 0xF0, TOC + h.layout.entry[5]);
+	CHECK_EQ(c.out[1], event);
+	check_descriptor(mem_r32(&mem, MENU_SELECT_ENTRY), 0xF0, TOC + (version == 5 ? 168 : h.layout.entry[5]));
 
 	/* Filter in Finder while in background: records Finder's PSN, leaves front app's menu bar untouched */
 	null_event();
@@ -1127,18 +1241,29 @@ static void test_helper_seamless(void)
 	patch_step(&h, &clip, &c, NDRV_ENTRY_RESUME, 0);
 	CHECK(c.done && c.result == 0);
 
-	/* Next look() step sends 'aevt' 'odoc' to 'MACS' for (-1, fsRtDirID) */
+	/* Next look() step sends the open event to 'MACS' for (-1, fsRtDirID). */
+	h.early_version = version == 6 ? 0x712 : 0;
 	memset(mem_ptr(&mem, event), 0, 16);
 	helper_step(&h, &clip, &c, NDRV_ENTRY_RESUME, 0);
 	CHECK_EQ(c.tvector, IMPORT(IMP_FS_MAKE_FSSPEC));
 	CHECK_EQ(c.out[0], (uint32_t)-1);
 	CHECK_EQ(c.out[1], 2);
+	uint32_t spec = c.out[3];
 	helper_step(&h, &clip, &c, NDRV_ENTRY_RESUME, 0);
 	CHECK_EQ(c.tvector, IMPORT(IMP_AE_CREATE_DESC));        /* 'sign' 'MACS' */
 	helper_step(&h, &clip, &c, NDRV_ENTRY_RESUME, 0);
-	CHECK_EQ(c.tvector, IMPORT(IMP_AE_CREATE_APPLE_EVENT)); /* 'aevt' 'odoc' */
+	CHECK_EQ(c.tvector, IMPORT(IMP_AE_CREATE_APPLE_EVENT));
+	CHECK_EQ(c.out[1], h.early_version ? FOURCC('o', 'p', 'e', 'n') : FOURCC('o', 'd', 'o', 'c'));
 	helper_step(&h, &clip, &c, NDRV_ENTRY_RESUME, 0);
-	CHECK_EQ(c.tvector, IMPORT(IMP_AE_CREATE_DESC));        /* 'fss ' */
+	if (h.early_version) {
+		CHECK_EQ(c.tvector, IMPORT(IMP_CALL_UNIVERSAL_PROC));
+		CHECK_EQ(mem_r32(&mem, c.out[0] + 6), 0x7002A823);
+		CHECK(c.out[1] == 0xFE0 && c.out[2] == 0 && c.out[3] == spec);
+		CHECK_EQ(mem_r32(&mem, c.out[4] - 4), FOURCC('a', 'l', 'i', 's'));
+	} else {
+		CHECK_EQ(c.tvector, IMPORT(IMP_AE_CREATE_DESC));
+		CHECK_EQ(c.out[0], FOURCC('f', 's', 's', ' '));
+	}
 	helper_step(&h, &clip, &c, NDRV_ENTRY_RESUME, 0);
 	CHECK_EQ(c.tvector, IMPORT(IMP_AE_PUT_PARAM_DESC));     /* '----' */
 	helper_step(&h, &clip, &c, NDRV_ENTRY_RESUME, 0);
@@ -1242,7 +1367,11 @@ void test_tools(void)
 	test_helper_v2();
 	test_helper_v3();
 	test_helper_clipboard();
+	test_system7_resize();
+	test_helper_redraw();
 	test_helper_wheel();
-	test_helper_seamless();
+	test_helper_seamless(4);
+	test_helper_seamless(5);
+	test_helper_seamless(6);
 	mem_free(&mem);
 }

@@ -16,6 +16,8 @@
 /* Symbol classes */
 #define SYM_DATA 1
 #define SYM_TVECTOR 2
+#define WEAK_SYMBOL 0x80
+#define WEAK_LIBRARY 0x40
 
 /* Relocation opcodes (16-bit instructions; runs of 1 to RELOC_RUN) */
 #define RELOC_IMPORT_RUN(n) (0x4A00u | ((n) - 1u))
@@ -341,12 +343,20 @@ size_t ndrv_build(const struct ndrv_spec *spec, uint8_t *out, size_t size, struc
 		put_be32(e + 0, (uint32_t)s);
 		put_be32(e + 12, lib_count[k]);
 		put_be32(e + 16, lib_first[k]);
+		e[20] = WEAK_LIBRARY;
+		for (unsigned i = lib_first[k]; i < lib_first[k] + lib_count[k]; i++)
+			if (i >= 64 || !(spec->weak_imports >> i & 1)) {
+				e[20] = 0;
+				break;
+			}
 		memcpy(str + s, lib_name[k], strlen(lib_name[k]) + 1);
 		s += strlen(lib_name[k]) + 1;
 	}
 	for (unsigned k = 0; k < nimp; k++) {
-		bool data = k < 64 && spec->data_imports >> k & 1;
-		put_be32(l + imp_tab + 4 * k, (uint32_t)(data ? SYM_DATA : SYM_TVECTOR) << 24 | (uint32_t)s);
+		uint32_t cls = k < 64 && (spec->data_imports >> k & 1) ? SYM_DATA : SYM_TVECTOR;
+		if (k < 64 && (spec->weak_imports >> k & 1))
+			cls |= WEAK_SYMBOL;
+		put_be32(l + imp_tab + 4 * k, cls << 24 | (uint32_t)s);
 		memcpy(str + s, spec->imports[k].name, strlen(spec->imports[k].name) + 1);
 		s += strlen(spec->imports[k].name) + 1;
 	}

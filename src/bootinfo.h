@@ -12,6 +12,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "drive_slots.h"
 #include "mem.h"
 #include "parcels.h"
 
@@ -26,7 +27,8 @@
 #define MACIO_SCC (MACIO_BASE + 0x12000u)
 #define MACIO_DBDMA (MACIO_BASE + 0x8000u)     /* DMA channel registers */
 #define MACIO_SOUND (MACIO_BASE + 0x14000u)    /* AWACS-family sound chip ("davbus") */
-#define MACIO_ENET (MACIO_BASE + 0x11000u)     /* Ethernet ("bmac+"; lanLib drives it) */
+#define MACIO_ENET (MACIO_BASE + 0x11000u)     /* Ethernet (MACE in Old World Mode, otherwise bmac+) */
+#define BOOTINFO_ENET (BOOTINFO_BASE + 0x52000u) /* one page after the interrupt tables: classic Ethernet driver */
 #define MACIO_NVRAM (MACIO_BASE + 0x60000u)    /* NVRAM, a byte every 16 (ROM files with parcels only) */
 #define MACIO_NVRAM_SIZE 0x20000u
 #define MACIO_SWIM3 (MACIO_BASE + 0x15000u)    /* the floppy controller's cell: empty (ROM files with parcels only) */
@@ -66,11 +68,18 @@
 
 /* PCI addresses of the virtual devices (bus 0, Grackle host bridge) */
 #define PCI_DEVFN_DISPLAY 0x08u         /* device 1 */
-#define PCI_DEVFN_DISK 0x10u            /* devices 2..: one per disk */
-#define BOOTINFO_MAX_DISKS 4
+#define PCI_DEVFN_DISK 0x10u            /* first disk: device 2 */
+#define BOOTINFO_MAX_DISKS DRIVE_SLOTS
 #define PCI_DEVFN_USB 0x30u             /* device 6 */
 #define PCI_DEVFN_FLOPPY 0x38u          /* device 7: the floppy drive, if there's one */
 #define PCI_DEVFN_MACIO 0x80u           /* device 16 */
+
+/* Keep existing Open Firmware paths: disks occupy devices 2-5 and 8-11. */
+static inline unsigned disk_devfn(unsigned slot)
+{
+	return PCI_DEVFN_DISK + 8 * (slot < 4 ? slot : slot + 2);
+}
+
 #define PCI_VENDOR_BLUE 0x1234u         /* the "unassigned" ID virtual hardware commonly uses */
 #define PCI_DEVICE_DISPLAY 0x5348u
 #define PCI_DEVICE_DISK 0x5349u
@@ -87,6 +96,9 @@
 
 /* What the device tree describes about the virtual machine */
 struct bootinfo_machine {
+	bool old_world;                 /* early guest device compatibility on the same iMac */
+	bool startup_cd;                /* keep installer CDs on their original device tree */
+	unsigned early_version;         /* System file release, e.g. 0x753; zero in normal mode */
 	uint32_t ram_size;
 	uint32_t pvr, cpu_hz, bus_hz, timebase_hz;
 	uint32_t fb_base, fb_size;      /* display: framebuffer and its boot mode */
@@ -101,9 +113,8 @@ struct bootinfo_machine {
 	const uint8_t *lanlib;          /* Ethernet: lanLib,AAPL,MacOS,PowerPC (none: no Ethernet) */
 	size_t lanlib_size;
 	uint8_t mac[6];
-	const struct parcels *parcels;  /* the ROM file's nodes and properties (Mac OS 9.1 on), or NULL */
+	const struct parcels *parcels;  /* the ROM file's nodes and properties, or NULL */
 	bool interrupt_index;           /* interrupt sets with AAPL,interrupt-index (the ROM file's Trampoline makes it) */
-	bool sound_input;               /* the sound chip says it has input (not: output only) */
 	/* With parcels: where Open Firmware booted from, a disk and its partition's map entry (0: no map) */
 	bool boot;
 	unsigned boot_disk, boot_map_entry;
@@ -113,6 +124,16 @@ struct bootinfo_machine {
 	bool escc;                      /* the SCC's channels (see nk.c): the modem's, and channel B, which the iMac had the infrared port on */
 	bool modem;                     /* ... channel A is there, the modem's (a Mac with a serial port and no modem has only B) */
 };
+
+static inline bool bootinfo_awacs(const struct bootinfo_machine *hw)
+{
+	return hw->old_world && !hw->startup_cd && hw->early_version == 0x810;
+}
+
+static inline bool bootinfo_mace(const struct bootinfo_machine *hw)
+{
+	return hw->old_world && !hw->startup_cd && hw->early_version >= 0x750;
+}
 
 struct bootinfo {
 	uint32_t device_tree;           /* DeviceTreeBase */
