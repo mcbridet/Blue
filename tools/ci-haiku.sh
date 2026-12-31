@@ -12,6 +12,8 @@ scratch=$(mktemp -d "${TMPDIR:-/tmp}/blue-ci.XXXXXX")
 trap 'rm -rf "$scratch"' EXIT
 export HOME="$scratch"
 make -j2 hpkg
+df -h
+export BLUE_TEST_VERBOSE=1
 make -j2 test
 
 version=$(make -s version)

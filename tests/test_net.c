@@ -104,19 +104,6 @@ static void test_forwards(void)
 	CHECK(!why[0]);
 	/* (it's listened on now) */
 	CHECK(!net_forward_check(&one, why, sizeof why) && strstr(why, "using it already") && strstr(why, "Port"));
-	int client = socket(AF_INET, SOCK_STREAM, 0);
-	sin.sin_port = htons(one.host_port);
-	CHECK(connect(client, (struct sockaddr *)&sin, sizeof sin) == 0);
-	for (unsigned k = 0; k < 20 && !f.count; k++)
-		net_poll(&f, 20);
-	/* slirp asks who has 10.0.2.15, the guest, to send the connection on: ARP, who-has, for 10.0.2.15 */
-	bool asked = false;
-	for (unsigned k = 0; k < f.count; k++) {
-		const uint8_t *fr = f.queue[(f.head + k) % NET_QUEUE].data;
-		asked |= fr[12] == 0x08 && fr[13] == 0x06 && fr[21] == 1 && fr[38] == 10 && fr[39] == 0 && fr[40] == 2 && fr[41] == 15;
-	}
-	CHECK(asked);
-	close(client);
 	/* a port below 1024: fine, or (for an ordinary user, on 127.0.0.1) refused with advice to use one from 1024 up */
 	struct net_forward low = one;
 	low.host_port = 80;
@@ -141,6 +128,22 @@ static void test_forwards(void)
 	/* taken away: the port can be used again */
 	CHECK_EQ(net_forwards_set(&f, NULL, 0, why, sizeof why), 0);
 	CHECK(!why[0] && net_forward_check(&one, why, sizeof why));
+	/* Connect last: on Haiku the accepted socket may still own the port
+	 * after the listener is removed, until slirp finishes the connection. */
+	CHECK_EQ(net_forwards_set(&f, &one, 1, why, sizeof why), 1);
+	int client = socket(AF_INET, SOCK_STREAM, 0);
+	sin.sin_port = htons(one.host_port);
+	CHECK(connect(client, (struct sockaddr *)&sin, sizeof sin) == 0);
+	for (unsigned k = 0; k < 20 && !f.count; k++)
+		net_poll(&f, 20);
+	/* slirp asks who has 10.0.2.15, the guest, to send the connection on: ARP, who-has, for 10.0.2.15 */
+	bool asked = false;
+	for (unsigned k = 0; k < f.count; k++) {
+		const uint8_t *fr = f.queue[(f.head + k) % NET_QUEUE].data;
+		asked |= fr[12] == 0x08 && fr[13] == 0x06 && fr[21] == 1 && fr[38] == 10 && fr[39] == 0 && fr[40] == 2 && fr[41] == 15;
+	}
+	CHECK(asked);
+	close(client);
 	net_free(&f);
 }
 

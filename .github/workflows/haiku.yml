@@ -28,6 +28,7 @@ jobs:
           memory: 5G
 
       - name: Build, test and verify the package on Haiku
+        timeout-minutes: 15
         shell: cpa.sh {0}
         run: sh tools/ci-haiku.sh
 
