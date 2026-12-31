@@ -134,6 +134,7 @@ struct nk_boot_options {
 	bool no_status_bar;     /* the window starts without its status bar */
 	bool seamless;          /* seamless mode: Mac OS's windows float over the host desktop */
 	unsigned throttle_mhz;  /* approximate application speed after Finder starts; 0: unlimited */
+	bool swap_option_command; /* swap Alt and GUI on each side of the guest keyboard */
 	bool no_net;            /* no host network behind the guest's Ethernet (real time has one) */
 	bool no_modem;          /* no internal modem (a window or real time has one) */
 	bool no_printer;        /* disable the LPR printer and the serial ImageWriter */

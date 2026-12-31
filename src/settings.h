@@ -4,6 +4,7 @@
  * place for such things:
  *
  *   macOS   ~/Library/Application Support/Blue/settings.ini
+ *   Haiku   ~/config/settings/Blue/settings.ini
  *   Linux   $XDG_CONFIG_HOME/blue/settings.ini (~/.config/blue/settings.ini)
  *
  * Lines are "name = value" under a [section] (names and sections ignore
@@ -19,7 +20,7 @@
  *
  * The machine a run starts is here too, for what `blue boot` has options
  * for (struct settings_machine): [machine] (name; cpu; ram, in MB; rom; old-world;
- * enabler; nvram; gpu; cpu-throttle; fast-start; idle-sleep; jit; fast-memory; loop-optimisation),
+ * enabler; nvram; gpu; cpu-throttle; fast-start; idle-sleep; jit; fast-memory; loop-optimisation; swap-option-command),
  * [drives] (disk, cdrom and floppy images, one to a line, in order, boot-floppy and
  * share, a folder), [display] (scale, integer-scale, status-bar, seamless),
  * [network] (net, modem, modem-phonebook, modem-listen, and a forward line for
@@ -103,7 +104,7 @@ struct settings_machine {
 	char nvram[SETTINGS_PATH];
 	char share[SETTINGS_PATH];
 	char phonebook[SETTINGS_PATH];
-	int8_t gpu, net, modem, sound, status_bar, integer_scale, seamless, old_world;
+	int8_t gpu, net, modem, sound, status_bar, integer_scale, seamless, old_world, swap_option_command;
 	int8_t fast_start, idle_sleep, jit, fast_memory, loop_optimisation;
 	int8_t scale;
 	unsigned drives;

@@ -39,6 +39,7 @@
 #define SDL_WINDOW_HIDDEN 0x00000008u
 #define SDL_WINDOW_RESIZABLE 0x00000020u
 #define SDL_WINDOW_MAXIMIZED 0x00000080u
+#define SDL_WINDOW_INPUT_FOCUS 0x00000200u
 #define SDL_WINDOW_ALLOW_HIGHDPI 0x00002000u
 #define SDL_WINDOW_FULLSCREEN_DESKTOP 0x00001001u
 #define SDL_RENDERER_SOFTWARE 0x00000001u
@@ -358,6 +359,13 @@ struct display {
 
 	/* the window's thread's */
 	void *window, *renderer;
+#ifdef __HAIKU__
+	void *backbuffer;
+	int back_w, back_h;
+	bool clipboard_active;
+	unsigned clipboard_count;
+	uint64_t clipboard_check_ns;
+#endif
 	void *texture;                  /* the screen, drawn nearest-neighbour */
 	void *scaled;                   /* ... at a whole multiple of its size, drawn filtered */
 	unsigned scaled_from, scaled_to;        /* ... rows of it from an older screen */
@@ -391,7 +399,10 @@ struct display {
 	bool follows;                   /* the screen follows the window's size (display_follow()) */
 	bool caps_lock;
 	bool ctrl[2], alt[2];           /* (left and right) held, for the release key */
-	bool command[2];                /* ADB has one Command key between the two */
+	atomic_bool swap_option_command;
+	bool chord_swapped;             /* keep the mapping until all four physical keys are up */
+	bool option[2], gui[2];         /* physical Alt and GUI, independently on each side */
+	bool guest_modifier[3];         /* presses delivered to ADB: left Option, right Option, shared Command */
 	atomic_uchar held[16];          /* the keys down now, by ADB code (bit n of 128): display_key_held() tells the machine's thread */
 	bool menu;                      /* the menu's open: input goes to it */
 	double menu_time;               /* (when it was last drawn, in seconds) */
@@ -904,6 +915,20 @@ static void keep_on_display(struct display *d, int ww, int wh)
 		d->sdl.SetWindowPosition(d->window, nx, ny);
 }
 
+#ifdef __HAIKU__
+extern void haiku_resize_window(int width, int height);
+extern unsigned haiku_clipboard_count(void);
+extern char *haiku_clipboard_text(unsigned *count);
+#endif
+
+static void resize_window(struct display *d, int width, int height)
+{
+#ifdef __HAIKU__
+	haiku_resize_window(width, height);
+#endif
+	d->sdl.SetWindowSize(d->window, width, height);
+}
+
 /*
  * The window takes the screen's size at the scale, unless it is that size
  * already (to the 8 pixels screens sized to the window are rounded to): it
@@ -919,7 +944,7 @@ static void fit_window(struct display *d)
 	if (sw >= (int)d->width && sw < (int)d->width + 8 && sh == (int)d->height)
 		return;
 	window_for_screen(d, d->width, d->height, &ww, &wh);
-	d->sdl.SetWindowSize(d->window, ww, wh);
+	resize_window(d, ww, wh);
 	keep_on_display(d, ww, wh);
 }
 
@@ -1179,6 +1204,20 @@ static void draw(struct display *d)
 	while (k > 1 && max && (d->width * k > max || d->height * k > max))
 		k--;
 	void *src = k && d->prescale ? prescaled(d, k) : NULL;
+#ifdef __HAIKU__
+	/* SDL's Haiku window thread blits the framebuffer asynchronously.
+	 * Keep the previous frame intact until the next one is complete. */
+	if (d->back_w != pw || d->back_h != ph) {
+		if (d->backbuffer)
+			d->sdl.DestroyTexture(d->backbuffer);
+		d->backbuffer = make_texture(d, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_TARGET, pw, ph, false);
+		if (d->backbuffer)
+			d->sdl.SetTextureBlendMode(d->backbuffer, SDL_BLENDMODE_NONE);
+		d->back_w = pw;
+		d->back_h = ph;
+	}
+	bool buffered = d->backbuffer && d->sdl.SetRenderTarget(d->renderer, d->backbuffer) == 0;
+#endif
 	SDL_Rect dst = { v.x, v.y, v.w, v.h };
 	d->sdl.SetRenderDrawColor(d->renderer, 0, 0, 0, d->seamless_active ? 0 : 255);
 	d->sdl.RenderClear(d->renderer);
@@ -1246,6 +1285,12 @@ static void draw(struct display *d)
 					d->width, d->height, dens, ubp, cbp,
 					d->rects_accept_all || d->seamless_show_desktop);
 	}
+#ifdef __HAIKU__
+	if (buffered) {
+		d->sdl.SetRenderTarget(d->renderer, NULL);
+		d->sdl.RenderCopy(d->renderer, d->backbuffer, NULL, NULL);
+	}
+#endif
 	d->stale = false;
 	t = timed(d, DISPLAY_TIME_DRAW, t, &cpu);
 	d->sdl.RenderPresent(d->renderer);
@@ -1361,7 +1406,7 @@ static void show_status_bar(struct display *d, bool on)
 			nw = (int)lround((double)ww * room / wh);
 			nh = room + UI_STATUS_BAR_HEIGHT;
 		}
-		d->sdl.SetWindowSize(d->window, nw, nh);
+		resize_window(d, nw, nh);
 	}
 	d->stale = true;
 }
@@ -1375,6 +1420,10 @@ static void chooser_wake(void *arg)
 static bool host_chooser(void)
 {
 	const char *which = getenv("BLUE_CHOOSER");
+#ifdef __HAIKU__
+	if (!which)
+		return true;
+#endif
 	return which && !strcmp(which, "host");
 }
 
@@ -1394,7 +1443,8 @@ static bool choose(struct display *d, const struct chooser_request *rq, unsigned
 		return true;
 	if (host_chooser()) {
 		d->chooser = chooser_open(rq, chooser_wake, d);
-		return d->chooser != NULL;
+		if (d->chooser)
+			return true;
 	}
 	const struct ui_launcher *info = launcher_info(d);
 	struct browser_request br = {
@@ -1797,6 +1847,18 @@ static void clear_shortcut_keys(struct display *d)
 		atomic_fetch_and(&d->held[k], keep[k]);
 }
 
+static const uint8_t modifier_codes[] = { 0x3A, 0x7C, 0x37 };
+
+/* A release belongs to the guest if the press went there, even across F12 or a prompt. */
+static void release_modifier(struct display *d, unsigned index)
+{
+	if (d->guest_modifier[index]) {
+		struct display_event up = { .type = DISPLAY_EVENT_KEY, .adb_key = modifier_codes[index], .down = false };
+		emit(d, &up, NULL, 0);
+		d->guest_modifier[index] = false;
+	}
+}
+
 /* An SDL event: for the machine (as events it takes), the menu or a prompt, or the window itself */
 static void handle(struct display *d, SDL_Event *e)
 {
@@ -1843,7 +1905,9 @@ static void handle(struct display *d, SDL_Event *e)
 		if (e->window.event == SDL_WINDOWEVENT_FOCUS_LOST) {
 			/* (keys let go elsewhere aren't seen) */
 			d->ctrl[0] = d->ctrl[1] = d->alt[0] = d->alt[1] = false;
-			d->command[0] = d->command[1] = false;
+			d->option[0] = d->option[1] = d->gui[0] = d->gui[1] = false;
+			for (unsigned k = 0; k < 3; k++)
+				release_modifier(d, k);
 			for (unsigned k = 0; k < sizeof d->held; k++)
 				atomic_store(&d->held[k], 0);
 			ev.type = DISPLAY_EVENT_FOCUS;
@@ -1873,17 +1937,26 @@ static void handle(struct display *d, SDL_Event *e)
 	case SDL_KEYUP: {
 		bool down = e->type == SDL_KEYDOWN;
 		unsigned sc = (unsigned)e->key.scancode;
-		const uint8_t code = display_hid_to_adb(sc);
-		if (sc == SDL_SCANCODE_LGUI || sc == SDL_SCANCODE_RGUI) {
-			bool right = sc == SDL_SCANCODE_RGUI;
-			d->command[right] = down;
-			if (d->command[!right])         /* only the first press and last release count */
-				return;
-			if (!down)
-				clear_shortcut_keys(d);
+		bool gui = sc == SDL_SCANCODE_LGUI || sc == SDL_SCANCODE_RGUI;
+		bool alt = sc == SDL_SCANCODE_LALT || sc == SDL_SCANCODE_RALT;
+		bool shared = false;
+		int modifier = -1;
+		uint8_t code = display_hid_to_adb(sc);
+		if (gui || alt) {
+			bool right = sc == SDL_SCANCODE_RGUI || sc == SDL_SCANCODE_RALT;
+			bool *physical = gui ? d->gui : d->option;
+			if (!d->gui[0] && !d->gui[1] && !d->option[0] && !d->option[1])
+				d->chord_swapped = atomic_load(&d->swap_option_command);
+			physical[right] = down;
+			if (gui && !down && !physical[!right])
+				clear_shortcut_keys(d); /* macOS suppresses key-ups based on physical Command */
+			bool command = gui != d->chord_swapped;
+			modifier = command ? 2 : right;
+			code = modifier_codes[modifier];
+			shared = command && physical[!right];
 		}
 		/* what's down, whoever gets the key (a repeat says it was held before the window had the keyboard) */
-		if (code < 0x80) {
+		if (!shared && code < 0x80) {
 			const uint8_t bit = (uint8_t)(1u << (code & 7));
 			if (down)
 				atomic_fetch_or(&d->held[code >> 3], bit);
@@ -1895,9 +1968,12 @@ static void handle(struct display *d, SDL_Event *e)
 		if (d->ui && ui_input(d))       /* (what's held, for a text field's shortcuts and selecting with Shift) */
 			ui_modifiers(d->ui, e->key.mod & KMOD_SHIFT, e->key.mod & KMOD_CTRL, e->key.mod & KMOD_ALT,
 				     e->key.mod & KMOD_GUI);
+		if (modifier >= 0 && !down && !shared)
+			release_modifier(d, modifier);
 		/* (a key for a game controller's button, chosen in the menu: Esc too) */
 		if (d->menu && d->ui && ui_capturing(d->ui) && sc != SDL_SCANCODE_F12) {
-			ui_capture_key(d->ui, code, down);
+			if (!shared)
+				ui_capture_key(d->ui, code, down);
 			d->stale = true;
 			return;
 		}
@@ -1942,6 +2018,11 @@ static void handle(struct display *d, SDL_Event *e)
 			struct display_event release = { .type = DISPLAY_EVENT_RELEASE_MOUSE };
 			emit(d, &release, NULL, 0);
 		}
+		if (modifier >= 0) {
+			if (!down || d->guest_modifier[modifier])
+				return;
+			d->guest_modifier[modifier] = true;
+		}
 		if (sc == SDL_SCANCODE_CAPSLOCK) {
 			/* the ADB caps lock key latches: down when engaged, up when released */
 			if (!down)
@@ -1951,6 +2032,14 @@ static void handle(struct display *d, SDL_Event *e)
 		}
 		if (code == 0xFF)
 			return;
+#ifdef __HAIKU__
+		/* Refresh before the guest sees Paste, even if the change and
+		 * keypress arrived together or Blue never lost keyboard focus. */
+		if (down && sc == SDL_SCANCODE_V && d->guest_modifier[2] && d->clipboard_active) {
+			struct display_event paste = { .type = DISPLAY_EVENT_CLIPBOARD };
+			emit(d, &paste, NULL, 0);
+		}
+#endif
 		ev.type = DISPLAY_EVENT_KEY;
 		ev.adb_key = code;
 		ev.down = down;
@@ -2266,7 +2355,7 @@ static void set_seamless(struct display *d, bool on)
 				d->sdl.SetWindowResizable(d->window, 0);
 			if (r.w > 0 && r.h > 0) {
 				d->sdl.SetWindowPosition(d->window, r.x, r.y);
-				d->sdl.SetWindowSize(d->window, r.w, r.h);
+				resize_window(d, r.w, r.h);
 			}
 		}
 		if (!seamless_host_enable(d->sdl.lib, d->window, true, chooser_wake, d)) {
@@ -2302,7 +2391,7 @@ static void set_seamless(struct display *d, bool on)
 		if (d->sdl.SetWindowResizable)
 			d->sdl.SetWindowResizable(d->window, 1);
 		if (d->has_saved_rect) {
-			d->sdl.SetWindowSize(d->window, d->saved_w, d->saved_h);
+			resize_window(d, d->saved_w, d->saved_h);
 			if (!d->seamless_wayland)
 				d->sdl.SetWindowPosition(d->window, d->saved_x, d->saved_y);
 		}
@@ -2348,7 +2437,11 @@ static void act(struct display *d, struct taken *t)
 	}
 	if (t->capture >= 0) {
 		d->captured = t->capture;
+#ifndef __HAIKU__
+		/* SDL2 on Haiku dereferences a missing BGLView on software
+		 * windows. Ordinary motion events still supply xrel/yrel. */
 		d->sdl.SetRelativeMouseMode(t->capture);
+#endif
 		set_title(d);
 	}
 	if (t->status_bar >= 0)
@@ -2367,8 +2460,13 @@ static void act(struct display *d, struct taken *t)
 	if (t->print_count)
 		print_next(d);
 	if (t->clipboard_asked) {
+#ifdef __HAIKU__
+		char *copy = haiku_clipboard_text(&d->clipboard_count);
+		d->clipboard_active = true;
+#else
 		char *text = d->sdl.GetClipboardText(), *copy = text ? strdup(text) : NULL;
 		d->sdl.free(text);
+#endif
 		pthread_mutex_lock(&host.lock);
 		free(d->in.clipboard_text);
 		d->in.clipboard_text = copy;
@@ -2471,6 +2569,18 @@ static void run(struct display *d)
 		}
 		if (d->browser)
 			browse_chosen(d);
+#ifdef __HAIKU__
+		if (d->clipboard_active && !d->menu && t0 >= d->clipboard_check_ns &&
+		    (d->sdl.GetWindowFlags(d->window) & SDL_WINDOW_INPUT_FOCUS)) {
+			d->clipboard_check_ns = t0 + 250000000u;
+			unsigned count = haiku_clipboard_count();
+			if (count != d->clipboard_count) {
+				d->clipboard_count = count;
+				struct display_event changed = { .type = DISPLAY_EVENT_CLIPBOARD };
+				emit(d, &changed, NULL, 0);
+			}
+		}
+#endif
 		/* (the display the window is on and its density: when they may have changed, and every second) */
 		if ((d->recheck || t0 - d->checked_ns >= CHECK_NS) && check_display(d))
 			rescale(d);
@@ -2536,6 +2646,12 @@ static struct display *open_window(const char *title, unsigned width, unsigned h
 	d->sdl.SetHintWithPriority("SDL_APP_NAME", "Blue", SDL_HINT_NORMAL);
 	/* SDL otherwise keeps the host display awake even in the launcher. */
 	d->sdl.SetHintWithPriority("SDL_VIDEO_ALLOW_SCREENSAVER", "1", SDL_HINT_NORMAL);
+#ifdef __HAIKU__
+	/* SDL's GL renderer and accelerated framebuffer both use Mesa's
+	 * software rasterizer on Haiku. Blit directly to the window instead. */
+	d->sdl.SetHintWithPriority("SDL_RENDER_DRIVER", "software", SDL_HINT_NORMAL);
+	d->sdl.SetHintWithPriority("SDL_FRAMEBUFFER_ACCELERATION", "0", SDL_HINT_NORMAL);
+#endif
 	catch_signals(true);
 	if (d->sdl.Init(SDL_INIT_VIDEO) != 0) {
 		snprintf(failure, sizeof failure, "%s", d->sdl.GetError());
@@ -2665,6 +2781,10 @@ static void destroy_window(struct display *d)
 	if (d->seamless_active)
 		seamless_host_enable(d->sdl.lib, d->window, false, NULL, NULL);
 	seamless_host_shutdown();
+#ifdef __HAIKU__
+	if (d->backbuffer)
+		d->sdl.DestroyTexture(d->backbuffer);
+#endif
 	if (d->cursor_color)
 		d->sdl.DestroyTexture(d->cursor_color);
 	if (d->cursor_invert)
@@ -2789,6 +2909,11 @@ struct display *display_open(const char *title, unsigned width, unsigned height,
 	struct display *d = host.d;
 	pthread_mutex_unlock(&host.lock);
 	return d;
+}
+
+void display_swap_option_command(struct display *d, bool on)
+{
+	atomic_store(&d->swap_option_command, on);
 }
 
 bool display_key_held(struct display *d, uint8_t adb_code)

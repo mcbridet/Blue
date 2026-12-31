@@ -613,17 +613,34 @@ static int prepare(struct disk *out, struct mem *mem, const char *path, bool wri
 		} else {
 			if (errno != ENOENT)
 				return fail(why, len, "Can't open %s: %s", dest, strerror(errno));
+#ifdef __HAIKU__
+			/* BFS has no hard links. Claim the final name exclusively and
+			 * write the identifying tag last, so an interrupted build is
+			 * rejected on the next open. */
+			snprintf(tmp, sizeof tmp, "%s", dest);
+			fd = open(tmp, O_RDWR | O_CREAT | O_EXCL, 0600);
+#else
 			snprintf(tmp, sizeof tmp, "%s.XXXXXX", dest);
 			fd = mkstemp(tmp);
+#endif
 			if (fd < 0)
 				return fail(why, len, "Can't create the prepared disk: %s", strerror(errno));
-			if (build(fd, v, size, extra, finder, patch, false) ||
-			    pwrite(fd, tag, sizeof tag, lseek(fd, 0, SEEK_END) - 512) != sizeof tag || fsync(fd) || link(tmp, dest)) {
+			bool failed = build(fd, v, size, extra, finder, patch, false) ||
+				      pwrite(fd, tag, sizeof tag, lseek(fd, 0, SEEK_END) - 512) != sizeof tag || fsync(fd);
+#ifndef __HAIKU__
+			failed = failed || link(tmp, dest);
+			unlink(tmp);
+#endif
+			if (failed) {
+#ifdef __HAIKU__
+				struct stat made, current;
+				if (!fstat(fd, &made) && !lstat(tmp, &current) && made.st_dev == current.st_dev &&
+				    made.st_ino == current.st_ino)
+					unlink(tmp);
+#endif
 				close(fd);
-				unlink(tmp);
 				return fail(why, len, "Can't create %s. Check free space and permissions.", dest);
 			}
-			unlink(tmp);
 		}
 	} else {
 		FILE *file = tmpfile();

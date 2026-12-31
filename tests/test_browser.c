@@ -407,7 +407,7 @@ static void test_save(void)
 	struct stat st;
 	CHECK(stat(at("save/Disks"), &st) == 0 && S_ISDIR(st.st_mode));
 	browser_up(b);
-	CHECK(!browser_new_folder(b, "Disks") && strstr(b->error, "File exists"));
+	CHECK(!browser_new_folder(b, "Disks") && strstr(b->error, strerror(EEXIST)));
 	CHECK(!browser_new_folder(b, "a/b") && strstr(b->error, "slash"));
 	CHECK(!browser_new_folder(b, "") && strstr(b->error, "name"));
 	CHECK(!strcmp(b->dir, at("save")));

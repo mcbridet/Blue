@@ -274,6 +274,8 @@ static void test_default_path(void)
 	CHECK(settings_default_path(path, sizeof path));
 #ifdef __APPLE__
 	CHECK(!strcmp(path, "/Users/someone/Library/Application Support/Blue/settings.ini"));
+#elif defined(__HAIKU__)
+	CHECK(!strcmp(path, "/Users/someone/config/settings/Blue/settings.ini"));
 #else
 	CHECK(!strcmp(path, "/elsewhere/config/blue/settings.ini"));
 	unsetenv("XDG_CONFIG_HOME");
@@ -296,6 +298,7 @@ static const char machine_text[] =
 	"rom = /roms/Mac OS ROM\n"
 	"old-world = on\n"
 	"slow-68k = on\n"
+	"swap-option-command = on\n"
 	"68k-mhz = 40\n"
 	"enabler = /Other Folder/System Enabler.bin\n"
 	"nvram = /Users/me/blue.nvram\n"
@@ -375,6 +378,7 @@ static void test_machine(void)
 	settings_init(again);
 	settings_parse(again, out, warn, sizeof warn);
 	CHECK(again->machine.boot_floppy);
+	CHECK(again->machine.swap_option_command == 1);
 	CHECK(again->machine.throttle_mhz == 40 && strstr(out, "cpu-throttle = 40") && !strstr(out, "slow-68k"));
 	CHECK(!warn[0] && again->machine.drives == 4 && again->machine.floppies == 2 && again->machine.ram_mb == 256 &&
 	      again->machine.drive[2].cdrom && !again->machine.drive[2].path[0]);
@@ -531,7 +535,9 @@ static void test_machine_options(void)
 	opt.old_world = true;
 	opt.enabler = "/other/enabler";
 	opt.integer_scale = true;
+	opt.swap_option_command = true;
 	CHECK(machinecfg_from_options(&given, &opt, "/rom", "/share", true, true));
+	CHECK(given.swap_option_command == 1);
 	CHECK(given.ram_mb == 64 && given.scale == 2 && given.net == 0 && given.integer_scale == 1 && given.gpu < 0 &&
 	      given.modem < 0 && given.sound < 0 && given.status_bar < 0);
 	CHECK(given.drives == 3 && !given.drive[0].cdrom && !strcmp(given.drive[0].path, "/a.img") &&
@@ -560,6 +566,7 @@ static void test_machine_options(void)
 	machinecfg_apply(&whole, &run, &rom, &share);           /* (no options: all of it) */
 	CHECK(run.old_world && run.enabler && !strcmp(run.enabler, "/Other Folder/System Enabler.bin"));
 	CHECK_EQ(run.throttle_mhz, 40);
+	CHECK(run.swap_option_command);
 	CHECK_EQ(run.ram_size, 256u << 20);
 	CHECK(!strcmp(rom, "/roms/Mac OS ROM") && !strcmp(share, "/Users/me/Shared") && !strcmp(run.nvram, "/Users/me/blue.nvram"));
 	CHECK(run.disks == 4 && !run.cdrom[0] && run.cdrom[1] && run.cdrom[2] && !run.cdrom[3]);
@@ -967,6 +974,7 @@ static void test_machines(void)
 	snprintf(m->phonebook, SETTINGS_PATH, "/p/book.txt");
 	m->scale = 3;
 	m->integer_scale = 1;
+	m->swap_option_command = 1;
 	m->status_bar = 0;
 	m->net = 0;
 	m->modem = 1;
@@ -997,6 +1005,7 @@ static void test_machines(void)
 	CHECK(!warn[0]);
 	CHECK(!strcmp(again->machine.name, "Mac OS 9.2.2") && again->spares == 3);
 	const struct settings_machine *r = settings_machine_nth(again, 1);
+	CHECK(r && r->swap_option_command == 1 && again->machine.swap_option_command < 0);
 	CHECK(r && !strcmp(r->enabler, "/elsewhere/Enabler"));
 	CHECK(r && !strcmp(r->name, "Mac OS 8.6") && r->ram_mb == 64 && r->drives == 2 && !r->drive[0].cdrom &&
 	      r->drive[1].cdrom && !r->drive[1].path[0] && !strcmp(r->drive[0].path, "/disks/86.img"));

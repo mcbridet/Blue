@@ -42,6 +42,21 @@ VERSION := $(shell sed -n 's/^\#define BLUE_VERSION "\(.*\)"/\1/p' src/version.h
 
 all: $(BUILD)/blue
 
+HOST_OS := $(shell uname -s)
+ifeq ($(HOST_OS),Haiku)
+# dlopen is in libroot; sockets and BSD extensions have separate libraries.
+HOST_LIBS := -lnetwork -lbsd -lbe
+LIB_OBJ += $(BUILD)/window_haiku.o
+.PHONY: hpkg
+hpkg: $(BUILD)/blue $(BUILD)/haiku-icon
+	sh tools/package-haiku.sh $(BUILD) $(VERSION)
+
+$(BUILD)/haiku-icon: tools/haiku-icon.cpp | $(BUILD)
+	$(CXX) $(CXXFLAGS) -std=c++17 -Wall -Wextra -o $@ $< -ltranslation -lbe
+else
+HOST_LIBS := -ldl
+endif
+
 # On macOS, an Info.plist in the executable names the program Blue (in the menu bar and the Dock) and says why
 # it asks for the microphone, the file chooser is AppKit's (src/chooser_mac.m), the menu bar Blue's own
 # (src/menubar_mac.m), the microphone's permission AVFoundation's (src/mic_mac.m), a printed job's dialog PDFKit's
@@ -50,13 +65,13 @@ all: $(BUILD)/blue
 # for theirs). The oldest macOS it runs on is MACOSX_DEPLOYMENT_TARGET's. The USB devices macOS's own drivers
 # have are taken by Blue's USB helper, blue-usb-helper, beside Blue (src/usbhelper.h), started as root with
 # Authorization Services (src/usbremote.c).
-ifeq ($(shell uname -s),Darwin)
+ifeq ($(HOST_OS),Darwin)
 export MACOSX_DEPLOYMENT_TARGET ?= 11.0
 INFO_PLIST := $(BUILD)/Info.plist
 INFO_PLIST_FLAGS := -Wl,-sectcreate,__TEXT,__info_plist,$(INFO_PLIST) -Wl,-rpath,@executable_path/../Frameworks
 OBJCFLAGS ?= -O2 -g
 LIB_OBJ += $(BUILD)/chooser_mac.o $(BUILD)/menubar_mac.o $(BUILD)/mic_mac.o $(BUILD)/printdialog_mac.o $(BUILD)/seamless_mac.o $(BUILD)/usbproto.o $(BUILD)/usbremote.o
-HOST_LIBS := -framework AppKit -framework AVFoundation -framework CoreGraphics -framework IOKit -framework CoreFoundation \
+HOST_LIBS += -framework AppKit -framework AVFoundation -framework CoreGraphics -framework IOKit -framework CoreFoundation \
 	     -framework PDFKit -framework QuartzCore -framework Security
 USB_HELPER := $(BUILD)/blue-usb-helper
 USB_HELPER_OBJ := $(BUILD)/usbhelper_main.o $(BUILD)/usbhelper.o $(BUILD)/usbproto.o $(BUILD)/usbhost.o $(BUILD)/usb.o \
@@ -67,7 +82,7 @@ endif
 all: $(USB_HELPER)
 
 $(BUILD)/blue: $(BUILD)/main.o $(LIB_OBJ) $(INFO_PLIST)
-	$(CXX) $(LDFLAGS) $(INFO_PLIST_FLAGS) -o $@ $(BUILD)/main.o $(LIB_OBJ) -lm -ldl -lpthread $(HOST_LIBS)
+	$(CXX) $(LDFLAGS) $(INFO_PLIST_FLAGS) -o $@ $(BUILD)/main.o $(LIB_OBJ) -lm -lpthread $(HOST_LIBS)
 
 # (C only: libusb, and IOKit for the devices' names)
 $(BUILD)/blue-usb-helper: $(USB_HELPER_OBJ)
@@ -111,7 +126,7 @@ version:
 	@echo $(VERSION)
 
 $(BUILD)/blue-tests: $(TEST_OBJ) $(LIB_OBJ) $(BUILD)/libusb-mock.so $(USB_HELPER)
-	$(CXX) $(LDFLAGS) -o $@ $(TEST_OBJ) $(LIB_OBJ) -lm -ldl -lpthread $(HOST_LIBS)
+	$(CXX) $(LDFLAGS) -o $@ $(TEST_OBJ) $(LIB_OBJ) -lm -lpthread $(HOST_LIBS)
 
 # A stand-in for libusb-1.0 (tests/libusb_mock.c) that the tests load in its place
 $(BUILD)/libusb-mock.so: tests/libusb_mock.c src/usb.c src/usbmsd.c $(wildcard src/*.h) | $(BUILD)

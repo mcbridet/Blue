@@ -88,6 +88,8 @@ bool machinecfg_from_options(struct settings_machine *m, const struct nk_boot_op
 	if (opt->seamless)
 		m->seamless = 1;
 	m->throttle_mhz = opt->throttle_mhz;
+	if (opt->swap_option_command)
+		m->swap_option_command = 1;
 	for (unsigned k = 0; k < opt->disks && k < SETTINGS_DRIVES; k++) {
 		struct settings_drive *d = &m->drive[m->drives++];
 		d->cdrom = opt->cdrom[k];
@@ -152,6 +154,8 @@ void machinecfg_apply(const struct settings_machine *m, struct nk_boot_options *
 	opt->integer_scale = m->integer_scale == 1 ? true : opt->integer_scale;
 	opt->seamless = m->seamless == 1 ? true : opt->seamless;
 	opt->throttle_mhz = m->throttle_mhz;
+	if (m->swap_option_command >= 0)
+		opt->swap_option_command = m->swap_option_command == 1;
 	if (m->drives) {
 		opt->disks = m->drives;
 		for (unsigned k = 0; k < m->drives; k++) {
@@ -213,6 +217,7 @@ void machinecfg_reset(struct nk_boot_options *opt)
 	opt->integer_scale = false;
 	opt->seamless = false;
 	opt->throttle_mhz = 0;
+	opt->swap_option_command = false;
 	opt->no_gpu = opt->no_net = opt->no_modem = opt->no_sound = opt->no_status_bar = false;
 }
 

@@ -24,6 +24,10 @@ bool settings_default_path(char *out, size_t size)
 	if (!home || home[0] != '/')
 		return false;
 	return (size_t)snprintf(out, size, "%s/Library/Application Support/Blue/" FILE_NAME, home) < size;
+#elif defined(__HAIKU__)
+	if (!home || home[0] != '/')
+		return false;
+	return (size_t)snprintf(out, size, "%s/config/settings/Blue/" FILE_NAME, home) < size;
 #else
 	const char *config = getenv("XDG_CONFIG_HOME");
 	if (config && config[0] == '/')
@@ -38,7 +42,7 @@ void settings_machine_init(struct settings_machine *m)
 {
 	memset(m, 0, sizeof *m);
 	m->g4 = m->gpu = m->net = m->modem = m->sound = m->status_bar = m->integer_scale = m->seamless =
-		m->old_world = m->scale = -1;
+		m->old_world = m->swap_option_command = m->scale = -1;
 	m->fast_start = m->idle_sleep = m->jit = m->fast_memory = m->loop_optimisation = -1;
 }
 
@@ -62,7 +66,7 @@ bool settings_machine_given(const struct settings_machine *m)
 {
 	return m->ram_mb || m->rom[0] || m->enabler[0] || m->nvram[0] || m->share[0] || m->phonebook[0] || m->gpu >= 0 || m->net >= 0 ||
 	       m->modem >= 0 || m->sound >= 0 || m->status_bar >= 0 || m->integer_scale >= 0 || m->seamless >= 0 ||
-	       m->g4 >= 0 || m->old_world >= 0 || m->throttle_mhz || m->boot_floppy ||
+	       m->g4 >= 0 || m->old_world >= 0 || m->swap_option_command >= 0 || m->throttle_mhz || m->boot_floppy ||
 	       m->fast_start >= 0 || m->idle_sleep >= 0 || m->jit >= 0 || m->fast_memory >= 0 || m->loop_optimisation >= 0 ||
 	       m->scale >= 0 || m->drives || m->floppies || m->forwards || m->modem_listen[0] || m->usbs || m->serial[0];
 }
@@ -85,6 +89,7 @@ void settings_machine_overlay(struct settings_machine *base, const struct settin
 	TAKE_SWITCH(gpu);
 	TAKE_SWITCH(g4);
 	TAKE_SWITCH(old_world);
+	TAKE_SWITCH(swap_option_command);
 	TAKE_SWITCH(fast_start);
 	TAKE_SWITCH(idle_sleep);
 	TAKE_SWITCH(jit);
@@ -608,6 +613,7 @@ static void named_line(struct settings *s, struct settings_machine *m, char *lin
 		{ "68k-mhz", SEC_MACHINE }, { "cpu", SEC_MACHINE }, { "cpu-throttle", SEC_MACHINE },
 		{ "fast-start", SEC_MACHINE }, { "fast-memory", SEC_MACHINE }, { "loop-optimisation", SEC_MACHINE },
 		{ "idle-sleep", SEC_MACHINE }, { "jit", SEC_MACHINE },
+		{ "swap-option-command", SEC_MACHINE },
 		{ "boot-floppy", SEC_DRIVES },
 		{ "disk", SEC_DRIVES }, { "cdrom", SEC_DRIVES }, { "floppy", SEC_DRIVES }, { "share", SEC_DRIVES },
 		{ "scale", SEC_DISPLAY }, { "integer-scale", SEC_DISPLAY }, { "status-bar", SEC_DISPLAY },
@@ -726,6 +732,8 @@ static void section_line(struct settings *s, struct settings_machine *m, enum se
 		flag = &m->fast_memory;
 	} else if (sec == SEC_MACHINE && !strcasecmp(name, "loop-optimisation")) {
 		flag = &m->loop_optimisation;
+	} else if (sec == SEC_MACHINE && !strcasecmp(name, "swap-option-command")) {
+		flag = &m->swap_option_command;
 	} else if (sec == SEC_MACHINE && !strcasecmp(name, "68k-mhz")) {
 		if (!strcmp(value, "8") || !strcmp(value, "16") || !strcmp(value, "40"))
 			m->legacy_mhz = (int8_t)strtoul(value, NULL, 10);
@@ -1009,7 +1017,7 @@ size_t settings_format(const struct settings *s, char *out, size_t size)
 		PUT("\n%.*s\n", (int)other, s->other);
 	const struct settings_machine *m = &s->machine;
 	if (m->name[0] || m->ram_mb || m->rom[0] || m->enabler[0] || m->nvram[0] || m->gpu >= 0 ||
-	    m->g4 >= 0 || m->old_world >= 0 || m->throttle_mhz ||
+	    m->g4 >= 0 || m->old_world >= 0 || m->swap_option_command >= 0 || m->throttle_mhz ||
 	    m->fast_start >= 0 || m->idle_sleep >= 0 || m->jit >= 0 || m->fast_memory >= 0 || m->loop_optimisation >= 0) {
 		PUT("\n[machine]\n"
 		    "# The machine's name; RAM in MB (8 to 1024); a ROM file to start from, instead of the\n"
@@ -1042,6 +1050,8 @@ size_t settings_format(const struct settings *s, char *out, size_t size)
 			PUT("gpu = %s\n", m->gpu ? "on" : "off");
 		if (m->throttle_mhz)
 			PUT("cpu-throttle = %u\n", m->throttle_mhz);
+		if (m->swap_option_command >= 0)
+			PUT("swap-option-command = %s\n", m->swap_option_command ? "on" : "off");
 	}
 	if (m->drives || m->floppies || m->share[0] || m->boot_floppy) {
 		PUT("\n[drives]\n"
@@ -1167,6 +1177,8 @@ size_t settings_format(const struct settings *s, char *out, size_t size)
 			PUT("gpu = %s\n", sp->gpu ? "on" : "off");
 		if (sp->throttle_mhz)
 			PUT("cpu-throttle = %u\n", sp->throttle_mhz);
+		if (sp->swap_option_command >= 0)
+			PUT("swap-option-command = %s\n", sp->swap_option_command ? "on" : "off");
 		for (unsigned j = 0; j < sp->drives; j++)
 			PUT("%s =%s%s\n", sp->drive[j].cdrom ? "cdrom" : "disk", sp->drive[j].path[0] ? " " : "", sp->drive[j].path);
 		if (sp->boot_floppy)

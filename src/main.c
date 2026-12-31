@@ -1192,13 +1192,15 @@ static int cmd_ps2pdf(int argc, char **argv)
 	return 0;
 }
 
-/* Opened from the desktop (Blue.app or the AppImage double-clicked), not run in a terminal or by a script */
+/* Opened from the desktop (Finder, Tracker or the AppImage) */
 static bool from_desktop(void)
 {
 	if (isatty(STDIN_FILENO) || isatty(STDOUT_FILENO) || isatty(STDERR_FILENO))
 		return false;
 #ifdef __APPLE__
 	return getppid() == 1;          /* (launchd starts what the Finder opens) */
+#elif defined(__HAIKU__)
+	return true;                    /* Tracker and Deskbar launch without a terminal */
 #else
 	return getenv("APPIMAGE") != NULL;
 #endif
@@ -1208,6 +1210,11 @@ int main(int argc, char **argv)
 {
 	setvbuf(stdout, NULL, _IOLBF, 0);       /* progress shows up even when redirected */
 	env_renamed("blue");
+#ifdef __HAIKU__
+	/* Without TERM, SDL2 changes the working directory to the executable's
+	 * directory during startup, breaking relative disk and settings paths. */
+	setenv("TERM", "dumb", 0);
+#endif
 #ifdef __APPLE__
 	if (argc == 2 && strncmp(argv[1], "-psn_", 5) == 0)    /* (the Finder's, from older macOS) */
 		argc = 1;

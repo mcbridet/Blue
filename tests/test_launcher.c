@@ -387,7 +387,10 @@ static void test_attach(struct launcher *l)
 	CHECK(launcher_do(l, UI_LAUNCH_SWITCH, UI_SWITCH_STATUS_BAR, 0, NULL) == NULL);
 	CHECK(launcher_do(l, UI_LAUNCH_SWITCH, UI_SWITCH_INTEGER_SCALE, 1, NULL) == NULL);
 	CHECK(launcher_do(l, UI_LAUNCH_SWITCH, UI_SWITCH_SEAMLESS, 1, NULL) == NULL);
+	CHECK(!ui.on[UI_SWITCH_SWAP_OPTION_COMMAND]);
+	CHECK(launcher_do(l, UI_LAUNCH_SWITCH, UI_SWITCH_SWAP_OPTION_COMMAND, 1, NULL) == NULL);
 	launcher_describe(l, &ui);
+	CHECK(ui.on[UI_SWITCH_SWAP_OPTION_COMMAND] && file_says(settings, "swap-option-command = on"));
 	CHECK(!ui.pending && ui.scale == 3 && !ui.on[UI_SWITCH_STATUS_BAR] && ui.on[UI_SWITCH_INTEGER_SCALE] &&
 	      ui.on[UI_SWITCH_SEAMLESS]);
 	CHECK(file_says(settings, "scale = 3") && file_says(settings, "seamless = on"));        /* (and they're kept) */
@@ -710,7 +713,9 @@ static void test_machines(struct launcher *l)
 
 	/* named, then another made: it's the one chosen, with nothing in it, and its own NVRAM file's place */
 	CHECK(launcher_do(l, UI_LAUNCH_MACHINE_RENAME, 0, 0, "Mac OS 9") == NULL);
+	CHECK(launcher_do(l, UI_LAUNCH_SWITCH, UI_SWITCH_SWAP_OPTION_COMMAND, 1, NULL) == NULL);
 	CHECK(launcher_do(l, UI_LAUNCH_MACHINE_NEW, 0, 0, "  Mac OS 8.6  ") == NULL);
+	CHECK(!launcher_switch(l, UI_SWITCH_SWAP_OPTION_COMMAND) && f->spare[0].swap_option_command == 1);
 	CHECK(!strcmp(f->machine.name, "Mac OS 8.6") && f->machine.drives == 0 && f->spares == 1);
 	CHECK(!strcmp(f->spare[0].name, "Mac OS 9") && f->spare[0].drives == 1);
 	CHECK(!strcmp(f->machine.nvram, path_in("Machines/Mac OS 8.6.nvram")));

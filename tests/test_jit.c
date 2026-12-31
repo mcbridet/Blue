@@ -421,9 +421,12 @@ static void report(const struct side *a, const struct side *b, enum ppc_exit ea,
 		fprintf(stderr, "  %08x: %08x\n", CODE + 4 * k, code[k]);
 }
 
-/* Unless turned off, fastmem must have been on, and faulted (on watched pages too) */
+/* Where supported and enabled, fastmem must have faulted (on watched pages too) */
 static void check_fastmem(const struct jit *j, bool disabled)
 {
+#ifdef __HAIKU__
+	disabled = true; /* no second mapping of guest memory */
+#endif
 	const char *mode = getenv("BLUE_JIT_FASTMEM");
 	char *text = NULL;
 	size_t size = 0;

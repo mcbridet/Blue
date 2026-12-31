@@ -721,6 +721,18 @@ area with the proportions of the Mac's screen.
 | Option (⌥) | Option | Alt |
 | Control | Control | Ctrl |
 
+For a PC keyboard, turn on **Swap Option and Command** under **Input**
+in the launcher or in **F12 → Settings**. Left Alt becomes left Command
+and left Windows (Super) becomes left Option. The right pair swaps the
+same way. For example, Alt-Q sends Command-Q to the Mac. Both Command
+keys act as one until you release both; each Option releases separately.
+The setting starts off and is saved per Mac. If any of these four keys
+are down when you change it, release them all to use the new mapping.
+
+Blue's shortcuts still use the physical keys: Ctrl+Alt releases the mouse,
+and text fields and the macOS launcher keep their usual shortcuts. The
+host can still intercept combinations such as Alt-Tab or Command-Tab.
+
 Command-key shortcuts go to Mac OS, as on a Mac: Command-Q quits the Mac
 OS application in front, Command-W closes its window, and so on. Blue
 takes none of them, on macOS too: its menu bar has just About Blue, Hide

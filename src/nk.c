@@ -3628,6 +3628,8 @@ static void settings_event(struct machine *m, const struct display_event *ev, ui
 		const unsigned was_usbs = m->conf->file->machine.usbs;
 		memcpy(was, m->conf->file->machine.usb, sizeof was);
 		launcher_do(m->conf, what, ev->x, ev->value, ev->path);
+		if (what == UI_LAUNCH_SWITCH && ev->x == UI_SWITCH_SWAP_OPTION_COMMAND)
+			display_swap_option_command(m->display, launcher_switch(m->conf, UI_SWITCH_SWAP_OPTION_COMMAND));
 		settings_live(m, what, was, was_usbs);
 		if (m->conf_own && m->settings && memcmp(m->settings->recent, m->conf_own->recent, sizeof m->settings->recent)) {
 			char err[1200];         /* (a run of options keeps no machine, but what it used lately is kept) */
@@ -7624,6 +7626,7 @@ int nk_boot(const struct rom *rom, const struct nk_boot_options *options)
 		}
 		/* (the launcher's window had Command-Q and -H for Blue, as it has no Mac OS: here they're Mac OS's) */
 		display_shortcuts(m.display, false);
+		display_swap_option_command(m.display, opt->swap_option_command);
 		m.host_focused = true;
 		m.seamless_wanted = opt->seamless;
 		seamless_sync(&m);

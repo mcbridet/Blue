@@ -2951,6 +2951,10 @@ static void launch_sound(struct ui *u, const struct ui_state *s, const struct ui
 
 static void launch_input(struct ui *u, const struct ui_state *s, const struct ui_launcher *l)
 {
+	launch_switch(u, l, UI_SWITCH_SWAP_OPTION_COMMAND, "Swap Option and Command",
+		      "Swap the left pair and the right pair for this Mac. Blue's own shortcuts stay the same.");
+	ImGui::TextDisabled("On a PC keyboard, Alt becomes Command and Windows becomes Option.");
+	separator();
 	if (!l->running || s->has_right_click) {
 		live_switch(u, l, UI_SWITCH_RIGHT_CLICK, s->right_click, UI_RIGHT_CLICK, "Right button as a Control-click",
 			    "Use a right click or two-finger click for Mac OS contextual menus");
@@ -2971,7 +2975,7 @@ static void launch_input(struct ui *u, const struct ui_state *s, const struct ui
 	ImGui::EndDisabled();
 	ImGui::SameLine();
 	ImGui::TextDisabled("This run only");
-	ImGui::TextDisabled("Available when the Mac hides its cursor. Control-Option releases it.");
+	ImGui::TextDisabled("Available when the Mac hides its cursor. Ctrl+Alt (Control-Option) releases it.");
 	if (s->pads) {
 		separator();
 		if (button("Controllers" ELLIPSIS, 0))

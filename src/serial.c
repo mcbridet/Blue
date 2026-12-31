@@ -112,9 +112,19 @@ void serial_set_format(struct serial *s, const struct serial_format *f)
 
 /* ---- the lines */
 
+static bool has_modem_lines(const struct serial *s)
+{
+#ifdef __HAIKU__
+	/* TIOCMGET succeeds even on a pty slave opened by its device path. */
+	if (!strncmp(s->path, "/dev/tt/", sizeof "/dev/tt/" - 1))
+		return false;
+#endif
+	return !s->pty;
+}
+
 static void put_lines(struct serial *s)
 {
-	if (s->fd < 0 || s->pty)
+	if (s->fd < 0 || !has_modem_lines(s))
 		return;
 	int bits = 0;
 	if (ioctl(s->fd, TIOCMGET, &bits))
@@ -136,7 +146,7 @@ static void read_inputs(struct serial *s)
 {
 	bool dcd = true, cts = true;
 	int bits;
-	if (!s->pty && ioctl(s->fd, TIOCMGET, &bits) == 0) {
+	if (has_modem_lines(s) && ioctl(s->fd, TIOCMGET, &bits) == 0) {
 		dcd = (bits & TIOCM_CAR) != 0;
 		cts = (bits & TIOCM_CTS) != 0;
 	}

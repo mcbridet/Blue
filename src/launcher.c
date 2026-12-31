@@ -87,6 +87,7 @@ static int8_t switch_get(const struct settings_machine *m, enum ui_launch_switch
 	case UI_SWITCH_INTEGER_SCALE: return m->integer_scale;
 	case UI_SWITCH_STATUS_BAR: return m->status_bar;
 	case UI_SWITCH_SEAMLESS: return m->seamless;
+	case UI_SWITCH_SWAP_OPTION_COMMAND: return m->swap_option_command == 1;
 	case UI_SWITCH_NET: return m->net;
 	case UI_SWITCH_MODEM: return m->modem;
 	case UI_SWITCH_SOUND: return m->sound;
@@ -110,6 +111,7 @@ static void switch_set(struct settings_machine *m, enum ui_launch_switch which, 
 	case UI_SWITCH_INTEGER_SCALE: m->integer_scale = on; break;
 	case UI_SWITCH_STATUS_BAR: m->status_bar = on; break;
 	case UI_SWITCH_SEAMLESS: m->seamless = on; break;
+	case UI_SWITCH_SWAP_OPTION_COMMAND: m->swap_option_command = on; break;
 	case UI_SWITCH_NET: m->net = on; break;
 	case UI_SWITCH_MODEM: m->modem = on; break;
 	case UI_SWITCH_SOUND: m->sound = on; break;

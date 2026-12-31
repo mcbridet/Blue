@@ -17,7 +17,7 @@
 
 #if defined(__aarch64__) && (defined(__linux__) || defined(__APPLE__))
 #define JIT_A64 1
-#elif defined(__x86_64__) && (defined(__linux__) || defined(__APPLE__))
+#elif defined(__x86_64__) && (defined(__linux__) || defined(__APPLE__) || defined(__HAIKU__))
 #define JIT_X86 1
 #endif
 

@@ -38,6 +38,66 @@ The menu (F12) needs SDL 2.0.18 or later. The 3D engine and OpenGL draw
 on the GPU with OpenGL 3.3, and in software without it. `build/blue
 --version` says which SDL2, libslirp and libusb Blue finds, and where.
 
+### Haiku x86-64 (experimental)
+
+On Haiku R1/beta6, build with GCC, G++ and GNU Make. Install SDL2 for the
+window and audio, and libslirp for networking:
+
+```sh
+pkgman install libsdl2 libslirp
+make -j2 build/blue
+build/blue launch
+```
+
+Blue uses Haiku's file panels and keeps settings in
+`~/config/settings/Blue/settings.ini`. Set `BLUE_CHOOSER=blue` to use
+Blue's built-in browser. On BFS, the shared folder's HFS volume has about
+256 MB of additional space for guest writes: BFS allocates the gap on a
+write near the end of a file. The software display uses ordinary mouse
+motion, so games that need continuous movement can hit the window edge.
+Seamless mode isn't available.
+
+For a local package, run `make hpkg` on Haiku. The resulting
+`build/blue-<version>-1-x86_64.hpkg` includes a Deskbar entry, the `blue`
+command and licence files. It contains no Mac OS images or ROMs.
+
+The [Haiku workflow](../.github/workflows/haiku.yml) runs on pushes to
+`feat/haiku`. Manual dispatch also requires selecting `feat/haiku`; GitHub
+only enables dispatch once the workflow exists on the default branch.
+The Ubuntu runner starts a disposable Haiku R1/beta6 x86-64 VM with
+[Cross Platform Actions](https://github.com/cross-platform-actions/action).
+Building natively lets `make hpkg` use Haiku's icon, version, MIME and
+package tools and lets `make test` run against the same build.
+
+`tools/ci-haiku.sh` checks the package metadata (including `mcbridet` as
+both vendor and packager), extracts the package, checks links and notices,
+and runs the packaged command with `--version`. The workflow uploads the
+`.hpkg` as the `Blue-haiku-x86_64` run artifact. It publishes no release.
+The actions are pinned, but the build relies on the VM image download and
+live Haiku package repositories. CI doesn't exercise the desktop UI or boot
+Mac OS.
+
+The headless test below uses a read-only Mac OS 9.2.2 startup CD image.
+Substitute its path and run from the source directory:
+
+```sh
+make -j2 build/blue
+iso=/path/to/boot922.iso
+set -- boot --headless --settings none --cdrom "$iso" --ram 64 \
+  --no-net --no-mic --no-sound --no-gpu --no-printer \
+  --fixed-time 1234567890 --max 1500000000
+build/blue "$@" --interp --screenshot build/interp.png
+build/blue "$@" --screenshot build/jit.png
+cmp build/interp.png build/jit.png
+```
+
+Look for the Mac desktop in both screenshots and a `jit:` line reporting
+translated blocks in the second run. Matching images alone won't detect a
+fallback to the interpreter. The instruction limit needed to reach Finder
+depends on the CD. The x86-64 JIT needs an x86-64-v3 CPU and OS support
+for AVX. On Haiku it checks memory accesses directly, without the second
+mapping used for fast memory on macOS and Linux.
+
 ## Tests
 
 ```

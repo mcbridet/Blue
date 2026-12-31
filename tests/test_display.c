@@ -353,6 +353,106 @@ static void modifier_events(struct keys_test *t, struct display *d)
 	expect_key(d, &b, 0x7B, false);
 }
 
+static void swapped_events(struct keys_test *t, struct display *d)
+{
+	struct adb_bus b;
+	adb_init(&b);
+	display_swap_option_command(d, true);
+	/* Windows keys are distinct Options. Both Alts give one Command, including for Alt-Q. */
+	push_key(t, 0x300, false, 227);
+	push_key(t, 0x300, false, 231);
+	push_key(t, 0x300, false, 226);
+	push_key(t, 0x300, false, 230);
+	push_key(t, 0x301, false, 226);
+	push_key(t, 0x300, false, 20);
+	expect_key(d, &b, 0x3A, true);
+	expect_key(d, &b, 0x7C, true);
+	expect_key(d, &b, 0x37, true);
+	expect_key(d, &b, 0x0C, true);
+	CHECK(display_key_held(d, 0x37) && adb_key_held(&b, 0x37));
+	display_swap_option_command(d, false);
+	push_key(t, 0x301, false, 227);
+	push_key(t, 0x301, false, 230);
+	expect_key(d, &b, 0x3A, false);
+	expect_key(d, &b, 0x37, false);
+	CHECK(display_key_held(d, 0x7C) && display_key_held(d, 0x0C));
+	/* Even a new press uses the old mapping while right Windows is held. */
+	push_key(t, 0x300, false, 230);
+	push_key(t, 0x301, false, 231);
+	expect_key(d, &b, 0x37, true);
+	expect_key(d, &b, 0x7C, false);
+	CHECK(display_key_held(d, 0x37) && !display_key_held(d, 0x0C));
+	push_key(t, 0x301, false, 20);
+	push_key(t, 0x301, false, 230);
+	expect_key(d, &b, 0x0C, false);
+	expect_key(d, &b, 0x37, false);
+	push_key(t, 0x300, false, 230);
+	expect_key(d, &b, 0x7C, true);
+	display_swap_option_command(d, true);
+	push_focus_lost(t);
+	expect_key(d, &b, 0x7C, false);
+	push_key(t, 0x300, false, 230);
+	push_key(t, 0x301, false, 230);
+	expect_key(d, &b, 0x37, true);
+	expect_key(d, &b, 0x37, false);
+	/* Physical Ctrl+Alt releases the mouse even when Alt is guest Command. */
+	push_key(t, 0x300, false, 224);
+	push_key(t, 0x300, false, 227);
+	push_key(t, 0x300, false, 226);
+	push_key(t, 0x300, false, 230);
+	push_key(t, 0x301, false, 226);
+	push_key(t, 0x301, false, 230);
+	push_key(t, 0x301, false, 227);
+	push_key(t, 0x301, false, 224);
+	unsigned releases = 0;
+	bool done = false;
+	for (unsigned k = 0; !done && k < 100; k++) {
+		struct display_event ev;
+		display_wait(d, 10000000);
+		while (display_poll(d, &ev)) {
+			if (ev.type == DISPLAY_EVENT_RELEASE_MOUSE)
+				releases++;
+			if (ev.type == DISPLAY_EVENT_KEY && ev.adb_key == 0x3A && ev.down)
+				CHECK_EQ(releases, 0);
+			if (ev.type == DISPLAY_EVENT_KEY && ev.adb_key == 0x36 && !ev.down)
+				done = true;
+		}
+	}
+	CHECK(done && releases == 2);
+	display_swap_option_command(d, false);
+}
+
+#ifdef __HAIKU__
+/* Even without a focus change, the machine must see the clipboard before V. */
+static void paste_events(struct keys_test *t, struct display *d, bool swapped)
+{
+	struct display_event ev;
+	free(display_clipboard(d));
+	while (display_poll(d, &ev))
+		;
+	display_swap_option_command(d, swapped);
+	unsigned command = swapped ? 226 : 227;
+	push_key(t, 0x300, false, command);
+	push_key(t, 0x300, false, 25);
+	push_key(t, 0x301, false, 25);
+	push_key(t, 0x301, false, command);
+	bool refresh = false, paste = false, done = false;
+	for (unsigned k = 0; !done && k < 100; k++) {
+		display_wait(d, 10000000);
+		while (display_poll(d, &ev)) {
+			if (ev.type == DISPLAY_EVENT_CLIPBOARD)
+				refresh = true;
+			if (ev.type == DISPLAY_EVENT_KEY && ev.adb_key == 0x09 && ev.down)
+				paste = refresh;
+			if (ev.type == DISPLAY_EVENT_KEY && ev.adb_key == 0x37 && !ev.down)
+				done = true;
+		}
+	}
+	CHECK(done && paste);
+	display_swap_option_command(d, false);
+}
+#endif
+
 static int keys_body(void *arg)
 {
 	struct keys_test *t = arg;
@@ -363,6 +463,11 @@ static int keys_body(void *arg)
 	}
 	CHECK(!display_key_held(d, 0x08) && !display_key_held(NULL, 0x08));
 	modifier_events(t, d);
+	swapped_events(t, d);
+#ifdef __HAIKU__
+	paste_events(t, d, false);
+	paste_events(t, d, true);
+#endif
 	push_key(t, 0x300, false, 6);                           /* C down: ADB's 0x08 */
 	CHECK(settles(d, 0x08, true));
 	CHECK(!display_key_held(d, 0x09));                      /* (V isn't) */
