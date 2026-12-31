@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Blue: A blazing-fast, feature-rich Mac OS 7.1 - 9 &amp; Pippin runtime.</title>
-<meta name="description" content="Run classic Mac apps and games on macOS and Linux with Blue. Open old documents, print to PDF and play Mac and Bandai Pippin games with a modern controller.">
+<meta name="description" content="Run classic Mac apps and games on macOS, Linux and Haiku with Blue. Open old documents, print to PDF and play Mac and Bandai Pippin games with a modern controller.">
 <meta property="og:type" content="website">
 <meta property="og:url" content="__SITE__/">
 <meta property="og:title" content="Blue">
@@ -234,6 +234,7 @@
             <a class="button dl" href="https://github.com/__REPO__/releases/latest/download/Blue-aarch64.AppImage"><svg aria-hidden="true"><use href="#i-box"/></svg><span>Linux<small>ARM64</small></span></a>
           </div>
           <p class="fineprint">Requires macOS 11 or later, or Linux with glibc 2.35 or later. <a href="https://github.com/__REPO__/blob/main/docs/guide.md#download-and-install">Help opening Blue for the first time</a></p>
+          <p class="fineprint">Trying Blue on Haiku R1/beta6? Get the experimental <a href="https://github.com/__REPO__/releases/latest">x86-64 .hpkg</a> and follow the <a href="https://github.com/__REPO__/blob/main/docs/guide.md#haiku">Haiku installation guide</a>.</p>
 
           <h3>Mac OS 8.5 to 9.2.2</h3>
           <p>These versions give you the full set of guest tools, including 3D graphics and Pippin support. You don’t need a separate ROM file.</p>
@@ -333,7 +334,7 @@
               <div><strong>Devices and drivers</strong>Display, disks, sound, Ethernet and USB</div>
               <div><strong>Loader</strong>Mac OS ROM, system tables and device tree</div>
             </div>
-            <div class="platform">macOS or Linux · ARM64 or x86-64</div>
+            <div class="platform">macOS and Linux (ARM64 or x86-64) · Haiku (x86-64)</div>
           </figure>
           <p>Blue defaults to a <strong>G3 (750)</strong>. Choose <strong>G4 (7400, AltiVec)</strong> in <strong>Mac &amp; Startup</strong> to enable the G4’s vector unit (VMX). Both just-in-time compilers (JITs) translate all 162 classic AltiVec instructions, using NEON on ARM64 and AVX2 on x86-64.</p>
           <p>See <a href="https://github.com/__REPO__/blob/main/docs/architecture.md">the architecture</a> and <a href="https://github.com/__REPO__/blob/main/docs/jit.md#altivec">how the JITs handle AltiVec</a>.</p>
@@ -359,7 +360,7 @@
             </thead>
             <tbody>
               <tr><th scope="row">Mac OS</th><td>8.5 to 9.2.2 (stable), 7.1 to 8.1 (experimental Old World Mode)</td><td>7.5.3 to 9.0.4, depending on the ROM</td><td>Mac OS 9 and PowerPC versions of Mac OS X</td><td>Mac OS 9 inside Mac OS X</td></tr>
-              <tr><th scope="row">Runs on</th><td>macOS 11 or later, Linux</td><td>macOS, Linux, Windows</td><td>macOS, Linux, Windows</td><td>PowerPC Macs running Mac OS X 10.0 to 10.4</td></tr>
+              <tr><th scope="row">Runs on</th><td>macOS 11 or later, Linux, Haiku (experimental)</td><td>macOS, Linux, Windows</td><td>macOS, Linux, Windows</td><td>PowerPC Macs running Mac OS X 10.0 to 10.4</td></tr>
               <tr><th scope="row">How it works</th><td>Native kernel and PowerPC JIT</td><td>Patches a Mac ROM at startup</td><td>Emulates a whole Power Mac with OpenBIOS firmware</td><td>Runs PowerPC code on the Mac’s own processor</td></tr>
               <tr><th scope="row">What you need</th><td>CD or disk image, plus a ROM for Old World Mode and an enabler for System 7</td><td>CD or disk image and a compatible ROM file</td><td>Compatible CD or disk image</td><td>A Mac OS 9 System Folder</td></tr>
               <tr><th scope="row">Desktop</th><td>Window, full screen or seamless mode</td><td>Window or full screen</td><td>Window or full screen</td><td>Mac OS 9 windows alongside Mac OS X apps</td></tr>

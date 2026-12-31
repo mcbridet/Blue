@@ -19,11 +19,11 @@
   <a href="docs/guide.md#troubleshooting-and-faq">FAQ</a>
 </p>
 
-**Blue runs classic Mac apps and games on macOS and Linux.** If you have
+**Blue runs classic Mac apps and games on macOS, Linux and Haiku.** If you have
 a disk image of your old Mac, you can start it up in Blue and find your
 apps, documents and desktop pattern where you left them.
 
-You can keep the whole Mac in one window, go full screen, or use
+You can keep the whole Mac in one window or go full screen. On macOS and Linux, use
 [seamless mode](docs/guide.md#seamless-mode) to put classic Mac windows
 alongside your other apps.
 
@@ -58,10 +58,12 @@ alongside your other apps.
 |---|---|
 | macOS 11 or later | [Apple silicon](https://github.com/mcbridet/Blue/releases/latest/download/Blue-arm64.dmg) · [Intel](https://github.com/mcbridet/Blue/releases/latest/download/Blue-x86_64.dmg) |
 | Linux (glibc 2.35 or later) | [x86-64](https://github.com/mcbridet/Blue/releases/latest/download/Blue-x86_64.AppImage) · [ARM64](https://github.com/mcbridet/Blue/releases/latest/download/Blue-aarch64.AppImage) |
+| Haiku R1/beta6 (experimental) | [x86-64 `.hpkg`](https://github.com/mcbridet/Blue/releases/latest) |
 
 On a **Mac**, open the disk image and drag Blue to Applications. Blue isn't
 notarised, so you may need to [approve it the first time](docs/guide.md#macos).
 On **Linux**, [make the AppImage executable](docs/guide.md#linux) and open it.
+On **Haiku**, [install the package](docs/guide.md#haiku) and open Blue from Deskbar.
 
 ## Quick start
 
@@ -164,7 +166,7 @@ runs it the same way it runs a PowerPC app.
              Host calls from Blue’s drivers and guest tools
                                ↕
         Blue’s native kernel, iMac devices, drivers and loader
-                 macOS or Linux · ARM64 or x86-64
+          macOS and Linux (ARM64 or x86-64) · Haiku (x86-64)
 ```
 
 Blue defaults to a **G3 (750)**. Choose **G4 (7400, AltiVec)** in
@@ -179,7 +181,7 @@ See [the architecture](docs/architecture.md) and [how the JITs handle AltiVec](d
 | Feature | Blue | SheepShaver | QEMU (Power Mac) | Apple’s Classic |
 |---|---|---|---|---|
 | Mac OS | 8.5 to 9.2.2 (stable), 7.1 to 8.1 (experimental Old World Mode) | 7.5.3 to 9.0.4, depending on the ROM | Mac OS 9 and PowerPC versions of Mac OS X | Mac OS 9 inside Mac OS X |
-| Runs on | macOS 11 or later, Linux | macOS, Linux, Windows | macOS, Linux, Windows | PowerPC Macs running Mac OS X 10.0 to 10.4 |
+| Runs on | macOS 11 or later, Linux, Haiku (experimental) | macOS, Linux, Windows | macOS, Linux, Windows | PowerPC Macs running Mac OS X 10.0 to 10.4 |
 | How it works | Native kernel and PowerPC JIT | Patches a Mac ROM at startup | Emulates a whole Power Mac with OpenBIOS firmware | Runs PowerPC code on the Mac’s own processor |
 | What you need | CD or disk image, plus a ROM for Old World Mode and an enabler for System 7 | CD or disk image and a compatible ROM file | Compatible CD or disk image | A Mac OS 9 System Folder |
 | Desktop | Window, full screen or seamless mode | Window or full screen | Window or full screen | Mac OS 9 windows alongside Mac OS X apps |

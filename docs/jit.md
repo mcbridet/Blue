@@ -7,7 +7,8 @@ hosts, and what has been measured; the interpreter is in
 
 ## Overview
 
-Blue has a JIT to AArch64 and x86-64, on Linux and macOS (`src/jit.c`, the
+Blue has a JIT to AArch64 and x86-64 on Linux and macOS, and to x86-64
+on Haiku (`src/jit.c`, the
 runtime both share; `src/jit_a64.c` and `src/a64.h`, `src/jit_x86.c` and
 `src/x86.h`, the translators; `--interp` turns it off). What follows is
 the AArch64 JIT; the x86-64 one works the same way, with differences
@@ -136,6 +137,9 @@ page boundaries and charge the full PowerPC instruction count for each
 iteration. The interpreter handles partial iterations and faults.
 
 ## Memory ("fastmem")
+
+Haiku uses explicit access checks. The second mapping below is available
+on Linux and macOS when **Fast Memory** is enabled.
 
 Guest memory is mapped a second time (a memfd on
 Linux, `mach_vm_remap()` on macOS) for generated code with host page

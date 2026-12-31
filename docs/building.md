@@ -9,7 +9,8 @@ releases carry. To install a release instead, see the
 Ready-made builds are at https://github.com/mcbridet/Blue/releases:
 `Blue-arm64.dmg` and `Blue-x86_64.dmg` (macOS 11 or later, on Apple
 silicon and Intel), `Blue-x86_64.AppImage` and `Blue-aarch64.AppImage` (Linux with glibc 2.35
-or later: Ubuntu 22.04, Debian 12, Fedora 36 and since), with `SHA256SUMS`
+or later: Ubuntu 22.04, Debian 12, Fedora 36 and since), and an experimental
+`blue-<version>-1-x86_64.hpkg` for Haiku, with `SHA256SUMS`
 (see [Installing](#installing), below). To build it yourself:
 
 ```
@@ -61,9 +62,9 @@ For a local package, run `make hpkg` on Haiku. The resulting
 `build/blue-<version>-1-x86_64.hpkg` includes a Deskbar entry, the `blue`
 command and licence files. It contains no Mac OS images or ROMs.
 
-The [Haiku workflow](../.github/workflows/haiku.yml) runs on pushes to
-`feat/haiku`. Manual dispatch also requires selecting `feat/haiku`; GitHub
-only enables dispatch once the workflow exists on the default branch.
+The [Haiku workflow](../.github/workflows/haiku.yml) runs as part of CI on
+`main`, pull requests and release tags. It can also run independently on
+`feat/haiku` or by manual dispatch.
 The Ubuntu runner starts a disposable Haiku R1/beta6 x86-64 VM with
 [Cross Platform Actions](https://github.com/cross-platform-actions/action).
 Building natively lets `make hpkg` use Haiku's icon, version, MIME and
@@ -72,7 +73,8 @@ package tools and lets `make test` run against the same build.
 `tools/ci-haiku.sh` checks the package metadata (including `mcbridet` as
 both vendor and packager), extracts the package, checks links and notices,
 and runs the packaged command with `--version`. The workflow uploads the
-`.hpkg` as the `Blue-haiku-x86_64` run artifact. It publishes no release.
+`.hpkg` as the `Blue-haiku-x86_64` run artifact. The release job in the
+parent workflow includes it in the release and `SHA256SUMS`.
 The actions are pinned, but the build relies on the VM image download and
 live Haiku package repositories. CI doesn't exercise the desktop UI or boot
 Mac OS.
@@ -167,10 +169,10 @@ the exact sources of the libraries its package carries (an artifact,
 `Blue-third-party-sources.tar.gz` on every run (see
 [Their exact sources](#their-exact-sources)). Pushing a `v*` tag
 publishes the two disk images, `Blue-x86_64.AppImage`,
-`Blue-aarch64.AppImage`, `Blue-third-party-sources.tar.gz` and
+`Blue-aarch64.AppImage`, `blue-<version>-1-x86_64.hpkg`, `Blue-third-party-sources.tar.gz` and
 `SHA256SUMS` (the sums of them all) as a GitHub release, once the tag
 is `src/version.h`'s version (`v2026.11.1` for `2026.11.1`: year, month,
-then the release within the month): the names have no
+then the release within the month). Except for the Haiku package, the names have no
 version in them, so `releases/latest/download/Blue-arm64.dmg` and the like
 are always the newest.
 

@@ -1,6 +1,7 @@
 name: Haiku
 
 on:
+  workflow_call:
   push:
     branches: [feat/haiku]
   workflow_dispatch:
@@ -8,13 +9,8 @@ on:
 permissions:
   contents: read
 
-concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
-
 jobs:
   hpkg:
-    if: github.ref == 'refs/heads/feat/haiku'
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:

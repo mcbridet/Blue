@@ -9,7 +9,7 @@ way to work on macOS and Linux.
 | Feature | Blue | SheepShaver | QEMU (Power Mac) | Apple’s Classic |
 |---|---|---|---|---|
 | Mac OS | 8.5 to 9.2.2 (stable), 7.1 to 8.1 (experimental Old World Mode) | 7.5.3 to 9.0.4, depending on the ROM | Mac OS 9 and PowerPC versions of Mac OS X | Mac OS 9 inside Mac OS X |
-| Runs on | macOS 11 or later, Linux | macOS, Linux, Windows | macOS, Linux, Windows | PowerPC Macs running Mac OS X 10.0 to 10.4 |
+| Runs on | macOS 11 or later, Linux, Haiku (experimental) | macOS, Linux, Windows | macOS, Linux, Windows | PowerPC Macs running Mac OS X 10.0 to 10.4 |
 | How it works | Native kernel and PowerPC JIT | Patches a Mac ROM at startup | Emulates a whole Power Mac with OpenBIOS firmware | Runs PowerPC code on the Mac’s own processor |
 | What you need | CD or disk image, plus a ROM for Old World Mode and an enabler for System 7 | CD or disk image and a compatible ROM file | Compatible CD or disk image | A Mac OS 9 System Folder |
 | Desktop | Window, full screen or seamless mode | Window or full screen | Window or full screen | Mac OS 9 windows alongside Mac OS X apps |

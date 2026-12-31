@@ -15,6 +15,9 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  haiku:
+    uses: ./.github/workflows/haiku.yml
+
   build:
     name: ${{ matrix.target }}
     runs-on: ${{ matrix.runner }}
@@ -244,7 +247,7 @@ jobs:
 
   release:
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [build, version, sources]
+    needs: [build, haiku, version, sources]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -253,14 +256,14 @@ jobs:
         with:
           sparse-checkout: docs/releases
           persist-credentials: false
-      # (the disk images, the AppImages and Blue-third-party-sources.tar.gz)
+      # Disk images, AppImages, the Haiku package and third-party sources.
       - uses: actions/download-artifact@v8
         with:
           pattern: Blue*
           path: dist
           merge-multiple: true
 
-      # (unversioned names, so that releases/latest/download/<name> links keep working)
+      # Keep the native versioned filename for Haiku's package manager.
       - name: Publish release
         working-directory: dist
         env:
@@ -270,7 +273,7 @@ jobs:
         run: |
           ls -la
           set -- Blue-arm64.dmg Blue-x86_64.dmg Blue-x86_64.AppImage Blue-aarch64.AppImage \
-            Blue-third-party-sources.tar.gz
+            "blue-${TAG#v}-1-x86_64.hpkg" Blue-third-party-sources.tar.gz
           sha256sum "$@" > SHA256SUMS
           cat SHA256SUMS
           if gh release view "$TAG" > /dev/null 2>&1; then

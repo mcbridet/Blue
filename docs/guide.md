@@ -19,6 +19,7 @@ detail, running Blue from a terminal and using the Mac once it starts.
 | macOS, Intel | [Blue-x86_64.dmg](https://github.com/mcbridet/Blue/releases/latest/download/Blue-x86_64.dmg) |
 | Linux x86-64 | [Blue-x86_64.AppImage](https://github.com/mcbridet/Blue/releases/latest/download/Blue-x86_64.AppImage) |
 | Linux AArch64 | [Blue-aarch64.AppImage](https://github.com/mcbridet/Blue/releases/latest/download/Blue-aarch64.AppImage) |
+| Haiku x86-64 (experimental) | [Latest `.hpkg`](https://github.com/mcbridet/Blue/releases/latest) |
 
 Each [release](https://github.com/mcbridet/Blue/releases) also has a
 `SHA256SUMS` file with the downloads' checksums, the source code it was
@@ -70,6 +71,18 @@ time. Or unpack it once with `--appimage-extract` and run
 AppImageLauncher and Gear Lever, can add Blue to your desktop's
 applications.
 
+### Haiku
+
+On Haiku R1/beta6 x86-64, download the `.hpkg` from the release assets.
+In Terminal, change to the download folder and run `pkgman install ./blue-2026.12.11-1-x86_64.hpkg`,
+using the version you downloaded. Open Blue from Deskbar → Applications
+or run `blue launch`. The package uses Haiku's SDL2 and libslirp packages.
+
+Haiku uses a software display. Seamless mode, Fast Memory and ARM64 Loop
+Optimisation are unavailable. Audio input depends on SDL2 capture support.
+On BFS, allow about 256 MB of extra space for shared-folder writes.
+See the [Haiku build notes](building.md#haiku-x86-64-experimental) for details.
+
 ### From source
 
 You can also build Blue yourself: see
@@ -77,7 +90,7 @@ You can also build Blue yourself: see
 
 ### Opening Blue from the desktop
 
-If you double-click Blue.app or an AppImage, Blue opens its launcher: a
+When you open Blue.app, an AppImage or Blue from Deskbar, Blue opens its launcher: a
 window for choosing the Mac to start. (`blue launch` opens it from a
 terminal.) Choose a Mac at the top right, then select a category on the
 left. You can also use the arrow keys to change categories and Tab to
@@ -107,7 +120,7 @@ reach the controls.
   change where the Mac keeps its settings (NVRAM). For earlier systems,
   see [Old World Mode](#old-world-mode).
   **CPU Throttle** sets the speed of 68k and PowerPC apps after Finder
-  starts. Five more options default to on for each Mac.
+  starts. Five more options default to on where supported.
   Changes take effect at the next start:
   - **Fast Start** shortens startup waits until the Finder is ready.
   - **Idle Sleep** saves host CPU time and battery power while Mac OS is idle.
@@ -323,8 +336,9 @@ Blue keeps its own settings in a settings file: your [game controllers'
 mappings](#game-controllers), whether sound input is on and whether the right
 mouse button is a Control-click (what you choose in its menu), and the machine you start (see [Starting the same machine
 each time](#starting-the-same-machine-each-time), below). It's in
-`~/Library/Application Support/Blue/settings.ini` on macOS, and
-`~/.config/blue/settings.ini` on Linux (or in `$XDG_CONFIG_HOME/blue/`).
+`~/Library/Application Support/Blue/settings.ini` on macOS,
+`~/.config/blue/settings.ini` on Linux (or in `$XDG_CONFIG_HOME/blue/`),
+and `~/config/settings/Blue/settings.ini` on Haiku.
 It's plain text, `name = value` lines under a `[section]`, which you can
 read and edit (with Blue closed): `[controller]` has the mapping for all
 controllers, a line for each button, stick and trigger (`a = Return`,
@@ -1943,7 +1957,7 @@ right again after a minute or two of the Mac resting. While Blue's menu is open,
 ## Building from source
 
 Blue builds with a C11 and C++17 compiler (Clang or GCC) and `make`, on
-macOS and Linux:
+macOS, Linux and [Haiku](building.md#haiku-x86-64-experimental):
 
 ```sh
 git clone https://github.com/mcbridet/Blue

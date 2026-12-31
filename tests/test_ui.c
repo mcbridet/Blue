@@ -395,7 +395,11 @@ static void test_launcher_window(struct scene *c)
 	CHECK(DID(click_launcher(c, &s, 180, 375), UI_LAUNCH_SWITCH, UI_SWITCH_JIT, 1));
 	l.on[UI_SWITCH_JIT] = true;
 	scene_draw(c, &s, 3);
+#ifdef __HAIKU__
+	CHECK(click_launcher(c, &s, 375, 375).action == UI_NONE);
+#else
 	CHECK(DID(click_launcher(c, &s, 375, 375), UI_LAUNCH_SWITCH, UI_SWITCH_FAST_MEMORY, 0));
+#endif
 #if defined(__aarch64__) && (defined(__APPLE__) || defined(__linux__))
 	CHECK(DID(click_launcher(c, &s, 550, 375), UI_LAUNCH_SWITCH, UI_SWITCH_LOOP_OPTIMISATION, 0));
 #else

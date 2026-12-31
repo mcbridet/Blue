@@ -2833,7 +2833,15 @@ static void launch_startup(struct ui *u, const struct ui_launcher *l)
 	ImGui::SameLine(second);
 	const bool jit = l->on[UI_SWITCH_JIT];
 	ImGui::BeginDisabled(!jit);
+#ifdef __HAIKU__
+	ImGui::BeginDisabled();
+	bool no_fast_memory = false;
+	checkbox("Fast Memory", &no_fast_memory);
+	ImGui::EndDisabled();
+	tip("Haiku checks each memory access directly.");
+#else
 	launch_switch(u, l, UI_SWITCH_FAST_MEMORY, "Fast Memory", jit ? "Use host memory protection for faster PowerPC loads and stores." : "Requires JIT Compilation.");
+#endif
 	ImGui::SameLine(0, gap);
 #if defined(__aarch64__) && (defined(__APPLE__) || defined(__linux__))
 	launch_switch(u, l, UI_SWITCH_LOOP_OPTIMISATION, "Loop Optimisation", jit ? "Speed up table scans and byte copies in apps like StuffIt Expander." : "Requires JIT Compilation.");

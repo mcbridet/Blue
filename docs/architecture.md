@@ -27,7 +27,7 @@ interface natively:
 PPC apps, Toolbox, drivers    → Blue's user-mode PowerPC JIT and interpreter
 ══════ NanoKernel interface: kernel calls (twi, sc), exceptions, interrupts ══════
 Native kernel + an iMac's devices + drivers + loader   ← Blue, portable C
-macOS and Linux hosts, AArch64 and x86-64
+macOS and Linux (AArch64 or x86-64), Haiku (x86-64)
 ```
 
 ## What Blue targets

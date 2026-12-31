@@ -61,7 +61,8 @@ src/      be.h, lzss.c, rom.c + parcels.c, mem.c (flat 4 GB guest space, its pag
           seamless.c + seamless_host.h + seamless_mac.m + seamless_linux.c
           (seamless mode: guest window/menu mask and host cutouts),
           display.c (SDL2
-          window, on the main thread, and what the Mac hands it), density.c (displays'
+          window, on the main thread, and what the Mac hands it), window_haiku.cpp
+          (Haiku window resizing and clipboard), density.c (displays'
           pixels per inch, for its scale), ui.cpp (its menu and prompts, with Dear ImGui),
           browser.c (Blue's own file browser: its model; ui.cpp draws it), chooser.c, chooser_mac.m
           (the host's file chooser, kept for BLUE_CHOOSER=host),
@@ -81,7 +82,8 @@ tools/    qemu-ref/ reference-boot scripts, pef.py (PEF inspector),
           icons.py (the icons, from art/), fonts.py (the window's font,
           from third_party/fonts/), package-macos.sh (Blue.app and its
           disk image), macos-deps.sh (its libraries, from their sources),
-          package-linux.sh (the AppImage), third-party-sources.sh
+          package-linux.sh (the AppImage), package-haiku.sh and haiku-icon.cpp
+          (the Haiku package), ci-haiku.sh (native package tests), third-party-sources.sh
           (Blue-third-party-sources.tar.gz: the packages' libraries'
           sources, in one archive), jit-timing.sh (the JIT's speed
           here, into a log), check-links.py (the docs' links)
