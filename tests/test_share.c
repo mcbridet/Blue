@@ -14,6 +14,9 @@
 #include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
+#ifdef __HAIKU__
+#include <fs_info.h>
+#endif
 #ifdef __APPLE__
 #include <sys/attr.h>
 #include <sys/xattr.h>
@@ -435,6 +438,16 @@ static void test_big_files(void)
 		CHECK(!"temp_dir");
 		return;
 	}
+#ifdef __HAIKU__
+	/* BFS allocates holes. Leave room for both 2 GiB files, the volume
+	 * overlay and the rest of the running system on small VM images. */
+	fs_info info;
+	if (fs_stat_dev(dev_for_path(dir), &info) == 0 && (uint64_t)info.free_blocks * info.block_size < (7ull << 30)) {
+		printf("share: sparse-file boundary test needs 7 GiB free on BFS; skipping this case\n");
+		remove_tree(dir);
+		return;
+	}
+#endif
 	snprintf(path, sizeof path, "%s/big", dir);
 	int fd = open(path, O_WRONLY | O_CREAT, 0644);
 	CHECK(fd >= 0 && pwrite(fd, "END!", 4, HFS_MAX_FORK - 4) == 4);
