@@ -61,6 +61,22 @@ For a local package, run `make hpkg` on Haiku. The resulting
 `build/blue-<version>-1-x86_64.hpkg` includes a Deskbar entry, the `blue`
 command and licence files. It contains no Mac OS images or ROMs.
 
+The [Haiku workflow](../.github/workflows/haiku.yml) runs on pushes to
+`feat/haiku`. Manual dispatch also requires selecting `feat/haiku`; GitHub
+only enables dispatch once the workflow exists on the default branch.
+The Ubuntu runner starts a disposable Haiku R1/beta6 x86-64 VM with
+[Cross Platform Actions](https://github.com/cross-platform-actions/action).
+Building natively lets `make hpkg` use Haiku's icon, version, MIME and
+package tools and lets `make test` run against the same build.
+
+`tools/ci-haiku.sh` checks the package metadata (including `mcbridet` as
+both vendor and packager), extracts the package, checks links and notices,
+and runs the packaged command with `--version`. The workflow uploads the
+`.hpkg` as the `Blue-haiku-x86_64` run artifact. It publishes no release.
+The actions are pinned, but the build relies on the VM image download and
+live Haiku package repositories. CI doesn't exercise the desktop UI or boot
+Mac OS.
+
 The headless test below uses a read-only Mac OS 9.2.2 startup CD image.
 Substitute its path and run from the source directory:
 

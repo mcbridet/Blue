@@ -10,6 +10,8 @@
 #include <unistd.h>
 #ifdef __APPLE__
 #include <mach-o/dyld.h>
+#elif defined(__HAIKU__)
+#include <image.h>
 #endif
 
 #ifdef __APPLE__
@@ -52,12 +54,21 @@ static const struct hostlib_names libs[HOSTLIBS] = {
 
 bool hostlib_executable(char *out, size_t size)
 {
-	char path[PATH_MAX];
 #ifdef __APPLE__
+	char path[PATH_MAX];
 	uint32_t n = sizeof path;
 	if (_NSGetExecutablePath(path, &n) != 0)
 		return false;
+#elif defined(__HAIKU__)
+	int32 cookie = 0;
+	image_info info;
+	do {
+		if (get_next_image_info(B_CURRENT_TEAM, &cookie, &info) != B_OK)
+			return false;
+	} while (info.type != B_APP_IMAGE);
+	const char *path = info.name;
 #else
+	char path[PATH_MAX];
 	ssize_t n = readlink("/proc/self/exe", path, sizeof path - 1);
 	if (n <= 0)
 		return false;

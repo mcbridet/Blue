@@ -421,20 +421,24 @@ static void report(const struct side *a, const struct side *b, enum ppc_exit ea,
 		fprintf(stderr, "  %08x: %08x\n", CODE + 4 * k, code[k]);
 }
 
-/* Unless turned off, fastmem must have been on, and faulted (on watched pages too) */
+/* Where supported and enabled, fastmem must have faulted (on watched pages too) */
 static void check_fastmem(const struct jit *j)
 {
-	const char *mode = getenv("BLUE_JIT_FASTMEM");
 	char *text = NULL;
 	size_t size = 0;
 	FILE *f = open_memstream(&text, &size);
 	jit_print_stats(j, f);
 	fclose(f);
 	const char *line = strstr(text, "fastmem: ");
+#ifdef __HAIKU__
+	CHECK(line == NULL);            /* no second mapping of guest memory */
+#else
+	const char *mode = getenv("BLUE_JIT_FASTMEM");
 	if (mode && !strcmp(mode, "0"))
 		CHECK(line == NULL);
 	else
 		CHECK(line && strtoul(line + 9, NULL, 10) > 0 && strstr(line, "writes to watched pages seen"));
+#endif
 	free(text);
 }
 
