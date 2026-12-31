@@ -47,6 +47,23 @@ time: from the intro, Tab and `open DM-Tempest` (its console) start a
 practice match, and `clock 300` makes it fast enough to play (see
 [findings.md](findings.md), "Unreal Tournament's needs").
 
+## AltiVec Fractal Carbon
+
+Select **G4 (7400, AltiVec)** in **Mac & Startup** before launching the app. Its
+File menu shows **Turn AltiVec Code Off (detected)** when it is using
+AltiVec. Switching it off or on redraws the same fractal.
+
+On an Apple M5 with Mac OS 9.1, 64 MB of guest RAM and an 800 × 600
+desktop, one real-time run timed the redraw at 41.7 seconds with AltiVec
+off and 7.0 seconds with it on. Both redraws started after Fast Start
+ended. Timing the initial draw during Fast Start includes accelerated
+guest time. The result depends on the view and iteration limit.
+
+The inner loop makes heavy use of `vmaddfp`, `vnmsubfp`, `vsubfp` and
+`vcmpgtfp`. In instruction-time tests, the ARM64 JIT's native vector
+path produced identical intermediate and final images to the build
+that called the interpreter for those operations.
+
 ## MacBench
 
 ZD MacBench 5.0 runs (tested from a shared folder, on an installed 8.5):

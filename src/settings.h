@@ -18,8 +18,8 @@
  * doesn't know are kept as they are when it writes the file.
  *
  * The machine a run starts is here too, for what `blue boot` has options
- * for (struct settings_machine): [machine] (name; ram, in MB; rom; old-world;
- * enabler; nvram; gpu; slow-68k; 68k-mhz),
+ * for (struct settings_machine): [machine] (name; cpu; ram, in MB; rom; old-world;
+ * enabler; nvram; gpu; cpu-throttle; fast-start; idle-sleep; jit; fast-memory; loop-optimisation),
  * [drives] (disk, cdrom and floppy images, one to a line, in order, boot-floppy and
  * share, a folder), [display] (scale, integer-scale, status-bar, seamless),
  * [network] (net, modem, modem-phonebook, modem-listen, and a forward line for
@@ -94,13 +94,17 @@ struct settings_usb {
 struct settings_machine {
 	char name[SETTINGS_NAME];       /* what it's called ("": "Mac": see settings_machine_label()) */
 	unsigned ram_mb;
-	unsigned mhz_68k;               /* 0: unspecified, defaults to 8 */
+	int8_t g4;                      /* -1: unspecified, 0: G3, 1: G4 */
+	unsigned throttle_mhz;          /* 0: unlimited */
+	int8_t legacy_slow, legacy_mhz; /* only while reading pre-throttle settings */
+	bool throttle_seen;             /* an explicit cpu-throttle overrides those keys */
 	char rom[SETTINGS_PATH];
 	char enabler[SETTINGS_PATH];
 	char nvram[SETTINGS_PATH];
 	char share[SETTINGS_PATH];
 	char phonebook[SETTINGS_PATH];
-	int8_t gpu, net, modem, sound, status_bar, integer_scale, seamless, old_world, slow_68k;
+	int8_t gpu, net, modem, sound, status_bar, integer_scale, seamless, old_world;
+	int8_t fast_start, idle_sleep, jit, fast_memory, loop_optimisation;
 	int8_t scale;
 	unsigned drives;
 	struct settings_drive drive[SETTINGS_DRIVES];

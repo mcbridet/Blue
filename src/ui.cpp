@@ -916,28 +916,32 @@ static void beside_buttons(void)
 
 #define ELLIPSIS "\xE2\x80\xA6"
 #define MENU_BUTTON 144.0f
-#define SLOW_68K_LABEL "Slow 68k instructions"
-
-static int clock_68k(bool enabled, unsigned mhz)
+static int cpu_throttle(unsigned mhz, const char *why, float label_width = 0)
 {
-	static const char *const names[] = { "SE / 8MHz", "II / 16MHz", "IIfx / 40MHz" };
-	static const int rates[] = { 8, 16, 40 };
-	int selected = mhz == 40 ? 2 : mhz == 16 ? 1 : 0;
-	ImGui::SameLine(0, 16);
-	ImGui::BeginDisabled(!enabled);
+	const char *names[CPU_PRESETS];
+	for (int k = 0; k < CPU_PRESETS; k++)
+		names[k] = cpu_presets[k].label;
+	int selected = cpu_preset_index(mhz);
 	ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(6, 3));
+	ImGui::AlignTextToFramePadding();
+	const float x = ImGui::GetCursorPosX();
+	ImGui::TextUnformatted("CPU Throttle:");
+	ImGui::SameLine(label_width ? x + label_width : 0, 12);
+	const float spacing = ImGui::GetStyle().ItemSpacing.y;
+	ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(8, 6));
 	ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 0);
 	ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, 1);
 	ImGui::PushStyleColor(ImGuiCol_FrameBg, WHITE);
 	ImGui::PushStyleColor(ImGuiCol_Button, PLATINUM);
 	ImGui::PushStyleColor(ImGuiCol_Header, ACCENT_LIGHT);
 	ImGui::PushStyleColor(ImGuiCol_HeaderHovered, ACCENT_LIGHT);
-	ImGui::SetNextItemWidth(136);
-	bool changed = ImGui::Combo("##68k-clock", &selected, names, 3);
+	ImGui::SetNextItemWidth(289);
+	bool changed = ImGui::Combo("##cpu-throttle", &selected, names, CPU_PRESETS, 10);
+	ImGui::SetCursorPosY(ImGui::GetCursorPosY() + spacing - ImGui::GetStyle().ItemSpacing.y);
 	ImGui::PopStyleColor(4);
-	ImGui::PopStyleVar(3);
-	ImGui::EndDisabled();
-	return changed ? rates[selected] : 0;
+	ImGui::PopStyleVar(4);
+	tip(why);
+	return changed ? selected : -1;
 }
 #define MENU_WIDTH (3 * MENU_BUTTON + 16)
 
@@ -1172,13 +1176,9 @@ static enum ui_action menu(struct ui *u, const struct ui_state *s, const struct 
 	if (scale != UI_NONE)
 		action = scale;
 	if (s->settings) {
-		bool slow = s->slow_68k;
-		if (checkbox(SLOW_68K_LABEL, &slow))
-			action = UI_SLOW_68K;
-		tip("Approximate speeds for older games until restart. Finder and native PowerPC code stay at full speed.");
-		int rate = clock_68k(slow, s->mhz_68k);
-		if (rate)
-			action = rate == 8 ? UI_68K_SE : rate == 16 ? UI_68K_II : UI_68K_IIFX;
+		int preset = cpu_throttle(s->throttle_mhz, "Approximate speed for 68k and PowerPC apps until restart.");
+		if (preset >= 0)
+			action = (enum ui_action)(UI_THROTTLE + preset);
 	}
 	if (!s->settings) {         /* runs without a settings model still have the live switches */
 		bool bar = s->status_bar > 0;
@@ -1918,7 +1918,8 @@ static void launch_drives(struct ui *u, const struct ui_launcher *l)
 }
 
 /* A label and a row of radio buttons after it, `on` the one chosen (-1: none): the number clicked, or -1 */
-static int launch_radios(const char *label, const char *const *names, unsigned count, int on, float label_width)
+static int launch_radios(const char *label, const char *const *names, unsigned count, int on, float label_width,
+			 float gap = 14)
 {
 	int chosen = -1;
 	const float y = ImGui::GetCursorPosY(), x0 = ImGui::GetCursorPosX();
@@ -1930,7 +1931,7 @@ static int launch_radios(const char *label, const char *const *names, unsigned c
 		if (!k)
 			ImGui::SetCursorPos(ImVec2(x0 + label_width, y));
 		else
-			ImGui::SameLine(0, 14);
+			ImGui::SameLine(0, gap);
 		ImGui::SetCursorPosY(y);
 		if (radio(id, names[k], on == (int)k))
 			chosen = (int)k;
@@ -2410,7 +2411,7 @@ static void launch_file(struct ui *u, const struct ui_launcher *l, unsigned k)
 		"Use the original MacBinary (.bin) file. Leave blank if the System Folder already has the enabler.",
 	};
 	const bool compact = l->on[UI_SWITCH_OLD_WORLD] && k != UI_FILE_PHONEBOOK;
-	const char *label = compact && k == UI_FILE_ROM ? "Startup ROM (required)" : names[k];
+	const char *label = compact && k == UI_FILE_ROM ? "Startup ROM (patched 1.7.1)" : names[k];
 	if (strcmp(l->file[k], u->file_seen[k])) {      /* (the machine's changed: the field follows it) */
 		snprintf(u->file_seen[k], sizeof u->file_seen[k], "%s", l->file[k]);
 		snprintf(u->file_text[k], sizeof u->file_text[k], "%s", l->file[k]);
@@ -2424,11 +2425,12 @@ static void launch_file(struct ui *u, const struct ui_launcher *l, unsigned k)
 		                       "Patched 1.7.1 was tested with System 7.1.2, 7.5.3 and Mac OS 8.1." : help[k]);
 	ImGui::SameLine();
 	ImGui::SetCursorPosY(ImGui::GetCursorPosY() - (BUTTON_HEIGHT - ImGui::GetFontSize()) / 2);
-	ImGui::SetCursorPosX(ImGui::GetCursorPosX() + page_width() - choose - clear - 8 -
+	const float gap = k == UI_FILE_PHONEBOOK ? 8 : 16;
+	ImGui::SetCursorPosX(ImGui::GetCursorPosX() + page_width() - choose - clear - gap -
 			     ImGui::CalcTextSize(label).x - ImGui::GetStyle().ItemSpacing.x);
 	if (button("Choose" ELLIPSIS, choose))
 		launch(u, UI_LAUNCH_CHOOSE_FILE, (int)k);
-	ImGui::SameLine();
+	ImGui::SameLine(0, gap);
 	ImGui::SetCursorPosY(y);
 	ImGui::BeginDisabled(!l->file[k][0] && !u->file_text[k][0]);
 	if (button("Clear", clear)) {
@@ -2442,9 +2444,7 @@ static void launch_file(struct ui *u, const struct ui_launcher *l, unsigned k)
 		launch(u, UI_LAUNCH_SET_FILE, (int)k, 0, u->file_text[k]);
 	if (l->file_missing[k])
 		ImGui::PopStyleColor();
-	if (compact && k == UI_FILE_ROM)
-		ImGui::TextDisabled("iMac G3: use patched Mac OS ROM 1.7.1.");
-	else if (compact && k == UI_FILE_ENABLER)
+	if (compact && k == UI_FILE_ENABLER)
 		ImGui::TextDisabled("%s", l->enabler_hint);
 	else if (!compact)
 		ImGui::TextDisabled("%s", l->file_missing[k] ? "It isn't there: choose another, or clear it." : help[k]);
@@ -2797,41 +2797,75 @@ static void launch_startup(struct ui *u, const struct ui_launcher *l)
 		if (launch_rams[k] == l->ram_mb)
 			ram_on = (int)k;
 	}
-	int chosen = launch_radios("Memory (MB):", ram_names, rams, ram_on, 108);
+	/* Share the first control column and spread the choices across the available width. */
+	const float width = page_width(), label = width >= 440 ? 120 : 100;
+	float free_width = width - label;
+	for (unsigned k = 0; k < rams; k++)
+		free_width -= BOX + 6 + ImGui::CalcTextSize(ram_names[k]).x;
+	ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(8, 6));
+	int chosen = launch_radios("Memory (MB):", ram_names, rams, ram_on, label, floorf(free_width / (rams - 1)));
 	if (chosen >= 0)
 		launch(u, UI_LAUNCH_RAM, 0, (int)launch_rams[chosen]);
 	if (ram_on < 0)
 		ImGui::TextDisabled("(%u MB, as it was set)", l->ram_mb);
-	ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(8, 0));
+	static const char *const processors[] = { "G3 (750)", "G4 (7400, AltiVec)" };
+	chosen = launch_radios("Processor:", processors, 2, l->on[UI_SWITCH_G4], label, 40);
+	if (chosen >= 0)
+		launch(u, UI_LAUNCH_SWITCH, UI_SWITCH_G4, chosen);
+	separator();
 	launch_switch(u, l, UI_SWITCH_NVRAM, "Keep Mac OS's settings between runs",
 		      "Remember the startup disk, time zone, volume and other NVRAM settings");
 	launch_switch(u, l, UI_SWITCH_SKIP_LAUNCHER, "Start this Mac as Blue opens",
 		      "Skip the launcher. Use F12 to open Settings while the Mac is running");
-	launch_switch(u, l, UI_SWITCH_SLOW_68K, SLOW_68K_LABEL,
-		      "Approximate speeds for older games after startup. F12 overrides this until the next restart.");
-	int rate = clock_68k(l->on[UI_SWITCH_SLOW_68K], l->mhz_68k);
-	if (rate)
-		launch(u, UI_LAUNCH_68K_MHZ, 0, rate);
 	launch_switch(u, l, UI_SWITCH_OLD_WORLD, "Old World Mode (System 7.1 - 8.1)",
 		      "Experimental. Use patched Mac OS ROM 1.7.1 for System 7 or retail Mac OS 8.1. System 7 also needs System Enabler 356.");
-	ImGui::PopStyleVar();
+	separator();
+	int preset = cpu_throttle(l->throttle_mhz, "Approximate speed for 68k and PowerPC apps after startup. F12 overrides it until restart.", label);
+	if (preset >= 0)
+		launch(u, UI_LAUNCH_THROTTLE, 0, (int)cpu_presets[preset].mhz);
+	const float gap = floorf((width - 3 * (BOX + 7) - ImGui::CalcTextSize("JIT Compilation").x -
+		ImGui::CalcTextSize("Fast Memory").x - ImGui::CalcTextSize("Loop Optimisation").x) / 2);
+	const float second = ImGui::GetCursorPosX() + BOX + 7 + ImGui::CalcTextSize("JIT Compilation").x + gap;
+	launch_switch(u, l, UI_SWITCH_FAST_START, "Fast Start", "Shorten startup waits until the Finder is ready.");
+	ImGui::SameLine(second);
+	launch_switch(u, l, UI_SWITCH_IDLE_SLEEP, "Idle Sleep", "Reduce host CPU use while Mac OS is idle.");
+	launch_switch(u, l, UI_SWITCH_JIT, "JIT Compilation", "Translate PowerPC code for faster execution. Turn off to troubleshoot with the slower interpreter.");
+	ImGui::SameLine(second);
+	const bool jit = l->on[UI_SWITCH_JIT];
+	ImGui::BeginDisabled(!jit);
+	launch_switch(u, l, UI_SWITCH_FAST_MEMORY, "Fast Memory", jit ? "Use host memory protection for faster PowerPC loads and stores." : "Requires JIT Compilation.");
+	ImGui::SameLine(0, gap);
+#if defined(__aarch64__) && (defined(__APPLE__) || defined(__linux__))
+	launch_switch(u, l, UI_SWITCH_LOOP_OPTIMISATION, "Loop Optimisation", jit ? "Speed up table scans and byte copies in apps like StuffIt Expander." : "Requires JIT Compilation.");
+#else
+	ImGui::BeginDisabled();
+	bool unavailable = false;
+	checkbox("Loop Optimisation", &unavailable);
+	ImGui::EndDisabled();
+	tip("Requires an ARM64 host with Blue's PowerPC JIT.");
+#endif
+	ImGui::EndDisabled();
 	separator();
 	const bool old_world = l->on[UI_SWITCH_OLD_WORLD];
+	const bool was_open = u->advanced;
 	if (!old_world) {
 		if (l->file_missing[UI_FILE_ROM] || (l->file[UI_FILE_ROM][0] && strcmp(l->file[UI_FILE_ROM], u->file_seen[UI_FILE_ROM])))
 			u->advanced = true;
 		u->advanced = disclosure("Advanced: ROM and NVRAM files", u->advanced);
 	}
 	if (old_world || u->advanced) {
-		ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(8, old_world ? 2 : 4));
+		ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(8, 4));
 		launch_file(u, l, UI_FILE_ROM);
 		if (old_world)
 			launch_file(u, l, UI_FILE_ENABLER);
 		launch_file(u, l, UI_FILE_NVRAM);
+		if (!old_world && !was_open)
+			ImGui::SetScrollHereY(1.0f);
 		ImGui::PopStyleVar();
 	} else if (l->file[UI_FILE_ROM][0]) {
 		ImGui::TextDisabled("Using a custom startup ROM.");
 	}
+	ImGui::PopStyleVar();
 }
 
 /* A running Mac handles these controls directly. The launcher saves their startup values. */

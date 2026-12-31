@@ -13,6 +13,8 @@
   <a href="#download-and-install">Download</a> ·
   <a href="#quick-start">Quick start</a> ·
   <a href="#compatibility-matrix">Compatibility matrix</a> ·
+  <a href="#how-it-works">How it works</a> ·
+  <a href="#how-blue-compares">Comparison</a> ·
   <a href="docs/guide.md">User guide</a> ·
   <a href="docs/guide.md#troubleshooting-and-faq">FAQ</a>
 </p>
@@ -38,6 +40,10 @@ alongside your other apps.
 - **Play Mac games.** Blue uses your graphics card for 3D games like *Bugdom*
   and *Unreal Tournament*. In [our tests](docs/software.md#bugdom-and-unreal-tournament)
   on an M5 Mac, *Unreal Tournament* ran at 60 frames per second in Mac OS 8.6.
+- **Run G4 apps with AltiVec.** Choose [G4 in Mac & Startup](docs/guide.md#powerpc-g4-and-altivec).
+  In [our Mac OS 9.1 test](docs/software.md#altivec-fractal-carbon) on an M5 Mac,
+  *AltiVec Fractal Carbon* redrew the same image in 7.0 seconds with AltiVec
+  enabled and 41.7 seconds with it disabled.
 - **Play Bandai Pippin games.** Start Mac OS with Blue's guest tools
   installed, then open a [Pippin title](docs/guide.md#pippin-titles)
   like *Super Marathon* from its disc image. You can use an Xbox, PlayStation
@@ -126,6 +132,7 @@ apply to that setup. The 8.0-8.1 column reflects testing on 8.1 only.
     <tr><th scope="row" align="left">OpenGL</th><td align="center">N/A</td><td align="center">N/A</td><td align="center">N/A</td><td align="center">Yes</td><td align="center">Yes</td><td align="center">Yes</td></tr>
     <tr><th scope="row" align="left"><a href="docs/guide.md#game-controllers">Game Controllers</a></th><td align="center">N/A</td><td align="center">Yes</td><td align="center">Yes</td><td align="center">Yes</td><td align="center">Yes</td><td align="center">Yes</td></tr>
     <tr><th scope="row" align="left"><a href="docs/guide.md#pippin-titles">Pippin titles</a></th><td align="center">N/A</td><td align="center">Yes<sup><a href="#note-pippin">7</a></sup></td><td align="center">Yes<sup><a href="#note-pippin">7</a></sup></td><td align="center">Yes</td><td align="center">Yes</td><td align="center">Yes</td></tr>
+    <tr><th scope="row" align="left"><a href="docs/guide.md#powerpc-g4-and-altivec">PowerPC G4 (AltiVec)</a></th><td align="center">Yes</td><td align="center">Yes</td><td align="center">Yes</td><td align="center">Quirks<sup><a href="#note-altivec">8</a></sup></td><td align="center">Yes</td><td align="center">Yes</td></tr>
   </tbody>
 </table>
 
@@ -135,7 +142,60 @@ apply to that setup. The 8.0-8.1 column reflects testing on 8.1 only.
 <a name="note-printer"></a><sub>4. On System 7, choose [ImageWriter to PDF](docs/guide.md#system-7-printing) and print in Faster or Best mode. The original 7.1.2 SimpleText crashes; use the copy from 7.5.3. On 8.1, [set up TCP/IP](docs/guide.md#networking) and enable LaserWriter 8 and Desktop Printer Spooler.</sub><br>
 <a name="note-usb"></a><sub>5. In Old World Mode, [USB passthrough](docs/guide.md#usb-devices) requires Mac OS 8.1 and USB extensions. For USB disks on 8.6, install Apple's USB Mass Storage Support 1.3.5.</sub><br>
 <a name="note-rave"></a><sub>6. On System 7.1.2, [QuickDraw 3D RAVE](docs/guide.md#3d-graphics) worked on its own. The full QuickDraw 3D 1.5.3 installation could crash Finder.</sub><br>
-<a name="note-pippin"></a><sub>7. On System 7.5.3 and Mac OS 8.1, install the [guest tools](docs/guide.md#pippin-titles) for experimental Pippin support. Games on these systems are untested.</sub>
+<a name="note-pippin"></a><sub>7. On System 7.5.3 and Mac OS 8.1, install the [guest tools](docs/guide.md#pippin-titles) for experimental Pippin support. Games on these systems are untested.</sub><br>
+<a name="note-altivec"></a><sub>8. Retail Mac OS 8.5 runs AltiVec code, but some apps may not detect it. If an app leaves AltiVec disabled, try Mac OS 8.6 or later.</sub>
+
+## How it works
+
+To Mac OS, Blue looks like an original iMac. Blue replaces the lowest
+layer of Mac OS, the NanoKernel, with a native kernel. Apple’s own 68k
+emulator comes from your Mac OS ROM. It’s a PowerPC program, so Blue
+runs it the same way it runs a PowerPC app.
+
+```text
+  68k apps and Toolbox code         PowerPC apps, Toolbox and drivers
+             ↓                                    │
+  Apple’s 68k emulator                            │
+             └─────────────────┬──────────────────┘
+                               ↓
+                PowerPC interpreter and JIT
+                               ↕
+  ══ NanoKernel interface: kernel calls, exceptions and interrupts ══
+             Host calls from Blue’s drivers and guest tools
+                               ↕
+        Blue’s native kernel, iMac devices, drivers and loader
+                 macOS or Linux · ARM64 or x86-64
+```
+
+Blue defaults to a **G3 (750)**. Choose **G4 (7400, AltiVec)** in
+**Mac & Startup** to enable the G4’s vector unit (VMX).
+Both just-in-time compilers (JITs) translate all 162 classic
+AltiVec instructions, using NEON on ARM64 and AVX2 on x86-64.
+
+See [the architecture](docs/architecture.md) and [how the JITs handle AltiVec](docs/jit.md#altivec).
+
+## How Blue compares
+
+| Feature | Blue | SheepShaver | QEMU (Power Mac) | Apple’s Classic |
+|---|---|---|---|---|
+| Mac OS | 8.5 to 9.2.2 (stable), 7.1 to 8.1 (experimental Old World Mode) | 7.5.3 to 9.0.4, depending on the ROM | Mac OS 9 and PowerPC versions of Mac OS X | Mac OS 9 inside Mac OS X |
+| Runs on | macOS 11 or later, Linux | macOS, Linux, Windows | macOS, Linux, Windows | PowerPC Macs running Mac OS X 10.0 to 10.4 |
+| How it works | Native kernel and PowerPC JIT | Patches a Mac ROM at startup | Emulates a whole Power Mac with OpenBIOS firmware | Runs PowerPC code on the Mac’s own processor |
+| What you need | CD or disk image, plus a ROM for Old World Mode and an enabler for System 7 | CD or disk image and a compatible ROM file | Compatible CD or disk image | A Mac OS 9 System Folder |
+| Desktop | Window, full screen or seamless mode | Window or full screen | Window or full screen | Mac OS 9 windows alongside Mac OS X apps |
+| Processor | G3 or G4 with AltiVec, JIT on ARM64 and x86-64 | PowerPC emulation, JIT on x86 | Selectable PowerPC CPU with memory management unit | Mac’s own PowerPC CPU |
+| 3D | GPU or software rendering for RAVE and OpenGL | Software rendering | Software rendering in classic Mac OS | Depends on the OS X driver and application |
+| Startup | Restart and Startup Disk preferences | Select volumes in preferences | OpenBIOS and boot options | Select a System Folder in OS X |
+| Audio | Playback, CD audio and microphone | Playback and CD audio | Depends on machine and build | Mac OS X audio |
+| Disks | Eight slots for disks and CDs, separate floppy drive | Disk and CD images | Raw and QEMU disk formats | Mac OS X volumes |
+| Shared folders | HFS disk, writes back on eject or shutdown | Live Unix disk | Additional guest software or network sharing | Direct access to OS X volumes |
+| Networking | NAT and port forwarding, bridging on Linux | NAT or host-specific networking | User networking or bridging | Mac OS X networking |
+| Modem and serial | Simulated dial-up over TCP and host serial port | Host serial ports | Emulated devices and serial backends | Mac OS X dial-up networking |
+| Controllers | Key mappings, InputSprocket and AppleJack | Host key mapping tools | USB passthrough | Depends on device and driver |
+| USB | Host passthrough at USB 1.1 speeds from Mac OS 8.1 | No native passthrough | Host passthrough | Through Mac OS X |
+| Pippin | Blue Pippin Library and AppleJack emulation | No built-in support | No built-in support | No built-in support |
+
+See [how the setups differ](docs/comparison.md) and the [compatibility matrix](#compatibility-matrix) for individual Blue features.
 
 ## Documentation
 

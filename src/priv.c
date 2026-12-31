@@ -7,7 +7,7 @@
 void priv_init(struct priv *p, uint32_t pvr, uint32_t sdr1, const uint32_t bat[16], const uint32_t sr[16])
 {
 	memset(p, 0, sizeof *p);
-	p->msr = PRIV_USER_MSR;
+	p->msr = PRIV_USER_MSR | (pvr == PPC_PVR_7400 ? MSR_VEC : 0);
 	p->spr[SPR_PVR] = pvr;
 	p->spr[SPR_SDR1] = sdr1;
 	memcpy(&p->spr[SPR_IBAT0U], bat, 16 * sizeof bat[0]);
@@ -26,9 +26,11 @@ bool priv_skeleton_key(struct priv *p, const uint32_t gpr[32])
 	return true;
 }
 
-static bool known(unsigned spr)
+static bool known(const struct priv *p, unsigned spr)
 {
 	switch (spr) {
+	case SPR_MSSCR0: case SPR_MSSCR1:
+		return p->spr[SPR_PVR] == PPC_PVR_7400;
 	case SPR_DSISR: case SPR_DAR: case SPR_DEC: case SPR_SDR1: case SPR_SRR0: case SPR_SRR1:
 	case SPR_EAR: case SPR_PVR: case SPR_HID0: case SPR_HID1: case SPR_IABR: case SPR_DABR:
 	case SPR_L2CR: case SPR_ICTC: case SPR_THRM1: case SPR_THRM2: case SPR_THRM3:
@@ -55,7 +57,7 @@ static uint32_t thermal(const struct priv *p, uint32_t thrm)
 
 bool priv_read(const struct priv *p, unsigned spr, uint64_t tb, uint32_t *value)
 {
-	if (!known(spr))
+	if (!known(p, spr))
 		return false;
 	switch (spr) {
 	case SPR_DEC:
@@ -78,7 +80,7 @@ bool priv_write(struct priv *p, unsigned spr, uint64_t tb, uint32_t value)
 {
 	if (spr == SPR_TBL_W || spr == SPR_TBU_W)
 		return true;    /* (guest time is the kernel's) */
-	if (!known(spr))
+	if (!known(p, spr))
 		return false;
 	switch (spr) {
 	case SPR_PVR: case SPR_HID1:    /* read-only */
@@ -110,8 +112,9 @@ bool priv_insn(struct priv *p, struct ppc_cpu *cpu)
 	}
 	if (!priv_supervisor(p))
 		return false;
+	uint32_t mask = MSR_750 | (p->spr[SPR_PVR] == PPC_PVR_7400 ? MSR_VEC : 0);
 	if (op == 19 && xo == 50) {                     /* rfi */
-		p->msr = p->spr[SPR_SRR1] & MSR_750;
+		p->msr = p->spr[SPR_SRR1] & mask;
 		cpu->pc = p->spr[SPR_SRR0] & ~3u;
 		return true;
 	}
@@ -119,7 +122,7 @@ bool priv_insn(struct priv *p, struct ppc_cpu *cpu)
 		return false;
 	switch (xo) {
 	case 146:                                       /* mtmsr */
-		p->msr = g[rd] & MSR_750;
+		p->msr = g[rd] & mask;
 		break;
 	case 339:                                       /* mfspr */
 		if (!priv_read(p, spr, cpu->tb, &g[rd]))

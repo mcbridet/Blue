@@ -16,6 +16,7 @@ extern "C" {
 
 #include "drive_slots.h"
 #include "pad.h"
+#include "throttle.h"
 
 struct ui;
 struct browser;
@@ -80,7 +81,7 @@ enum ui_action { UI_NONE, UI_RESUME, UI_RESTART, UI_SHUT_DOWN, UI_SCREENSHOT, UI
 		 UI_INTEGER_SCALE,              /* (whole-number scaling only, or not: the window's) */
 		 UI_SEAMLESS,                   /* (seamless mode: Mac OS's windows among the host's) */
 		 UI_SHOW_DESKTOP,               /* (... with the Mac's desktop shown in place, for its icons) */
-		 UI_SLOW_68K, UI_68K_SE, UI_68K_II, UI_68K_IIFX };
+		 UI_THROTTLE, UI_THROTTLE_LAST = UI_THROTTLE + CPU_PRESETS - 1 };
 
 /* What becomes of the mouse after the menu */
 enum ui_mouse {
@@ -180,7 +181,7 @@ enum ui_launch_what {
 	UI_LAUNCH_SHARE,                /* a folder to share, to choose */
 	UI_LAUNCH_REMOVE_SHARE,
 	UI_LAUNCH_RAM,                  /* value: megabytes */
-	UI_LAUNCH_68K_MHZ,              /* value: 8, 16 or 40 */
+	UI_LAUNCH_THROTTLE,            /* value: nominal MHz, 0 for Unlimited */
 	UI_LAUNCH_SCALE,                /* value: 0 for Auto, else 1 to 4 */
 	UI_LAUNCH_SWITCH,               /* index: which (ui_launch_switch), value: 1 (on) or 0 */
 	UI_LAUNCH_NEW_DISK,             /* value: its size in megabytes, index: 1 for HFS+ (else HFS); where it goes is to choose */
@@ -220,11 +221,13 @@ enum ui_launch_file { UI_FILE_ROM, UI_FILE_NVRAM, UI_FILE_PHONEBOOK, UI_FILE_ENA
 enum ui_launch_switch {
 	UI_SWITCH_INTEGER_SCALE, UI_SWITCH_STATUS_BAR, UI_SWITCH_SEAMLESS, UI_SWITCH_NET,
 	UI_SWITCH_MODEM,
-	UI_SWITCH_SOUND, UI_SWITCH_GPU, UI_SWITCH_NVRAM, UI_SWITCH_SLOW_68K,
+	UI_SWITCH_SOUND, UI_SWITCH_GPU, UI_SWITCH_NVRAM,
 	UI_SWITCH_MIC, UI_SWITCH_RIGHT_CLICK,   /* (the settings file's, for every machine: not a machine's lines) */
 	UI_SWITCH_SKIP_LAUNCHER,
 	UI_SWITCH_OLD_WORLD,
+	UI_SWITCH_G4,
 	UI_SWITCH_BOOT_FLOPPY,
+	UI_SWITCH_FAST_START, UI_SWITCH_IDLE_SLEEP, UI_SWITCH_JIT, UI_SWITCH_FAST_MEMORY, UI_SWITCH_LOOP_OPTIMISATION,
 	UI_SWITCHES
 };
 
@@ -274,7 +277,7 @@ struct ui_launcher {
 	bool share;                     /* a folder is shared: */
 	struct ui_launch_item folder;
 	unsigned ram_mb;
-	unsigned mhz_68k;
+	unsigned throttle_mhz;
 	int scale;                      /* 0: Auto, else 1 to 4 */
 	bool on[UI_SWITCHES];
 	bool can_start;
@@ -344,8 +347,7 @@ struct ui_state {
 	struct ui_status bar;
 	/* what the menu shows */
 	bool fullscreen;
-	bool slow_68k;
-	unsigned mhz_68k;
+	unsigned throttle_mhz;
 	enum ui_mouse mouse;
 	const char *news;               /* (where a screenshot went, say), or NULL */
 	/* a question or news over the screen (the guest runs on), or NULL: its buttons (`no`, `alt` may be NULL) */

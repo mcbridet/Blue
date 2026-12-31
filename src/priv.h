@@ -26,6 +26,7 @@
 
 #include "ppc.h"
 
+#define MSR_VEC 0x02000000u
 #define MSR_EE 0x8000u
 #define MSR_PR 0x4000u
 #define MSR_IR 0x0020u
@@ -52,6 +53,8 @@ enum {
 	SPR_MMCR0 = 952,                /* and PMC1, PMC2, SIA, MMCR1, PMC3, PMC4 to 958 */
 	SPR_HID0 = 1008,
 	SPR_HID1 = 1009,
+	SPR_MSSCR0 = 1014,
+	SPR_MSSCR1 = 1015,
 	SPR_IABR = 1010,
 	SPR_DABR = 1013,
 	SPR_L2CR = 1017,

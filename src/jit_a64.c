@@ -208,6 +208,9 @@ struct tx {
 	int8_t fp_slot_of[32];
 	uint32_t fp_used[NFCACHE];
 	unsigned fp_pins;
+	struct vmx_cache vc;             /* v16-v23 between vector FP operations */
+	struct vmx_run runs[MAX_BLOCK_INSNS];
+	unsigned nruns;
 	bool fp_mode_ok;                /* the FPSCR is known to round to nearest with no exceptions enabled */
 	bool w5_fpscr;                  /* w5 holds the FPSCR (see fp_keeps_w5()) */
 	struct stored_word stored[MAX_STORED];  /* see forward_double() */
@@ -329,6 +332,7 @@ static unsigned guest_off(unsigned g)
 
 static void rc_reset(struct tx *t)
 {
+	t->vc.next = 0;
 	memset(t->rc.guest, -1, sizeof t->rc.guest);
 	t->rc.dirty = 0;
 	memset(t->slot_of, -1, sizeof t->slot_of);
@@ -2354,6 +2358,16 @@ static bool arith(struct tx *t, uint32_t i)
 	return true;
 }
 
+/* LDR/STR Q encodes the displacement in units of 16 bytes. */
+static unsigned vector_base(struct tx *t)
+{
+	unsigned low = OFF(vmx.vr) & 15;
+	if (!low)
+		return R_CPU;
+	emit(t, a64_addsub_imm(1, 0, 0, 9, R_CPU, low));
+	return 9;
+}
+
 static int insn31(struct tx *t, uint32_t i)
 {
 	unsigned rd_ = (i >> 21) & 31, ra = (i >> 16) & 31, rb = (i >> 11) & 31, rc = i & 1;
@@ -2515,6 +2529,59 @@ static int insn31(struct tx *t, uint32_t i)
 		}
 		if (rc)
 			record(t, d);
+		return EMITTED;
+	}
+	case 342: case 374: case 822:                                   /* dst[t], dstst[t], dss[all] */
+		if (rc || !t->j->altivec || (rd_ & 12) || (xo == 822 && (ra || rb)))
+			return STOPPED;
+		return EMITTED;
+	case 6: case 38: {                                              /* lvsl, lvsr */
+		static const uint8_t indices[32] = {
+			0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15,
+			16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31
+		};
+		if (rc || !t->j->altivec)
+			return STOPPED;
+		unsigned a = rd0(t, ra), b = rd(t, rb);
+		emit(t, a64_addsub(0, 0, 0, 1, a, b, A64_LSL, 0));
+		ubfx(t, 1, 1, 0, 4);
+		/* Take 16 consecutive indices from indices + shift or indices + 16 - shift. */
+		uintptr_t p = (uintptr_t)(indices + (xo == 6 ? 0 : 16));
+		mov32(t, 2, (uint32_t)p);
+		emit(t, a64_movw(1, A64_MOVK, 2, (p >> 32) & 0xFFFF, 2));
+		if (p >> 48)
+			emit(t, a64_movw(1, A64_MOVK, 2, p >> 48, 3));
+		emit(t, a64_addsub(1, xo == 38, 0, 2, 2, 1, A64_LSL, 0));
+		emit(t, a64_q_ldst(true, 0, 2, 0));
+		unsigned base = vector_base(t);
+		emit(t, a64_q_ldst(false, 0, base, (OFF(vmx.vr) & ~15u) + rd_ * 16));
+		return EMITTED;
+	}
+	case 7: case 39: case 71:                                       /* lvebx, lvehx, lvewx */
+	case 135: case 167: case 199:                                   /* stvebx, stvehx, stvewx */
+	case 103: case 359: case 231: case 487: {                       /* lvx[l], stvx[l] */
+		if (rc || !t->j->altivec)
+			return STOPPED;
+		bool load = !(xo & 128);
+		if (!load)
+			t->nstored = 0;
+		unsigned a = rd0(t, ra), b = rd(t, rb);
+		emit(t, a64_addsub(0, 0, 0, 1, a, b, A64_LSL, 0));
+		unsigned size = (xo >> 5) & 3, n = size == 3 ? 16 : 1u << size;
+		if (n > 1)
+			logic_imm(t, A64_AND, 1, 1, ~(n - 1u), 9);
+		block_access(t, load, 1);      /* one page, with code and watch checks */
+		unsigned base = vector_base(t), off = (OFF(vmx.vr) & ~15u) + rd_ * 16;
+		if (n == 16) {
+			emit(t, a64_q_ldst(true, 0, load ? 10 : base, load ? 0 : off));
+			emit(t, a64_q_ldst(false, 0, load ? base : 10, load ? off : 0));
+		} else {
+			/* VR bytes are in guest memory order. Copy only the aligned EA's lane. */
+			ubfx(t, 1, 1, 0, 4);
+			emit(t, a64_add_uxtw(2, base, 1));
+			emit(t, a64_ldst_imm(size, true, 4, load ? 10 : 2, load ? 0 : off));
+			emit(t, a64_ldst_imm(size, false, 4, load ? 2 : 10, load ? off : 0));
+		}
 		return EMITTED;
 	}
 	case 1014: {                                                    /* dcbz */
@@ -2746,6 +2813,310 @@ static bool fp_keeps_w5(uint32_t i)
 	}
 }
 
+/* ARM and the 7400 can choose different NaNs, particularly for fused ops.
+ * Only lanes with NaN results need fixing: start with a canonical NaN,
+ * overlay NaN operands in reverse priority (C, B, A), and quiet them. */
+static void vector_nans(struct tx *t, unsigned dst, const unsigned src[3], bool fused)
+{
+	emit(t, a64_vec(A64_VFCMEQ, 0, 4, dst, dst));
+	emit(t, a64_uminv_4s(5, 4));
+	emit(t, a64_fmov_gp(false, false, 10, 5));
+	uint32_t *ordinary = fwd(t, a64_cbz(0, true, 10, 0));
+	emit(t, a64_imm_4s(false, 5, 0x7F, 3));
+	emit(t, a64_imm_4s(true, 5, 0x80, 2));
+	for (int k = fused ? 2 : 1; k >= 0; k--) {
+		emit(t, a64_vec(A64_VFCMEQ, 0, 6, src[k], src[k]));
+		emit(t, a64_vec(A64_VBIF, 0, 5, src[k], 6));
+	}
+	emit(t, a64_imm_4s(true, 5, 0x40, 2));
+	emit(t, a64_vec(A64_VBIF, 0, dst, 5, 4));
+	land(t, ordinary);
+}
+
+/* In NJ mode clear only the magnitude of a subnormal. Works on a
+ * native-order vector, leaving the sign of zero and NaN payloads intact. */
+static void vector_flush_nj(struct tx *t, unsigned reg)
+{
+	emit(t, 0x4EA0F804u | reg << 5); /* FABS v4.4s, vN.4s */
+	emit(t, a64_imm_4s(false, 5, 0x80, 2));
+	emit(t, a64_vec(A64_CMHI, 2, 5, 5, 4));
+	emit(t, a64_vec(A64_VAND, 0, 4, 4, 5));
+	emit(t, a64_vec(A64_VBIC, 0, reg, reg, 4));
+}
+
+static void vector_flush(struct tx *t, unsigned reg)
+{
+	ld32(t, 10, OFF(vmx.vscr));
+	uint32_t *skip = fwd(t, a64_tbz(false, 10, 16, 0));
+	vector_flush_nj(t, reg);
+	if (!t->overflow)
+		patch(t, skip, FIX_IMM14, t->p);
+}
+
+/* Keep sources intact through the NaN check even when vD aliases one. */
+static void vector_float(struct tx *t, uint32_t i, unsigned base, unsigned off, bool nj)
+{
+	unsigned d = (i >> 21) & 31, a = (i >> 16) & 31, b = (i >> 11) & 31, c = (i >> 6) & 31;
+	unsigned xo = i & 2047, va = i & 63;
+	bool fused = va == 46 || va == 47;
+	if (!t->k || t->vc.next != t->k) {
+		t->vc = (struct vmx_cache){ 0 };
+		if (!nj) {
+			struct vmx_run *r = &t->runs[t->nruns++];
+			r->first = t->k;
+			ld32(t, 10, OFF(vmx.vscr));
+			logic_imm(t, A64_ANDS, A64_ZR, 10, 0x10000, 11);
+			r->at = fwd(t, a64_bcond(A64_NE, 0));
+		}
+	}
+	t->vc.next = t->k + 1;
+	unsigned regs[] = { a, b, c }, src[3] = { 0 };
+	for (unsigned k = 0; k < (fused ? 3u : 2u); k++) {
+		bool load;
+		src[k] = 16 + vmx_slot(&t->vc, regs[k], &load);
+		if (load) {
+			emit(t, a64_q_ldst(true, src[k], base, off + regs[k] * 16));
+			emit(t, a64_vrev(2, src[k], src[k]));
+			if (nj)
+				vector_flush_nj(t, src[k]);
+		}
+	}
+	unsigned dst = 16 + vmx_slot(&t->vc, d, NULL);
+	if (fused) {
+		/* vnmsubfp negates after rounding, including exact zero. */
+		emit(t, va == 47 ? a64_vfneg(dst, src[1]) : a64_vec(A64_VORR, 0, dst, src[1], src[1]));
+		emit(t, a64_vec(A64_VFMLA, 0, dst, src[0], src[2]));
+		if (va == 47)
+			emit(t, a64_vfneg(dst, dst));
+	} else {
+		enum a64_vec op = xo == 10 ? A64_VFADD : xo == 74 ? A64_VFSUB :
+				  xo == 198 ? A64_VFCMEQ : xo == 454 ? A64_VFCMGE : A64_VFCMGT;
+		emit(t, a64_vec(op, 0, dst, src[0], src[1]));
+	}
+	if (fused || xo == 10 || xo == 74) {
+		vector_nans(t, dst, src, fused);
+		if (nj)
+			vector_flush_nj(t, dst);
+		emit(t, a64_vrev(2, 3, dst));
+		dst = 3;
+	}
+	emit(t, a64_q_ldst(false, dst, base, off + d * 16));
+	if (!nj) {
+		t->runs[t->nruns - 1].end = t->k + 1;
+		t->runs[t->nruns - 1].back = t->p;
+	}
+}
+
+static void vector_nj_runs(struct tx *t)
+{
+	unsigned saved = t->k;
+	for (unsigned n = 0; n < t->nruns && !t->overflow; n++) {
+		const struct vmx_run *r = &t->runs[n];
+		land(t, r->at);
+		t->vc.next = 0;
+		unsigned base = vector_base(t);
+		for (t->k = r->first; t->k < r->end; t->k++)
+			vector_float(t, mem_r32(t->j->mem, t->pcs[t->k]), base, OFF(vmx.vr) & ~15u, true);
+		branch_to(t, r->back);
+	}
+	t->k = saved;
+}
+
+/* Each true byte contributes -1 modulo 256, so only all-true gives
+ * 240 and only all-false gives zero, regardless of the lane width. */
+static void vector_cr6(struct tx *t)
+{
+	emit(t, a64_addv_16b(3, 2));
+	emit(t, a64_fmov_gp(false, false, 10, 3));
+	emit(t, a64_addsub_imm(0, 1, 1, A64_ZR, 10, 0));
+	mov32(t, 11, CR_EQ);
+	emit(t, a64_csel(0, 0, 0, 11, 11, A64_ZR, A64_EQ));
+	emit(t, a64_addsub_imm(0, 1, 1, A64_ZR, 10, 240));
+	mov32(t, 10, CR_LT);
+	emit(t, a64_csel(0, 0, 0, 11, 10, 11, A64_EQ));
+	bfi(t, rw(t, G_CR), 11, 4, 4);
+}
+
+/* Isolate this instruction's cumulative saturation (FPSR.QC) from host
+ * state, then OR it into VSCR.SAT without disturbing NJ or a prior SAT. */
+static void vector_sat_begin(struct tx *t)
+{
+	emit(t, a64_mrs_fpsr(10));
+	emit(t, a64_msr_fpsr(A64_ZR));
+}
+
+static void vector_sat_end(struct tx *t)
+{
+	emit(t, a64_mrs_fpsr(11));
+	emit(t, a64_msr_fpsr(10));
+	ubfx(t, 11, 11, 27, 1);
+	ld32(t, 10, OFF(vmx.vscr));
+	emit(t, a64_logic(0, A64_ORR, 0, 10, 10, 11, A64_LSL, 0));
+	st32(t, 10, OFF(vmx.vscr));
+}
+
+#include "vmx_pack_a64.inc"
+#include "vmx_mul_a64.inc"
+#include "vmx_convert_a64.inc"
+#include "vmx_compare_a64.inc"
+#include "vmx_estimate_a64.inc"
+
+/*
+ * Classic AltiVec register operations. v0-v6 are scratch, disjoint from the
+ * FPR cache. Read all sources before writing the destination, keeping VRs
+ * in guest byte order even across calls to the interpreter.
+ */
+static int insn4(struct tx *t, uint32_t i)
+{
+	if (!t->j->altivec)
+		return STOPPED;
+
+	unsigned d = (i >> 21) & 31, a = (i >> 16) & 31, b = (i >> 11) & 31, c = (i >> 6) & 31;
+	unsigned xo = i & 0x7FF, va = i & 63, size = c & 3;
+	unsigned base = vector_base(t), off = OFF(vmx.vr) & ~15u;
+	if (va == 46 || va == 47 || xo == 10 || xo == 74 || xo == 198 || xo == 454 || xo == 710) {
+		vector_float(t, i, base, off, false);
+		return EMITTED;
+	}
+	if (!a && (xo & ~0xC0u) == 266) {
+		vector_estimate(t, xo, b, d, base, off);
+		return EMITTED;
+	}
+	if (vector_convert(t, i, base, off) || vector_compare_fp(t, i, base, off) ||
+	    vector_pack_shift(t, i, base, off) || vector_multiply(t, i, base, off))
+		return EMITTED;
+	if (xo == 1540 && !a && !b) { /* mfvscr */
+		emit(t, a64_movi_16b(0, 0));
+		emit(t, a64_q_ldst(false, 0, base, off + d * 16));
+		ld32(t, 10, OFF(vmx.vscr));
+		emit(t, a64_dp1(0, A64_REV32, 10, 10));
+		st32(t, 10, OFF(vmx.vr) + d * 16 + 12);
+		return EMITTED;
+	}
+	if (xo == 1604 && !d && !a) { /* mtvscr */
+		ld32(t, 10, OFF(vmx.vr) + b * 16 + 12);
+		emit(t, a64_dp1(0, A64_REV32, 10, 10));
+		logic_imm(t, A64_AND, 10, 10, 0x10001, 11);
+		st32(t, 10, OFF(vmx.vscr));
+		return EMITTED;
+	}
+
+	enum a64_vec op;
+	unsigned lane_size = 0;
+	bool reverse = false, compare = false, saturating = false, carry = false;
+	if (size < 3 && (va == 0 || va == 2 || va == 6)) {
+		lane_size = size;
+		switch (xo & ~0xC0u) {
+		case 0x000: op = A64_VADD; break;
+		case 0x400: op = A64_VSUB; break;
+		case 0x100: case 0x500:                 /* vaddcuw, vsubcuw */
+			if (size != 2)
+				goto slow;
+			carry = true;
+			op = (xo & 0x400) ? A64_CMHS : A64_CMHI;
+			break;
+		case 0x200: op = A64_UQADD; saturating = true; break;
+		case 0x300: op = A64_SQADD; saturating = true; break;
+		case 0x600: op = A64_UQSUB; saturating = true; break;
+		case 0x700: op = A64_SQSUB; saturating = true; break;
+		case 0x002: op = A64_UMAX; break;
+		case 0x102: op = A64_SMAX; break;
+		case 0x202: op = A64_UMIN; break;
+		case 0x302: op = A64_SMIN; break;
+		case 0x402: op = A64_URHADD; break;
+		case 0x502: op = A64_SRHADD; break;
+		case 0x006: case 0x406: op = A64_CMEQ; compare = true; break;
+		case 0x206: case 0x606: op = A64_CMHI; compare = true; break;
+		case 0x306: case 0x706: op = A64_CMGT; compare = true; break;
+		default: goto slow;
+		}
+		/* Equality ignores byte order, and comparison masks are byte symmetric. */
+		reverse = size && op != A64_CMEQ;
+		goto binary;
+	}
+
+	switch (xo) {
+	case 0x404: op = A64_VAND; break;       /* vand */
+	case 0x444: op = A64_VBIC; break;       /* vandc */
+	case 0x484: case 0x504: op = A64_VORR; break;   /* vor, vnor */
+	case 0x4C4: op = A64_VEOR; break;       /* vxor */
+	case 0x00C: case 0x04C: case 0x08C:     /* vmrghb, vmrghh, vmrghw */
+	case 0x10C: case 0x14C: case 0x18C:     /* vmrglb, vmrglh, vmrglw */
+		op = (xo & 0x100) ? A64_ZIP2 : A64_ZIP1;
+		lane_size = size;
+		break;
+	case 0x20C: case 0x24C: case 0x28C:     /* vspltb, vsplth, vspltw */
+		if (a >= (16u >> size))
+			goto slow;
+		emit(t, a64_q_ldst(true, 1, base, off + 16 * b));
+		emit(t, a64_dup(size, 2, 1, false, a));
+		goto store;
+	case 0x30C: case 0x34C: case 0x38C: {   /* vspltisb, vspltish, vspltisw */
+		if (b)
+			goto slow;
+		unsigned imm = (a ^ 16u) - 16u;
+		if (!size || !imm || imm == UINT32_MAX) {
+			emit(t, a64_movi_16b(2, imm & 255));
+		} else {
+			mov32(t, 10, imm);
+			emit(t, a64_dup(size, 2, 10, true, 0));
+			emit(t, a64_vrev(size, 2, 2));
+		}
+		goto store;
+	}
+	default:
+		if (va != 42 && va != 43 && !(va == 44 && c < 16))
+			goto slow;
+		emit(t, a64_q_ldst(true, 0, base, off + 16 * a));
+		emit(t, a64_q_ldst(true, 1, base, off + 16 * b));
+		if (va == 44) {                         /* vsldoi */
+			emit(t, a64_vext(2, 0, 1, c));
+			goto store;
+		}
+		emit(t, a64_q_ldst(true, 2, base, off + 16 * c));
+		if (va == 42) {                         /* vsel */
+			emit(t, a64_vec(A64_VBSL, 0, 2, 1, 0));
+		} else {
+			/* TBL zeroes out-of-range bytes; vperm ignores the high three bits. */
+			emit(t, a64_movi_16b(3, 31));
+			emit(t, a64_vec(A64_VAND, 0, 2, 2, 3));
+			emit(t, a64_vec(A64_VTBL2, 0, 2, 0, 2));
+		}
+		goto store;
+	}
+
+binary:
+	emit(t, a64_q_ldst(true, 0, base, off + 16 * a));
+	emit(t, a64_q_ldst(true, 1, base, off + 16 * b));
+	if (reverse) {
+		emit(t, a64_vrev(lane_size, 0, 0));
+		emit(t, a64_vrev(lane_size, 1, 1));
+	}
+	if (saturating) {
+		vector_sat_begin(t);
+		emit(t, a64_vec(op, lane_size, 2, 0, 1));
+		vector_sat_end(t);
+	} else {
+		/* Addition carries iff A > wrapped sum. Subtraction reports A >= B. */
+		if (carry && op == A64_CMHI)
+			emit(t, a64_vec(A64_VADD, 2, 1, 0, 1));
+		emit(t, a64_vec(op, lane_size, 2, 0, 1));
+		if (carry)
+			emit(t, a64_neg_4s(2, 2));
+	}
+	if (compare && (xo & 0x400))
+		vector_cr6(t);
+	if (reverse && !compare)
+		emit(t, a64_vrev(lane_size, 2, 2));
+	if (xo == 0x504)
+		emit(t, a64_vnot(2, 2));
+store:
+	emit(t, a64_q_ldst(false, 2, base, off + 16 * d));
+	return EMITTED;
+slow:
+	return STOPPED; /* reserved opcode or operands */
+}
+
 static int insn(struct tx *t, uint32_t i)
 {
 	unsigned op = i >> 26, rd_ = (i >> 21) & 31, ra = (i >> 16) & 31;
@@ -2765,7 +3136,7 @@ static int insn(struct tx *t, uint32_t i)
 	case 17:                                /* sc */
 		return system_call(t, i);
 	case 4:                                 /* AltiVec */
-		return STOPPED;
+		return insn4(t, i);
 	case 7: {                                                       /* mulli */
 		unsigned a = rd(t, ra);
 		mov32(t, 2, (uint32_t)simm);
@@ -3006,8 +3377,103 @@ static void match_guard(struct tx *t, uint32_t pc0)
 	land(t, no[2]);
 }
 
-/*
- * A block of at most `max_insns` instructions from pc0; NULL if there's no
+/* A table scan compiled as lwzu tmp,4(ptr); add sum,sum,tmp;
+ * cmplw sum,limit; ble loop. Keep the running values in registers and
+ * materialise CR0 once. Stop at the page boundary or the end of the
+ * instruction budget, whichever comes first. The normal entry guard
+ * ensures there's room for at least one complete iteration. */
+static bool sum_loop(struct tx *t, uint32_t load)
+{
+	unsigned tmp = load >> 21 & 31, ptr = load >> 16 & 31;
+	uint32_t add = mem_r32(t->j->mem, t->pc + 4), cmp = mem_r32(t->j->mem, t->pc + 8);
+	unsigned sum = add >> 21 & 31, limit = cmp >> 11 & 31;
+	if (!ptr || tmp == ptr || tmp == sum || tmp == limit || ptr == sum || ptr == limit || sum == limit ||
+	    add != (0x7C000214u | sum << 21 | sum << 16 | tmp << 11) ||
+	    cmp != (0x7C000040u | sum << 16 | limit << 11) || mem_r32(t->j->mem, t->pc + 12) != 0x4081FFF4u)
+		return false;
+
+	unsigned p = rw(t, ptr), s = rw(t, sum), bound = rd(t, limit);
+	logic_imm(t, A64_ANDS, A64_ZR, p, 3, 9);
+	exit_if(t, A64_NE); /* unaligned words could cross a page */
+	add_imm(t, 1, p, 4, 9);
+	block_access(t, true, 1);
+	unsigned value = wr(t, tmp);
+	ubfx(t, 9, 1, 0, MEM_PAGE_SHIFT);
+	mov32(t, 11, MEM_PAGE_SIZE);
+	emit(t, a64_addsub(0, 1, 0, 11, 11, 9, A64_LSL, 0));
+	/* Four guest instructions per four-byte word. */
+	emit(t, a64_addsub(1, 1, 1, A64_ZR, R_BUDGET, 11, A64_LSL, 0));
+	emit(t, a64_csel(1, 0, 0, 11, R_BUDGET, 11, A64_LO));
+	ubfx(t, 11, 11, 2, MEM_PAGE_SHIFT - 1);
+	uint32_t *loop = t->p;
+	emit(t, a64_addsub_imm(0, 0, 0, p, p, 4));
+	emit(t, a64_ldst_uxtw(2, true, value, R_CBASE, p));
+	emit(t, a64_dp1(0, A64_REV32, value, value));
+	emit(t, a64_addsub(0, 0, 0, s, s, value, A64_LSL, 0));
+	emit(t, a64_addsub_imm(1, 1, 0, R_BUDGET, R_BUDGET, 4));
+	emit(t, a64_addsub_imm(0, 1, 0, 11, 11, 1));
+	emit(t, a64_addsub(0, 1, 1, A64_ZR, s, bound, A64_LSL, 0));
+	uint32_t *past = fwd(t, a64_bcond(A64_HI, 0));
+	emit(t, a64_cbz(0, true, 11, (int32_t)((loop - t->p) * 4)));
+	land(t, past);
+	cr_from_flags(t, 0, false);
+	rc_flush(t);
+	uint32_t *more = fwd(t, a64_bcond(A64_LS, 0));
+	finish_at(t, 0, t->pc + 16, true);
+	land(t, more);
+	finish_at(t, 0, t->pc, true);
+	return true;
+}
+
+/* Eight descending lbz/stb pairs shift a byte string right by one. In
+ * this order the source bytes are all read before they are overwritten,
+ * so an unaligned 64-bit copy gives the same result. Require all nine
+ * bytes to be in one ordinary page; replay other cases byte by byte. */
+static bool shift_loop(struct tx *t, uint32_t load)
+{
+	unsigned tmp = load >> 21 & 31, ptr = load >> 16 & 31;
+	if (!ptr || ptr == tmp || mem_r32(t->j->mem, t->pc + 64) != (0x3800FFF8u | ptr << 21 | ptr << 16) ||
+	    mem_r32(t->j->mem, t->pc + 68) != 0x4200FFBCu)
+		return false;
+	for (unsigned k = 0; k < 8; k++) {
+		uint32_t at = t->pc + k * 8;
+		if (mem_r32(t->j->mem, at) != load - k ||
+		    mem_r32(t->j->mem, at + 4) != ((load & 0x03FF0000u) | 0x98000000u | (uint16_t)-k))
+			return false;
+	}
+	unsigned p = rw(t, ptr), count = rw(t, G_CTR);
+	add_imm(t, 1, p, -8, 9);
+	ubfx(t, 11, 1, 0, MEM_PAGE_SHIFT);
+	emit(t, a64_addsub_imm(0, 1, 1, A64_ZR, 11, MEM_PAGE_SIZE - 9));
+	exit_if(t, A64_HI);
+	block_access(t, false, 1); /* checks write, code and watch bits */
+	exit_if_bit(t, false, 9, 0); /* also require MEM_R */
+	unsigned value = wr(t, tmp);
+	uint32_t *loop = t->p;
+	emit(t, a64_ldst_imm(3, true, 2, 10, 0));
+	emit(t, a64_addsub_imm(1, 0, 0, 1, 10, 1));
+	emit(t, a64_ldst_imm(3, false, 2, 1, 0));
+	emit(t, a64_addsub_imm(1, 1, 0, 10, 10, 8));
+	emit(t, a64_addsub_imm(0, 1, 0, p, p, 8));
+	emit(t, a64_addsub_imm(1, 1, 0, R_BUDGET, R_BUDGET, 18));
+	emit(t, a64_addsub_imm(0, 1, 0, count, count, 1));
+	uint32_t *done = fwd(t, a64_cbz(0, false, count, 0));
+	emit(t, a64_addsub_imm(0, 1, 1, 11, 11, 8));
+	uint32_t *boundary = fwd(t, a64_bcond(A64_LO, 0));
+	emit(t, a64_addsub_imm(1, 1, 1, A64_ZR, R_BUDGET, 18));
+	emit(t, a64_bcond(A64_HS, (int32_t)((loop - t->p) * 4)));
+	land(t, done);
+	land(t, boundary);
+	ubfx(t, value, 2, 0, 8); /* the final lbz */
+	rc_flush(t);
+	uint32_t *more = fwd(t, a64_cbz(0, true, count, 0));
+	finish_at(t, 0, t->pc + 72, true);
+	land(t, more);
+	finish_at(t, 0, t->pc, true);
+	return true;
+}
+
+/* A block of at most `max_insns` instructions from pc0; NULL if there's no
  * room (and the JIT was flushed), or (*too_far) if a branch in it couldn't
  * reach its target.
  */
@@ -3037,6 +3503,7 @@ static struct jit_block *translate_upto(struct jit *j, uint32_t pc0, unsigned ma
 	t.nsld = 0;
 	t.nlinks = 0;
 	t.nfps = 0;
+	t.nruns = 0;
 	t.nbexits = 0;
 	rc_reset(&t);
 	t.fp_mode_ok = false;
@@ -3058,6 +3525,17 @@ static struct jit_block *translate_upto(struct jit *j, uint32_t pc0, unsigned ma
 		t.pins = 0;
 		t.fp_pins = 0;
 		uint32_t i = mem_r32(j->mem, pc);
+		/* A loop consumes its own budget and exits by either branch. Don't
+		 * bypass match hooks, branch hooks, or the next code page. */
+		if (!n && j->loop_optimisation && pc != j->linked_hook) {
+			unsigned length = (i & 0xFC00FFFFu) == 0x84000004u ? 4 :
+					  (i & 0xFC00FFFFu) == 0x8800FFFFu ? 18 : 0;
+			if (length && length <= max_insns && (pc & (MEM_PAGE_SIZE - 1)) <= MEM_PAGE_SIZE - length * 4 &&
+			    j->match_pc - pc >= length * 4 && (length == 4 ? sum_loop(&t, i) : shift_loop(&t, i))) {
+				n = budget_needed = length;
+				break;
+			}
+		}
 		if (!cover && pc - pc0 != 4 * n)
 			cover = n;              /* the block has left its first run of words */
 		/*
@@ -3105,6 +3583,7 @@ static struct jit_block *translate_upto(struct jit *j, uint32_t pc0, unsigned ma
 	slow_loads(&t);
 	slow_ios(&t);
 	slow_fps(&t);
+	vector_nj_runs(&t);
 	branch_exits(&t);
 
 	/*

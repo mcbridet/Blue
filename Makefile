@@ -31,6 +31,7 @@ THIRD_H := $(shell find third_party -name '*.h' -not -path '*/imgui/*')
 THIRD_DEFS := -DMINIZ_NO_ARCHIVE_APIS -DMINIZ_NO_DEFLATE_APIS -DMINIZ_NO_STDIO -DMINIZ_NO_TIME \
 	      -DMINIZ_NO_ZLIB_COMPATIBLE_NAMES -DBZ_NO_STDIO
 LIB_SRC += src/oldworld.c src/sound7.c src/imagewriter.c
+LIB_SRC += src/vmx_int.c src/vmx_fp.c src/vmx_perm.c
 LIB_OBJ := $(LIB_SRC:src/%.c=$(BUILD)/%.o) $(BUILD)/ui.o $(IMGUI_SRC:third_party/imgui/%.cpp=$(BUILD)/imgui/%.o) \
 	   $(THIRD_SRC:%.c=$(BUILD)/%.o)
 TEST_SRC := $(filter-out tests/libusb_mock.c,$(wildcard tests/*.c))

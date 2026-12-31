@@ -91,7 +91,12 @@ static int8_t switch_get(const struct settings_machine *m, enum ui_launch_switch
 	case UI_SWITCH_MODEM: return m->modem;
 	case UI_SWITCH_SOUND: return m->sound;
 	case UI_SWITCH_GPU: return m->gpu;
-	case UI_SWITCH_SLOW_68K: return m->slow_68k == 1;
+	case UI_SWITCH_G4: return m->g4 == 1;
+	case UI_SWITCH_FAST_START: return m->fast_start;
+	case UI_SWITCH_IDLE_SLEEP: return m->idle_sleep;
+	case UI_SWITCH_JIT: return m->jit;
+	case UI_SWITCH_FAST_MEMORY: return m->fast_memory;
+	case UI_SWITCH_LOOP_OPTIMISATION: return m->loop_optimisation;
 	case UI_SWITCH_OLD_WORLD: return m->old_world == 1;
 	case UI_SWITCH_BOOT_FLOPPY: return m->boot_floppy;
 	case UI_SWITCH_NVRAM: return m->nvram[0] != '\0';
@@ -109,7 +114,12 @@ static void switch_set(struct settings_machine *m, enum ui_launch_switch which, 
 	case UI_SWITCH_MODEM: m->modem = on; break;
 	case UI_SWITCH_SOUND: m->sound = on; break;
 	case UI_SWITCH_GPU: m->gpu = on; break;
-	case UI_SWITCH_SLOW_68K: m->slow_68k = on; break;
+	case UI_SWITCH_G4: m->g4 = on; break;
+	case UI_SWITCH_FAST_START: m->fast_start = on; break;
+	case UI_SWITCH_IDLE_SLEEP: m->idle_sleep = on; break;
+	case UI_SWITCH_JIT: m->jit = on; break;
+	case UI_SWITCH_FAST_MEMORY: m->fast_memory = on; break;
+	case UI_SWITCH_LOOP_OPTIMISATION: m->loop_optimisation = on; break;
 	case UI_SWITCH_OLD_WORLD:
 		m->old_world = on;
 		if (!on)
@@ -235,7 +245,7 @@ void launcher_describe(struct launcher *l, struct ui_launcher *out)
 	out->share = m->share[0] != '\0';
 	show_item(&out->folder, false, m->share, true);
 	out->ram_mb = m->ram_mb ? m->ram_mb : MACHINECFG_DEFAULT_RAM_MB;
-	out->mhz_68k = m->mhz_68k ? m->mhz_68k : 8;
+	out->throttle_mhz = m->throttle_mhz;
 	out->scale = m->scale > 0 ? m->scale : 0;
 	for (unsigned k = 0; k < UI_SWITCHES; k++)
 		out->on[k] = switch_on(m, (enum ui_launch_switch)k);
@@ -1001,9 +1011,9 @@ const char *launcher_do(struct launcher *l, enum ui_launch_what what, int index,
 		m->share[0] = '\0';
 		l->check_due = true;
 		break;
-	case UI_LAUNCH_68K_MHZ:
-		if (value == 8 || value == 16 || value == 40)
-			m->mhz_68k = (unsigned)value;
+	case UI_LAUNCH_THROTTLE:
+		if (cpu_preset_index((unsigned)value) >= 0)
+			m->throttle_mhz = (unsigned)value;
 		break;
 	case UI_LAUNCH_RAM:
 		if (value >= 8 && value <= 1024)

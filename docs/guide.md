@@ -100,11 +100,28 @@ reach the controls.
   its two formats). A disk's Resize... makes its image bigger. Below are
   the floppy disks, and a folder to share with Mac OS as a disk (see
   [The shared folder](#the-shared-folder)).
-- **Mac & Startup** sets memory, automatic startup and whether Mac OS
-  remembers its settings. Turn on **Slow 68k instructions** and choose a speed
-  for older games after Finder starts. Open **Advanced** to choose a startup ROM or
+- **Mac & Startup** sets the processor, memory, automatic startup and whether Mac OS
+  remembers its settings. **G3 (750)** is the default. Choose
+  [**G4 (7400, AltiVec)**](#powerpc-g4-and-altivec) for apps that use vector
+  instructions. Open **Advanced** to choose a startup ROM or
   change where the Mac keeps its settings (NVRAM). For earlier systems,
   see [Old World Mode](#old-world-mode).
+  **CPU Throttle** sets the speed of 68k and PowerPC apps after Finder
+  starts. Five more options default to on for each Mac.
+  Changes take effect at the next start:
+  - **Fast Start** shortens startup waits until the Finder is ready.
+  - **Idle Sleep** saves host CPU time and battery power while Mac OS is idle.
+    Turning it off keeps Blue running even when the guest has nothing to do.
+  - **JIT Compilation** translates PowerPC code into native instructions.
+    Turn it off to troubleshoot with the slower interpreter. Fast Memory and
+    Loop Optimisation are then greyed out. Blue remembers both choices.
+  - **Fast Memory** uses host memory protection to speed up PowerPC memory
+    access. Turn it off to check each access individually.
+  - **Loop Optimisation** speeds up table scans and byte copies in apps like
+    StuffIt Expander. It requires an ARM64 host, including Apple silicon.
+
+  In `[machine]`, set `fast-start`, `idle-sleep`, `jit`, `fast-memory` or
+  `loop-optimisation` to `on` or `off`.
 - **Display** sets the scale, status bar and [3D acceleration](#3d-graphics).
   Choose **Mac
   desktop** to see the whole Mac in Blue's window or [Seamless](#seamless-mode)
@@ -353,6 +370,7 @@ The machine is in the file, which you can edit; the `[machine]`,
 
 ```
 [machine]
+cpu = g3
 ram = 256
 nvram = /Users/me/Mac/blue.nvram
 
@@ -470,12 +488,14 @@ scroll it too. A menu that fits has no scroll bar, and the same goes for
 every other box of Blue's that is taller than the window, such as Settings.
 
 - **Resume** closes the menu.
-- **Slow 68k instructions** offers three approximate speeds: **SE / 8MHz**
-  (default), **II / 16MHz** and **IIfx / 40MHz**. For MacNinja 3.0, try the
-  SE preset with **Karate Options → Speed → Mac II**. The limiter also
-  slows 68k system routines used by other apps. Native PowerPC code runs
-  without a cap. F12 changes it for this session. Restarting restores the
-  preferences saved in **Mac & Startup** (`slow-68k` and `68k-mhz` under `[machine]`).
+- **CPU Throttle** defaults to **Unlimited**. Choose a 68k preset (8–40 MHz)
+  or a PowerPC preset (60 MHz–1 GHz) for games that run too fast. Each preset
+  limits both 68k and native PowerPC apps. Startup and Finder stay uncapped.
+  Speeds are approximate; the selected G3 or G4 processor stays the same.
+  For MacNinja 3.0, try 8 MHz with **Karate Options → Speed → Mac II**.
+  F12 changes the speed until restart. **Mac & Startup** saves it per Mac
+  (`cpu-throttle` in MHz under `[machine]`, or `0` for Unlimited).
+  Blue imports previously enabled 68k limits as the corresponding CPU preset.
 - **Settings…** opens the [launcher's pages](#opening-blue-from-the-desktop)
   for the Mac that's running, to change its drives, memory, files and the rest
   (see [Changing the Mac's settings](#changing-the-macs-settings)).
@@ -524,7 +544,7 @@ much afterwards.
 its files and its devices), for the Mac that's running.
 
 <p align="center">
-  <img src="images/settings.png" width="680" alt="Settings, Mac & Startup: changing memory to 256 MB enables Restart Now and Shut Down and Apply">
+  <img src="images/settings.png" width="680" alt="Mac & Startup: selecting a G4 with 256 MB enables Restart Now and Shut Down and Apply">
 </p>
 
 The window's **Scale**, **Whole-number scaling only**, **Seamless mode** and
@@ -532,7 +552,7 @@ The window's **Scale**, **Whole-number scaling only**, **Seamless mode** and
 **Sound input from the microphone** (they're Blue's, the same for every Mac, and
 kept as you choose them), the **ports forwarded** to the Mac and the
 **USB devices** it connects (USB & Serial). The rest are the Mac's own, and
-take effect when it starts again: its memory, disks, CDs, floppies and shared
+take effect when it starts again: its processor, memory, disks, CDs, floppies and shared
 folder, its ROM and NVRAM files (Mac & Startup), serial port,
 the network and modem (and the port the modem answers on), sound, 3D, and
 whether Mac OS's own settings are kept.
@@ -568,6 +588,22 @@ restarts, and the saved machine stays as it was.
 
 A run without a window, in instruction time, or with an input script has no
 Settings.
+
+### PowerPC G4 and AltiVec
+
+In **Mac & Startup → Processor**, choose **G4 (7400, AltiVec)** to run
+software that uses the G4's vector instructions. Blue remembers this choice
+for each Mac. If the Mac is running, use **F12 → Settings → Mac & Startup**
+and choose **Shut Down and Apply** after saving your work.
+
+Some apps detect AltiVec automatically. Others have a switch, such as the
+File menu in [AltiVec Fractal Carbon](software.md#altivec-fractal-carbon).
+On retail Mac OS 8.5, AltiVec code runs but apps that check processor
+features may miss it. Try Mac OS 8.6 or later if the option stays greyed out.
+
+From the command line, use `blue boot --cpu g4` or set `cpu = g4` under
+`[machine]` in the settings file. Choose **G3 (750)** or `--cpu g3` to
+return to the default.
 
 ### The status bar
 
@@ -1360,7 +1396,7 @@ Blue's commands:
 
 The options of `blue boot`:
 
-**Drives and memory**
+**Drives, processor and memory**
 
 | Option | What it does |
 |---|---|
@@ -1376,6 +1412,7 @@ The options of `blue boot`:
 | `--machine NAME` | Starts the saved machine of that name (see [Starting the same machine each time](#starting-the-same-machine-each-time)), and keeps it as the one `blue boot` starts. Needs the settings file, so a window in real time (or `--settings FILE`). |
 | `--save` | Keeps the machine these options describe in the settings file, then starts it; `blue boot` with no options then starts it (see [Starting the same machine each time](#starting-the-same-machine-each-time)). |
 | `--ram MB` | The Mac's memory, from 8 to 1024 MB (128 unless you say). |
+| `--cpu g3` or `--cpu g4` | PowerPC 750 (default) or [PowerPC 7400 with AltiVec](#powerpc-g4-and-altivec). Use `--save` to keep the choice. |
 | `--rom FILE` | Starts this ROM file, or 4 MB ROM image, instead of the startup disk's. |
 | `--old-world` | [Experimental support for earlier systems](#old-world-mode). Requires a compatible `--rom` or a ROM selected for the machine. |
 | `--enabler FILE` | MacBinary System Enabler for Old World Mode, if the startup System Folder needs one. |
@@ -1623,8 +1660,6 @@ Blue doesn't do everything a Mac of the time could:
   ImageWriter on System 7 or LaserWriter 8 on Mac OS 8.1 and later.
 - **Old World Macs:** Blue is an original iMac, and can't start the ROMs
   of earlier Power Macs or 68k Macs.
-
-[docs/roadmap.md](roadmap.md) has what's next.
 
 ## Troubleshooting and FAQ
 

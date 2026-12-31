@@ -232,6 +232,9 @@ struct tx {
 	int8_t fp_slot_of[32];
 	uint32_t fp_used[NFCACHE];
 	unsigned fp_pins;
+	struct vmx_cache vc;             /* xmm6-xmm13 in place of the scalar FP cache */
+	struct vmx_run runs[MAX_BLOCK_INSNS];
+	unsigned nruns;
 	bool fp_mode_ok;                /* the FPSCR is known to round to nearest with no exceptions enabled */
 	struct stored_word stored[MAX_STORED];  /* see forward_double() */
 	unsigned nstored;
@@ -267,6 +270,7 @@ static int32_t guest_off(unsigned g)
 
 static void rc_reset(struct tx *t)
 {
+	t->vc.next = 0;
 	memset(t->rc.guest, -1, sizeof t->rc.guest);
 	t->rc.dirty = 0;
 	memset(t->slot_of, -1, sizeof t->slot_of);
@@ -2515,6 +2519,14 @@ static void shift(struct tx *t, unsigned xo, unsigned d, unsigned s, unsigned b)
 	x86_mov_rr(B, 0, d, T0);
 }
 
+/* Vector constants at the start of the code buffer (build_stubs). */
+enum { K_PERM = 0, K_REV16 = 16, K_REV32 = 32, K_NEG = 48, K_INF = 64, K_QUIET = 80 };
+
+static struct x86_mem vr(unsigned r)
+{
+	return x86_m(R_CPU, OFF(vmx.vr) + 16 * (int32_t)r);
+}
+
 static int insn31(struct tx *t, uint32_t i)
 {
 	unsigned rd_ = (i >> 21) & 31, ra = (i >> 16) & 31, rb = (i >> 11) & 31, rc = i & 1;
@@ -2655,6 +2667,54 @@ static int insn31(struct tx *t, uint32_t i)
 		}
 		if (rc)
 			record(t, d);
+		return EMITTED;
+	}
+	case 342: case 374: case 822:                                   /* dst[t], dstst[t], dss[all] */
+		if (rc || !t->j->altivec || (rd_ & 12) || (xo == 822 && (ra || rb)))
+			return STOPPED;
+		return EMITTED;
+	case 6: case 38: {                                              /* lvsl, lvsr */
+		if (rc || !t->j->altivec)
+			return STOPPED;
+		effective_address(t, false, true, ra, rb, 0);
+		x86_alu_ri(B, X86_AND, 0, T0, 15);
+		if (xo == 38) {
+			x86_unary(B, X86_NEG, 0, T0);
+			x86_alu_ri(B, X86_ADD, 0, T0, 16);
+		}
+		x86_vmovd_from(B, X0, T0);
+		x86_vpbroadcast(B, X86_VPBROADCASTB, X0, X0);
+		/* K_REV16 maps k to k ^ 1. Applying it to itself gives 0..15. */
+		x86_vmovdqu(B, false, X1, x86_rip(t->j->code + K_REV16));
+		x86_vpshufb(B, X1, X1, X1);
+		x86_vpi(B, X86_VPADDB, X0, X0, X1);
+		x86_vmovdqu(B, true, X0, vr(rd_));
+		return EMITTED;
+	}
+	case 7: case 39: case 71:                                       /* lvebx, lvehx, lvewx */
+	case 135: case 167: case 199:                                   /* stvebx, stvehx, stvewx */
+	case 103: case 359: case 231: case 487: {                       /* lvx[l], stvx[l] */
+		if (rc || !t->j->altivec)
+			return STOPPED;
+		bool load = !(xo & 128);
+		if (!load)
+			t->nstored = 0;
+		effective_address(t, false, true, ra, rb, 0);
+		unsigned kind = (xo >> 5) & 3;
+		unsigned n = kind == 3 ? 16 : 1u << kind;
+		if (n > 1)
+			x86_alu_ri(B, X86_AND, 0, T0, -(int32_t)n);
+		block_access(t, load, 1);      /* aligned: one page, with code and watch checks */
+		if (n == 16) {
+			x86_vmovdqu(B, false, X0, load ? x86_m(T2, 0) : vr(rd_));
+			x86_vmovdqu(B, true, X0, load ? vr(rd_) : x86_m(T2, 0));
+		} else {
+			/* The aligned EA selects the lane. Both sides use guest byte order. */
+			x86_alu_ri(B, X86_AND, 0, T0, 15);
+			struct x86_mem lane = x86_mx(R_CPU, T0, 0, vr(rd_).disp);
+			x86_load(B, n, false, T1, load ? x86_m(T2, 0) : lane);
+			x86_store(B, n, T1, load ? lane : x86_m(T2, 0));
+		}
 		return EMITTED;
 	}
 	case 1014:                                                      /* dcbz */
@@ -2863,6 +2923,404 @@ static int kernel_call(struct tx *t, uint32_t insn)
 	return kernel_exit(t, insn, EXIT_TRAP);
 }
 
+/* In NJ mode clear the fraction where every exponent bit is zero. */
+static void vector_flush_nj(struct tx *t, unsigned reg)
+{
+	x86_vpd_m(B, X86_VANDPD, X4, reg, x86_rip(t->j->code + K_INF));
+	x86_vpi(B, X86_VPXOR, X5, X5, X5);
+	x86_vpi(B, X86_VPCMPEQD, X4, X4, X5);
+	x86_vpd_m(B, X86_VANDPD, X5, reg, x86_rip(t->j->code + K_NEG));
+	x86_vpblendvb(B, reg, reg, X5, X4);
+}
+
+static void vector_flush(struct tx *t, unsigned reg)
+{
+	x86_test_mi(B, 4, x86_m(R_CPU, OFF(vmx.vscr)), 0x10000);
+	uint8_t *skip = fwd(t, X86_E);
+	vector_flush_nj(t, reg);
+	land(t, skip);
+}
+
+/* For a NaN result choose the first NaN of A, B, C in guest order.
+ * Where none was a NaN, quieting the infinity constant gives the default. */
+static void vector_nans(struct tx *t, unsigned dst, const unsigned src[3], bool fused)
+{
+	x86_vcmpps(B, X4, dst, dst, 3); /* unordered */
+	x86_vmovmskps(B, T0, X4);
+	x86_test_rr(B, 0, T0, T0);
+	uint8_t *ordinary = fwd(t, X86_E);
+	x86_vmovdqu(B, false, X5, x86_rip(t->j->code + K_INF));
+	for (int k = fused ? 2 : 1; k >= 0; k--) {
+		x86_vcmpps(B, X4, src[k], src[k], 3);
+		x86_vpblendvb(B, X5, X5, src[k], X4);
+	}
+	x86_vpd_m(B, X86_VORPD, X5, X5, x86_rip(t->j->code + K_QUIET));
+	x86_vcmpps(B, X4, dst, dst, 3);
+	x86_vpblendvb(B, dst, dst, X5, X4);
+	land(t, ordinary);
+}
+
+static void vector_float(struct tx *t, uint32_t i, bool nj)
+{
+	unsigned d = (i >> 21) & 31, a = (i >> 16) & 31, b = (i >> 11) & 31, c = (i >> 6) & 31;
+	unsigned xo = i & 2047, va = i & 63;
+	bool fused = va == 46 || va == 47;
+	bool first = !t->k || t->vc.next != t->k;
+	if (first) {
+		/* Scalar doubles and vectors share XMM registers. Retire any
+		 * deferred scalar result before repurposing the slots. */
+		if (!nj && t->rc.fpr[0] >= 0) {
+			rc_flush(t);
+			rc_reset(t);
+		}
+		if (!nj) {
+			struct vmx_run *r = &t->runs[t->nruns++];
+			r->first = t->k;
+			x86_test_mi(B, 4, x86_m(R_CPU, OFF(vmx.vscr)), 0x10000);
+			r->at = fwd(t, X86_NE);
+		}
+		t->vc = (struct vmx_cache){ 0 };
+	}
+	t->vc.next = t->k + 1;
+	if (first)
+		x86_vmovdqu(B, false, X2, x86_rip(t->j->code + K_REV32));
+	unsigned regs[] = { a, b, c }, src[3] = { 0 };
+	for (unsigned k = 0; k < (fused ? 3u : 2u); k++) {
+		bool load;
+		src[k] = FREG(vmx_slot(&t->vc, regs[k], &load));
+		if (load) {
+			x86_vmovdqu(B, false, src[k], vr(regs[k]));
+			x86_vpshufb(B, src[k], src[k], X2);
+			if (nj)
+				vector_flush_nj(t, src[k]);
+		}
+	}
+	unsigned dst = FREG(vmx_slot(&t->vc, d, NULL));
+	if (fused) {
+		x86_vmovapd(B, dst, src[1]);
+		x86_vfma231ps(B, va == 47, dst, src[0], src[2]);
+		if (va == 47) /* negate after rounding, including exact zero */
+			x86_vpd_m(B, X86_VXORPD, dst, dst, x86_rip(t->j->code + K_NEG));
+	} else if (xo == 10 || xo == 74) {
+		x86_vaddsubps(B, xo == 74, dst, src[0], src[1]);
+	} else {
+		/* EQ, GE and GT; all-zero/all-one lanes need no byte swap. */
+		x86_vcmpps(B, dst, src[0], src[1], xo == 198 ? 0 : xo == 454 ? 29 : 30);
+	}
+	if (fused || xo == 10 || xo == 74) {
+		vector_nans(t, dst, src, fused);
+		if (nj)
+			vector_flush_nj(t, dst);
+		x86_vpshufb(B, X3, dst, X2);
+		dst = X3;
+	}
+	x86_vmovdqu(B, true, dst, vr(d));
+	if (!nj) {
+		t->runs[t->nruns - 1].end = t->k + 1;
+		t->runs[t->nruns - 1].back = t->x.p;
+	}
+}
+
+static void vector_nj_runs(struct tx *t)
+{
+	unsigned saved = t->k;
+	for (unsigned n = 0; n < t->nruns && !t->x.overflow; n++) {
+		const struct vmx_run *r = &t->runs[n];
+		land(t, r->at);
+		t->vc.next = 0;
+		for (t->k = r->first; t->k < r->end; t->k++)
+			vector_float(t, mem_r32(t->j->mem, t->pcs[t->k]), true);
+		x86_jmp(B, r->back);
+	}
+	t->k = saved;
+}
+
+static void vector_inputs(struct tx *t, unsigned a, unsigned b, unsigned size)
+{
+	x86_vmovdqu(B, false, X0, vr(a));
+	x86_vmovdqu(B, false, X1, vr(b));
+	if (size) {
+		x86_vmovdqu(B, false, X2, x86_rip(t->j->code + (size == 1 ? K_REV16 : K_REV32)));
+		x86_vpshufb(B, X0, X0, X2);
+		x86_vpshufb(B, X1, X1, X2);
+	}
+}
+
+/* Change signedness without changing order. Keep the bias in X5 for vavg. */
+static void vector_bias(struct tx *t, unsigned size)
+{
+	if (size == 2) {
+		x86_vmovdqu(B, false, X5, x86_rip(t->j->code + K_NEG));
+	} else {
+		x86_mov_ri(B, T0, size ? 0x8000 : 0x80);
+		x86_vmovd_from(B, X5, T0);
+		x86_vpbroadcast(B, size ? X86_VPBROADCASTW : X86_VPBROADCASTB, X5, X5);
+	}
+	x86_vpi(B, X86_VPXOR, X0, X0, X5);
+	x86_vpi(B, X86_VPXOR, X1, X1, X5);
+}
+
+static void vector_average(struct tx *t, unsigned size, bool sign)
+{
+	if (size == 2) {
+		/* ceil((A+B)/2) = (A|B) - ((A^B) >> 1), without overflow. */
+		x86_vpi(B, X86_VPXOR, X3, X0, X1);
+		x86_vpi(B, X86_VPOR, X0, X0, X1);
+		x86_vpsrd(B, sign, X3, X3, 1);
+		x86_vpi(B, X86_VPSUBD, X0, X0, X3);
+	} else {
+		if (sign)
+			vector_bias(t, size);
+		x86_vpi(B, size ? X86_VPAVGW : X86_VPAVGB, X0, X0, X1);
+		if (sign)
+			x86_vpi(B, X86_VPXOR, X0, X0, X5);
+	}
+}
+
+static void vector_cr6(struct tx *t)
+{
+	unsigned cr = rw(t, G_CR);
+	x86_alu_ri(B, X86_AND, 0, cr, ~0xF0);
+	x86_alu_rr(B, X86_XOR, 0, T0, T0);
+	x86_alu_rr(B, X86_XOR, 0, T1, T1);
+	x86_vpi(B, X86_VPCMPEQB, X1, X1, X1);
+	x86_vptest(B, X0, X1);                                  /* CF: all ones, ZF: all zero */
+	x86_setcc(B, X86_B, T0);
+	x86_setcc(B, X86_E, T1);
+	x86_shift_ri(B, X86_SHL, 0, T0, 7);
+	x86_shift_ri(B, X86_SHL, 0, T1, 5);
+	x86_alu_rr(B, X86_OR, 0, cr, T0);
+	x86_alu_rr(B, X86_OR, 0, cr, T1);
+}
+
+/* A nonzero difference in any lane sets the sticky saturation bit. */
+static void vector_sat(struct tx *t, unsigned diff)
+{
+	x86_alu_rr(B, X86_XOR, 0, T0, T0);
+	x86_vptest(B, diff, diff);
+	x86_setcc(B, X86_NE, T0);
+	x86_alu_mr(B, X86_OR, 0, x86_m(R_CPU, OFF(vmx.vscr)), T0);
+}
+
+static void vector_reverse(struct tx *t, unsigned x, unsigned key)
+{
+	x86_vex_rm(B, 2, 1, 0, 0x00, x, x, x86_rip(t->j->code + key), 0); /* vpshufb */
+}
+
+/* X0, X1 are the native-order operands. Preserve X2 for the final shuffle. */
+static void vector_saturate(struct tx *t, unsigned size, bool sign, bool sub, bool carry)
+{
+	static const enum x86_pi add[] = { X86_VPADDB, X86_VPADDW, X86_VPADDD };
+	static const enum x86_pi diff[] = { X86_VPSUBB, X86_VPSUBW, X86_VPSUBD };
+	if (!carry || !sub)
+		x86_vpi(B, sub ? diff[size] : add[size], X3, X0, X1);
+	if (size < 2) {
+		static const enum x86_pi sat[][2] = {
+			{ X86_VPADDUSB, X86_VPADDUSW }, { X86_VPADDSB, X86_VPADDSW },
+			{ X86_VPSUBUSB, X86_VPSUBUSW }, { X86_VPSUBSB, X86_VPSUBSW }
+		};
+		x86_vpi(B, sat[2 * sub + sign][size], X0, X0, X1);
+		/* Saturation iff any lane differs from the wrapping result. */
+		x86_vpi(B, X86_VPXOR, X4, X0, X3);
+	} else if (!sign) {
+		/* Carry on sum < A; borrow on A < B (vsubcuw returns !borrow). */
+		if (!sub)
+			x86_vmovapd(B, X1, X3);
+		vector_bias(t, 2);
+		x86_vpi(B, X86_VPCMPGTD, X4, sub ? X1 : X0, sub ? X0 : X1);
+		if (carry) {
+			if (sub) {
+				x86_vpi(B, X86_VPCMPEQB, X5, X5, X5);
+				x86_vpi(B, X86_VPXOR, X4, X4, X5);
+			}
+			x86_vpsrd(B, false, X0, X4, 31);
+			return;
+		}
+		x86_vpi(B, sub ? X86_VPANDN : X86_VPOR, X0, X4, X3);
+	} else {
+		/* Overflow if R differs in sign from A and (add: R differs
+		 * from B; sub: A differs from B). Clamp according to A's sign. */
+		x86_vpi(B, X86_VPXOR, X4, X0, X3);
+		x86_vpi(B, X86_VPXOR, X1, X1, sub ? X0 : X3);
+		x86_vpi(B, X86_VPAND, X4, X4, X1);
+		x86_vpsrd(B, true, X4, X4, 31);
+		x86_vpsrd(B, true, X0, X0, 31);
+		x86_vpi(B, X86_VPCMPEQB, X5, X5, X5);
+		x86_vpsrd(B, false, X5, X5, 1);
+		x86_vpi(B, X86_VPXOR, X0, X0, X5);
+		x86_vpblendvb(B, X0, X3, X0, X4);
+	}
+	vector_sat(t, X4);
+}
+
+#include "vmx_pack_x86.inc"
+#include "vmx_mul_x86.inc"
+#include "vmx_convert_x86.inc"
+#include "vmx_compare_x86.inc"
+#include "vmx_estimate_x86.inc"
+
+/* Classic AltiVec. VRs stay in memory in guest byte order, so XMM byte 0
+ * is the guest's first byte. Only arithmetic needs a lane byte swap. Use
+ * scratch XMM registers and store once, after reading all aliased inputs. */
+static int insn4(struct tx *t, uint32_t i)
+{
+	if (!t->j->altivec)
+		return STOPPED;
+
+	unsigned d = (i >> 21) & 31, a = (i >> 16) & 31, b = (i >> 11) & 31, c = (i >> 6) & 31;
+	unsigned xo = i & 0x7FF, va = i & 63, size = c & 3;
+	if (va == 46 || va == 47 || xo == 10 || xo == 74 || xo == 198 || xo == 454 || xo == 710) {
+		vector_float(t, i, false);
+		return EMITTED;
+	}
+	if (!a && (xo & ~0xC0u) == 266) {
+		vector_estimate(t, xo, b, d);
+		return EMITTED;
+	}
+	if (vector_convert(t, i) || vector_compare_fp(t, i) || vector_pack_shift(t, i) || vector_multiply(t, i))
+		return EMITTED;
+	if (xo == 1540 && !a && !b) { /* mfvscr */
+		x86_vpi(B, X86_VPXOR, X0, X0, X0);
+		x86_vmovdqu(B, true, X0, vr(d));
+		ld32(t, T0, OFF(vmx.vscr));
+		x86_movbe(B, true, 4, T0, x86_m(R_CPU, vr(d).disp + 12));
+		return EMITTED;
+	}
+	if (xo == 1604 && !d && !a) { /* mtvscr */
+		x86_movbe(B, false, 4, T0, x86_m(R_CPU, vr(b).disp + 12));
+		x86_alu_ri(B, X86_AND, 0, T0, 0x10001);
+		st32(t, T0, OFF(vmx.vscr));
+		return EMITTED;
+	}
+	static const enum x86_broadcast splat[] = { X86_VPBROADCASTB, X86_VPBROADCASTW, X86_VPBROADCASTD };
+	enum x86_pi op;
+	bool reverse = false;
+	unsigned group = xo & ~0xC0u;
+	bool sign = (xo & 0x100) != 0;
+	if (size < 3) {
+		switch (group) {
+		case 0x100: case 0x500:                         /* vaddcuw, vsubcuw */
+			if (size != 2)
+				goto slow;
+			/* fall through */
+		case 0x200: case 0x300: case 0x600: case 0x700: { /* saturating add/sub */
+			bool carry = !(xo & 0x200);
+			vector_inputs(t, a, b, size);
+			vector_saturate(t, size, sign && !carry, xo & 0x400, carry);
+			goto native_result;
+		}
+		case 0x002: case 0x102: case 0x202: case 0x302: { /* max/min */
+			static const enum x86_pi minmax[][3] = {
+				{ X86_VPMAXUB, X86_VPMAXUW, X86_VPMAXUD }, { X86_VPMAXSB, X86_VPMAXSW, X86_VPMAXSD },
+				{ X86_VPMINUB, X86_VPMINUW, X86_VPMINUD }, { X86_VPMINSB, X86_VPMINSW, X86_VPMINSD }
+			};
+			vector_inputs(t, a, b, size);
+			x86_vpi(B, minmax[xo >> 8][size], X0, X0, X1);
+			goto native_result;
+		}
+		case 0x402: case 0x502:                         /* average */
+			vector_inputs(t, a, b, size);
+			vector_average(t, size, sign);
+			goto native_result;
+		case 0x006: case 0x406:                         /* equal */
+		case 0x206: case 0x606: case 0x306: case 0x706: { /* greater than */
+			static const enum x86_pi eq[] = { X86_VPCMPEQB, X86_VPCMPEQW, X86_VPCMPEQD };
+			static const enum x86_pi gt[] = { X86_VPCMPGTB, X86_VPCMPGTW, X86_VPCMPGTD };
+			bool greater = (xo & 0x200) != 0;
+			vector_inputs(t, a, b, greater ? size : 0);
+			if (greater && !sign)
+				vector_bias(t, size);
+			x86_vpi(B, greater ? gt[size] : eq[size], X0, X0, X1);
+			if (xo & 0x400)
+				vector_cr6(t);
+			goto store;                             /* masks are byte-order invariant */
+		}
+		}
+	}
+	switch (xo) {
+	case 0x404: op = X86_VPAND; break;                      /* vand */
+	case 0x444: op = X86_VPANDN; break;                     /* vandc */
+	case 0x484: case 0x504: op = X86_VPOR; break;           /* vor, vnor */
+	case 0x4C4: op = X86_VPXOR; break;                      /* vxor */
+	case 0x000: case 0x040: case 0x080:                     /* vaddubm, vadduhm, vadduwm */
+	case 0x400: case 0x440: case 0x480: {                   /* vsububm, vsubuhm, vsubuwm */
+		static const enum x86_pi add[] = { X86_VPADDB, X86_VPADDW, X86_VPADDD };
+		static const enum x86_pi sub[] = { X86_VPSUBB, X86_VPSUBW, X86_VPSUBD };
+		op = (xo & 0x400) ? sub[size] : add[size];
+		reverse = size != 0;
+		break;
+	}
+	case 0x00C: op = X86_VPUNPCKLBW; break;                 /* vmrghb */
+	case 0x04C: op = X86_VPUNPCKLWD; break;                 /* vmrghh */
+	case 0x08C: op = X86_VPUNPCKLDQ; break;                 /* vmrghw */
+	case 0x10C: op = X86_VPUNPCKHBW; break;                 /* vmrglb */
+	case 0x14C: op = X86_VPUNPCKHWD; break;                 /* vmrglh */
+	case 0x18C: op = X86_VPUNPCKHDQ; break;                 /* vmrglw */
+	case 0x20C: case 0x24C: case 0x28C:                     /* vspltb, vsplth, vspltw */
+		if (a >= (16u >> size))
+			goto slow;
+		x86_vpbroadcast_m(B, splat[size], X0, x86_m(R_CPU, vr(b).disp + (int32_t)(a << size)));
+		goto store;
+	case 0x30C: case 0x34C: case 0x38C: {                   /* vspltisb, vspltish, vspltisw */
+		if (b)
+			goto slow;
+		uint32_t imm = (a ^ 16u) - 16u;
+		if (size == 1)
+			imm = __builtin_bswap16((uint16_t)imm);
+		if (size == 2)
+			imm = __builtin_bswap32(imm);
+		x86_mov_ri(B, T0, imm);
+		x86_vmovd_from(B, X0, T0);
+		x86_vpbroadcast(B, splat[size], X0, X0);
+		goto store;
+	}
+	default:
+		if (va != 42 && va != 43 && !(va == 44 && c < 16))
+			goto slow;
+		x86_vmovdqu(B, false, X0, vr(a));
+		x86_vmovdqu(B, false, X1, vr(b));
+		if (va == 44) {                                 /* vsldoi */
+			x86_vpalignr(B, X0, X1, X0, c);
+			goto store;
+		}
+		x86_vmovdqu(B, false, X2, vr(c));
+		if (va == 42) {                                 /* vsel */
+			x86_vpi(B, X86_VPANDN, X0, X2, X0);
+			x86_vpi(B, X86_VPAND, X1, X2, X1);
+			x86_vpi(B, X86_VPOR, X0, X0, X1);
+		} else {                                        /* vperm */
+			/* Clear the high bits (bit 7 would zero the byte), shuffle by
+			 * the low nibble, then move bit 4 into each byte's sign bit. */
+			x86_vpd_m(B, X86_VANDPD, X2, X2, x86_rip(t->j->code + K_PERM));
+			x86_vpshufb(B, X0, X0, X2);
+			x86_vpshufb(B, X1, X1, X2);
+			x86_vpsllw(B, X2, X2, 3);
+			x86_vpblendvb(B, X0, X0, X1, X2);
+		}
+		goto store;
+	}
+
+	vector_inputs(t, a, b, reverse ? size : 0);
+	if (op == X86_VPANDN)                                  /* VPANDN complements its first input */
+		x86_vpi(B, op, X0, X1, X0);
+	else
+		x86_vpi(B, op, X0, X0, X1);
+	if (xo == 0x504) {
+		x86_vpi(B, X86_VPCMPEQB, X1, X1, X1);
+		x86_vpi(B, X86_VPXOR, X0, X0, X1);
+	}
+	if (!reverse)
+		goto store;
+native_result:
+	if (size)
+		x86_vpshufb(B, X0, X0, X2);
+store:
+	x86_vmovdqu(B, true, X0, vr(d));
+	return EMITTED;
+slow:
+	return STOPPED; /* reserved opcode or operands */
+}
+
 static int insn(struct tx *t, uint32_t i)
 {
 	unsigned op = i >> 26, rd_ = (i >> 21) & 31, ra = (i >> 16) & 31;
@@ -2879,7 +3337,7 @@ static int insn(struct tx *t, uint32_t i)
 	case 17:                                /* sc */
 		return system_call(t, i);
 	case 4:                                 /* AltiVec */
-		return STOPPED;
+		return insn4(t, i);
 	case 7: {                                                       /* mulli */
 		unsigned a = rd(t, ra);
 		x86_imul_rri(B, 0, wr(t, rd_), a, simm);
@@ -3078,6 +3536,7 @@ static struct jit_block *translate_upto(struct jit *j, uint32_t pc0, unsigned ma
 	t.nsld = 0;
 	t.nool = 0;
 	t.nfps = 0;
+	t.nruns = 0;
 	t.fp_mode_ok = false;
 	t.nstored = 0;
 	rc_reset(&t);
@@ -3150,6 +3609,7 @@ static struct jit_block *translate_upto(struct jit *j, uint32_t pc0, unsigned ma
 	slow_loads(&t);
 	slow_ios(&t);
 	slow_fps(&t);
+	vector_nj_runs(&t);
 	ools(&t);
 	rc_reset(&t);
 
@@ -3339,6 +3799,18 @@ static void build_stubs(struct jit *j)
 	static const uint8_t saved[] = { X86_RBP, X86_RBX, X86_R12, X86_R13, X86_R14, X86_R15 };
 
 	/* constants (16 bytes each, for the packed logical operations) */
+	for (unsigned k = 0; k < 16; k++)
+		x86_byte(B, 31);                /* K_PERM */
+	for (unsigned k = 0; k < 16; k++)
+		x86_byte(B, k ^ 1);             /* K_REV16 */
+	for (unsigned k = 0; k < 16; k++)
+		x86_byte(B, k ^ 3);             /* K_REV32 */
+	for (unsigned k = 0; k < 4; k++)
+		x86_imm(B, 0x80000000u, 4);     /* K_NEG */
+	for (unsigned k = 0; k < 4; k++)
+		x86_imm(B, 0x7F800000u, 4);     /* K_INF */
+	for (unsigned k = 0; k < 4; k++)
+		x86_imm(B, 0x00400000u, 4);     /* K_QUIET */
 	j->k_sign = t->x.p;
 	x86_imm(B, 0x8000000000000000ull, 8);
 	x86_imm(B, 0, 8);

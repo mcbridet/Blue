@@ -88,6 +88,7 @@ struct mp_regs {
 	uint32_t gpr[32];
 	uint64_t fpr[32];
 	uint32_t cr, xer, lr, ctr, pc, fpscr;
+	struct vmx_saved vectors;
 };
 
 struct mp_notify {

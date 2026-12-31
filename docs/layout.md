@@ -5,9 +5,12 @@ What's where in Blue's source tree.
 ```
 src/      be.h, lzss.c, rom.c + parcels.c, mem.c (flat 4 GB guest space, its page
           flags, pages watched for writes),
-          ppc.c + ppc_exec.inc + ppc_fp.c (interpreter), jit.c (the JIT's
+          ppc.c + ppc_exec.inc + ppc_fp.c (interpreter), vmx_int.c + vmx_perm.c
+          + vmx_fp.c (G4 AltiVec), jit.c (the JIT's
           runtime), jit_a64.c + a64.h and jit_x86.c + x86.h (its AArch64
-          and x86-64 translators), nk.c (native kernel), clock.c (the guest's wall clock), mp.c (its Multiprocessing
+          and x86-64 translators, including vmx_*_a64.inc and vmx_*_x86.inc
+          for AltiVec operations), nk.c (native kernel),
+          clock.c (the guest's wall clock), mp.c (its Multiprocessing
           Services, NanoKernel 2's), priv.c (supervisor mode: the skeleton key),
           physmap.c (pages the VM Manager calls point at other physical pages),
           bootinfo.c + devtree.c (Trampoline replacement, device tree),
@@ -87,7 +90,7 @@ art/      blue.svg (the icon's master), finder-icons.txt (the Finder
           (macOS: the executable's and Blue.app's), blue.desktop (Linux)
 docs/     the documentation (README.md lists it): guide.md (user guide), how Blue works,
           building, debugging, findings.md (what was found along the way),
-          roadmap.md (what's next), nk2-reference.md (Mac OS
+          nk2-reference.md (Mac OS
           9.1 under QEMU: what Apple's NanoKernel 2 does), images/ (the
           user guide's screenshots)
 site/     the website (index.html, style.css, main.js, its icons)

@@ -1,7 +1,8 @@
 /*
  * x86-64 instruction encodings for the JIT (Intel SDM volume 2): legacy
  * prefixes, REX and VEX, ModRM, SIB and displacements, for the integer,
- * BMI1/BMI2, MOVBE and LZCNT instructions and AVX's scalar doubles. `w`
+ * BMI1/BMI2, MOVBE and LZCNT instructions, and AVX/AVX2 scalar doubles
+ * and packed integers. `w`
  * selects 64-bit (1) or 32-bit (0) operation; 32-bit operations clear the
  * upper half of their destination.
  */
@@ -595,6 +596,102 @@ static inline void x86_pop(struct x86_buf *b, unsigned r)
 static inline void x86_int3(struct x86_buf *b)
 {
 	x86_byte(b, 0xCC);
+}
+
+/* ---- AVX/AVX2: packed integers (128 bits) ---- */
+
+static inline void x86_vmovdqu(struct x86_buf *b, bool store, unsigned x, struct x86_mem m)
+{
+	x86_vex_rm(b, 1, 2, 0, store ? 0x7F : 0x6F, x, 0, m, 0);
+}
+
+enum x86_pi {
+	X86_VPUNPCKLBW = 0x60, X86_VPUNPCKLWD, X86_VPUNPCKLDQ,
+	X86_VPUNPCKHBW = 0x68, X86_VPUNPCKHWD, X86_VPUNPCKHDQ,
+	X86_VPCMPGTB = 0x64, X86_VPCMPGTW, X86_VPCMPGTD,
+	X86_VPCMPEQB = 0x74, X86_VPCMPEQW, X86_VPCMPEQD,
+	X86_VPSUBUSB = 0xD8, X86_VPSUBUSW, X86_VPMINUB, X86_VPAND,
+	X86_VPADDUSB = 0xDC, X86_VPADDUSW, X86_VPMAXUB, X86_VPANDN,
+	X86_VPAVGB = 0xE0, X86_VPAVGW = 0xE3,
+	X86_VPSUBSB = 0xE8, X86_VPSUBSW, X86_VPMINSW, X86_VPOR,
+	X86_VPADDSB = 0xEC, X86_VPADDSW, X86_VPMAXSW, X86_VPXOR,
+	X86_VPSUBB = 0xF8, X86_VPSUBW, X86_VPSUBD, X86_VPADDB = 0xFC, X86_VPADDW, X86_VPADDD,
+	/* Bit 8 selects the 0F38 opcode map. */
+	X86_VPMINSB = 0x138, X86_VPMINSD, X86_VPMINUW, X86_VPMINUD,
+	X86_VPMAXSB, X86_VPMAXSD, X86_VPMAXUW, X86_VPMAXUD
+};
+
+static inline void x86_vpi(struct x86_buf *b, enum x86_pi op, unsigned d, unsigned a, unsigned s)
+{
+	x86_vex_rr(b, 1 + (op >> 8), 1, 0, op & 255, d, a, s);
+}
+
+static inline void x86_vptest(struct x86_buf *b, unsigned a, unsigned s)
+{
+	x86_vex_rr(b, 2, 1, 0, 0x17, a, 0, s);
+}
+
+static inline void x86_vpsrd(struct x86_buf *b, bool arithmetic, unsigned d, unsigned s, unsigned count)
+{
+	x86_vex_rr(b, 1, 1, 0, 0x72, arithmetic ? 4 : 2, d, s);
+	x86_byte(b, count);
+}
+
+static inline void x86_vpshufb(struct x86_buf *b, unsigned d, unsigned a, unsigned mask)
+{
+	x86_vex_rr(b, 2, 1, 0, 0x00, d, a, mask);
+}
+
+static inline void x86_vpsllw(struct x86_buf *b, unsigned d, unsigned s, unsigned count)
+{
+	x86_vex_rr(b, 1, 1, 0, 0x71, 6, d, s);
+	x86_byte(b, count);
+}
+
+static inline void x86_vpblendvb(struct x86_buf *b, unsigned d, unsigned a, unsigned s, unsigned mask)
+{
+	x86_vex_rr(b, 3, 1, 0, 0x4C, d, a, s);
+	x86_byte(b, mask << 4);
+}
+
+static inline void x86_vpalignr(struct x86_buf *b, unsigned d, unsigned hi, unsigned lo, unsigned count)
+{
+	x86_vex_rr(b, 3, 1, 0, 0x0F, d, hi, lo);
+	x86_byte(b, count);
+}
+
+enum x86_broadcast { X86_VPBROADCASTB = 0x78, X86_VPBROADCASTW = 0x79, X86_VPBROADCASTD = 0x58 };
+
+static inline void x86_vpbroadcast(struct x86_buf *b, enum x86_broadcast op, unsigned d, unsigned s)
+{
+	x86_vex_rr(b, 2, 1, 0, op, d, 0, s);
+}
+
+static inline void x86_vpbroadcast_m(struct x86_buf *b, enum x86_broadcast op, unsigned d, struct x86_mem m)
+{
+	x86_vex_rm(b, 2, 1, 0, op, d, 0, m, 0);
+}
+
+/* ---- AVX/FMA3: four single-precision lanes ---- */
+static inline void x86_vaddsubps(struct x86_buf *b, bool sub, unsigned d, unsigned a, unsigned s)
+{
+	x86_vex_rr(b, 1, 0, 0, sub ? 0x5C : 0x58, d, a, s);
+}
+
+static inline void x86_vfma231ps(struct x86_buf *b, bool sub, unsigned d, unsigned a, unsigned s)
+{
+	x86_vex_rr(b, 2, 1, 0, sub ? 0xBA : 0xB8, d, a, s);
+}
+
+static inline void x86_vcmpps(struct x86_buf *b, unsigned d, unsigned a, unsigned s, unsigned pred)
+{
+	x86_vex_rr(b, 1, 0, 0, 0xC2, d, a, s);
+	x86_byte(b, pred);
+}
+
+static inline void x86_vmovmskps(struct x86_buf *b, unsigned d, unsigned s)
+{
+	x86_vex_rr(b, 1, 0, 0, 0x50, d, 0, s);
 }
 
 /* ---- AVX: scalar doubles ---- */

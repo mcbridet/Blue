@@ -72,6 +72,7 @@ static int usage(void)
 		"                               on 7.1.2, 7.5.3 (see the README) and 8.1\n"
 		"      --enabler <file>         MacBinary System Enabler for Old World Mode\n"
 		"      --ram <MB>               RAM size (default 128)\n"
+		"      --cpu g3|g4              G3 (750, default) or G4 (7400, AltiVec)\n"
 		"      --headless               no window: guest time counts instructions (runs are\n"
 		"                               reproducible) unless --realtime, until --max\n"
 		"      --realtime               with --headless: guest time follows the host clock\n"
@@ -194,7 +195,7 @@ static int usage(void)
 		"                               the launcher, or the settings file): it's the one\n"
 		"                               started without the option from then on\n"
 		"      --save                   keep the machine these options describe (the drives,\n"
-		"                               RAM, ROM, NVRAM, shared folder, floppies, scale,\n"
+		"                               CPU, RAM, ROM, NVRAM, shared folder, floppies, scale,\n"
 		"                               status bar, network, forwarded ports, modem, USB,\n"
 		"                               sound and GPU options, with\n"
 		"                               the saved machine's for what isn't given) in the\n"
@@ -530,7 +531,7 @@ static int check_usb_startup(const struct nk_boot_options *opt, const char *rom)
  * time without a script, or --settings FILE. 0, or the exit status.
  */
 static int saved_machine(struct nk_boot_options *opt, const char **rom, const char **share, bool ram_given,
-			 bool scale_given, bool save, const char *machine)
+			 bool cpu_given, bool scale_given, bool save, const char *machine)
 {
 	static struct settings file;
 	static struct settings_machine given, whole;     /* (what the options point into stays) */
@@ -545,6 +546,8 @@ static int saved_machine(struct nk_boot_options *opt, const char **rom, const ch
 		return save || machine ? 2 : check_usb_startup(opt, *rom);
 	}
 	bool fits = machinecfg_from_options(&given, opt, *rom, *share, ram_given, scale_given);
+	if (cpu_given)                 /* --cpu g3 overrides a saved G4 too */
+		given.g4 = opt->g4;
 	/* (a file that can't be read is said by the run: it goes by its options and Blue's own settings) */
 	bool unread = settings_load(&file, path, why, sizeof why) != 0;
 	if (save && (unread || !fits)) {
@@ -736,7 +739,7 @@ static int cmd_boot(int argc, char **argv)
 		.trace_reg = -1,
 	};
 	bool max_given = false, instruction_time = false, headless = false, ram_given = false, scale_given = false;
-	bool save = false;
+	bool save = false, cpu_given = false;
 	const char *machine = NULL;
 	const char *rom_path = NULL, *share_dir = NULL;
 	for (int k = 0; k < argc; k++) {
@@ -746,6 +749,13 @@ static int cmd_boot(int argc, char **argv)
 			opt.old_world = true;
 		} else if (strcmp(argv[k], "--enabler") == 0 && k + 1 < argc) {
 			opt.enabler = argv[++k];
+		} else if (strcmp(argv[k], "--cpu") == 0) {
+			if (++k == argc || (strcmp(argv[k], "g3") && strcmp(argv[k], "g4"))) {
+				fprintf(stderr, "--cpu must be g3 or g4\n");
+				return 2;
+			}
+			opt.g4 = !strcmp(argv[k], "g4");
+			cpu_given = true;
 		} else if (strcmp(argv[k], "--ram") == 0 && k + 1 < argc) {
 			unsigned long mb = strtoul(argv[++k], NULL, 0);
 			if (mb < 8 || mb > 1024) {
@@ -945,7 +955,7 @@ static int cmd_boot(int argc, char **argv)
 		opt.realtime = false;
 	if (opt.window && !max_given)
 		opt.max_insns = UINT64_MAX;     /* run until the window is closed */
-	int saved = saved_machine(&opt, &rom_path, &share_dir, ram_given, scale_given, save, machine);
+	int saved = saved_machine(&opt, &rom_path, &share_dir, ram_given, cpu_given, scale_given, save, machine);
 	if (saved)
 		return saved;
 	if (argc < 1 && !opt.disks)             /* (nothing saved to start) */

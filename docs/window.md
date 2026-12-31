@@ -281,8 +281,13 @@ isn't started from another disk). The shared folder and the temporary startup
 floppy each take one of the Mac's eight disk slots.
 
 <p align="center">
-  <img src="images/launcher-settings.png" width="680" alt="Mac & Startup with Advanced expanded to show the ROM and NVRAM paths">
+  <img src="images/launcher-settings.png" width="680" alt="Mac & Startup with G3 and G4 processor choices, memory and startup options">
 </p>
+
+**Mac & Startup** saves CPU Throttle, Fast Start, Idle Sleep, JIT Compilation,
+Fast Memory and Loop Optimisation for the next start. Turning off JIT Compilation
+disables the last two controls and keeps their saved values. The F12 menu's
+CPU Throttle changes the current session.
 
 **File paths** (`launch_file()`): Mac & Startup > Advanced holds the ROM
 and NVRAM paths. Modem holds the phone book. Each has a text field,
@@ -509,7 +514,7 @@ by `launcher_attach()` in `settings_start()` (`src/nk.c`) and kept on the
 machine's thread; it differs in what it's compared with. `running` is
 the machine the run was started with, and `pending` is
 `machinecfg_restart_needed()`: whether what's chosen differs from it in what only a
-restart changes (memory, drives, floppies, shared folder, ROM file, NVRAM,
+restart changes (processor, memory, drives, floppies, shared folder, ROM file, NVRAM,
 the network, modem, sound and GPU switches; a switch not given is what it is
 without the file, and 128 MB is memory not given). The window's scale,
 whole-number scaling, status bar and seamless mode aren't compared: they're the window's

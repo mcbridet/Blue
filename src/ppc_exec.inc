@@ -424,6 +424,38 @@
 			}
 			break;
 		}
+		case 6: case 38: {                                      /* lvsl, lvsr */
+			if (!c->altivec || RC(i))
+				EXIT(PPC_EXIT_ILLEGAL);
+			unsigned shift = (RA0(i) + g[RB(i)]) & 15;
+			unsigned first = XO10(i) == 6 ? shift : 16 - shift;
+			for (unsigned k = 0; k < 16; k++)
+				c->vmx.vr[RD(i)][k] = (uint8_t)(first + k);
+			break;
+		}
+		case 7: case 39: case 71: case 103: case 359:           /* lvebx, lvehx, lvewx, lvx, lvxl */
+		case 135: case 167: case 199: case 231: case 487: {     /* stvebx, stvehx, stvewx, stvx, stvxl */
+			if (!c->altivec || RC(i))
+				EXIT(PPC_EXIT_ILLEGAL);
+			/* Element accesses select a lane by address. Whole vectors
+			 * ignore the low four bits, even at the end of a page. */
+			unsigned kind = (XO10(i) >> 5) & 3;
+			unsigned n = kind == 3 ? 16 : 1u << kind;
+			uint32_t ea = (RA0(i) + g[RB(i)]) & ~(n - 1u);
+			uint8_t *lane = &c->vmx.vr[RD(i)][ea & 15];
+			if (XO10(i) & 128) {
+				CHECK_W(ea, n);
+				memcpy(mem_ptr(m, ea), lane, n);
+			} else {
+				CHECK_R(ea, n);
+				memcpy(lane, mem_ptr(m, ea), n);
+			}
+			break;
+		}
+		case 342: case 374: case 822:                           /* dst[t], dstst[t], dss[all] */
+			if (!c->altivec || RC(i) || (RD(i) & 12) || (XO10(i) == 822 && (RA(i) || RB(i))))
+				EXIT(PPC_EXIT_ILLEGAL);
+			break;                                          /* cache hints */
 		case 1014: {                                            /* dcbz */
 			uint32_t ea = (RA0(i) + g[RB(i)]) & ~31u;
 			CHECK_W(ea, 32);
@@ -562,7 +594,11 @@
 			EXIT(PPC_EXIT_ILLEGAL);
 		break;
 	case 4:                                                         /* AltiVec */
-		EXIT(PPC_EXIT_UNIMPL);
+		if (!c->altivec)
+			EXIT(PPC_EXIT_UNIMPL);
+		if (!vmx_perm(c, i) && !vmx_int(c, i) && !vmx_fp(c, i))
+			EXIT(PPC_EXIT_ILLEGAL);
+		break;
 	default:
 		EXIT(PPC_EXIT_ILLEGAL);
 	}

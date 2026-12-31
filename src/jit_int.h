@@ -13,6 +13,7 @@
 #include <stdint.h>
 
 #include "jit.h"
+#include "vmx.h"
 
 #if defined(__aarch64__) && (defined(__linux__) || defined(__APPLE__))
 #define JIT_A64 1
@@ -28,6 +29,51 @@
 
 #define CODE_SIZE (64u << 20)
 #define MAX_BLOCK_INSNS 128u
+
+/* A write-through cache of VMX registers in host word order. Runs of
+ * consecutive vector FP operations share it. Any other instruction (even
+ * a branch folded into a block) ends a run, so side exits, callbacks and
+ * context switches always see the current state in memory. VSCR.NJ is
+ * constant throughout a run, so denormals need only be flushed on load
+ * and after arithmetic, never again when reusing a register. */
+#define VMX_SLOTS 8
+struct vmx_cache {
+	unsigned next;
+	uint8_t reg[VMX_SLOTS];          /* guest VR + 1, zero if unused */
+	unsigned used[VMX_SLOTS];        /* instruction index + 1 */
+};
+
+/* VSCR can't change in a consecutive run of vector FP instructions. One
+ * test selects the out-of-line version that flushes subnormal lanes. */
+struct vmx_run {
+	void *at, *back;
+	unsigned first, end;
+};
+
+/* Choose a slot to read or overwrite. Keep the current instruction's
+ * inputs live until after the NaN fixup, even when vD aliases a source. */
+static inline unsigned vmx_slot(struct vmx_cache *cache, unsigned vr, bool *load)
+{
+	unsigned victim = 0;
+	for (unsigned s = 0; s < VMX_SLOTS; s++) {
+		if (cache->reg[s] == vr + 1) {
+			if (load || cache->used[s] != cache->next) {
+				if (load)
+					*load = false;
+				cache->used[s] = cache->next;
+				return s;
+			}
+			cache->reg[s] = 0; /* the old input dies after this instruction */
+		}
+		if (cache->used[s] < cache->used[victim])
+			victim = s;
+	}
+	if (load)
+		*load = true;
+	cache->reg[victim] = (uint8_t)(vr + 1);
+	cache->used[victim] = cache->next;
+	return victim;
+}
 #define GUEST_PAGES (1u << (32 - MEM_PAGE_SHIFT))
 #define MAX_BLOCKS (1u << 20)
 #define MAX_CODE_PAGES (1u << 16)
@@ -103,6 +149,7 @@ struct jit_state {
 	uint32_t scratch;
 	uint64_t mmio_return;           /* (the mmio stub's) */
 	uint32_t mmio_exit;             /* how generated code leaves after an access the hook did */
+	_Alignas(16) double vmx_k[VMX_CONSTANTS][2]; /* duplicated for packed double operations */
 };
 
 /* An opcode-59 or 63 operation in fp_op: 16 bits, nonzero */
@@ -135,6 +182,7 @@ struct jit {
 	uint8_t match_reg;
 	bool running;                   /* generated code is running (in a call into C) */
 	bool flush_pending;
+	bool altivec;                   /* processor mode used to translate the cached blocks */
 	unsigned hot;                   /* interpreted runs before a block is translated */
 	/*
 	 * Block table for generated code: l1[guest page][word] is the code of
@@ -151,7 +199,7 @@ struct jit {
 	uint32_t nblocks;
 
 	/* fastmem: generated code's view of guest memory, and its accesses that may fault */
-	bool fastmem;
+	bool fastmem, loop_optimisation;
 	uint8_t *view;
 	unsigned host_shift;            /* host page size */
 	uint8_t *host_prot;             /* per host page of the view */

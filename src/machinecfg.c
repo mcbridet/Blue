@@ -57,6 +57,18 @@ bool machinecfg_from_options(struct settings_machine *m, const struct nk_boot_op
 		  copy_path(m->phonebook, opt->modem_phonebook) && copy_path(m->enabler, opt->enabler);
 	if (ram)
 		m->ram_mb = opt->ram_size >> 20;
+	if (opt->g4)
+		m->g4 = 1;
+	if (opt->no_fast_start)
+		m->fast_start = 0;
+	if (opt->no_idle)
+		m->idle_sleep = 0;
+	if (opt->interp)
+		m->jit = 0;
+	if (opt->no_fast_memory)
+		m->fast_memory = 0;
+	if (opt->no_loop_optimisation)
+		m->loop_optimisation = 0;
 	if (scale)
 		m->scale = (int8_t)opt->scale;
 	if (opt->no_gpu)
@@ -75,9 +87,7 @@ bool machinecfg_from_options(struct settings_machine *m, const struct nk_boot_op
 		m->integer_scale = 1;
 	if (opt->seamless)
 		m->seamless = 1;
-	if (opt->slow_68k)
-		m->slow_68k = 1;
-	m->mhz_68k = opt->mhz_68k;
+	m->throttle_mhz = opt->throttle_mhz;
 	for (unsigned k = 0; k < opt->disks && k < SETTINGS_DRIVES; k++) {
 		struct settings_drive *d = &m->drive[m->drives++];
 		d->cdrom = opt->cdrom[k];
@@ -113,6 +123,13 @@ void machinecfg_apply(const struct settings_machine *m, struct nk_boot_options *
 {
 	if (m->ram_mb)
 		opt->ram_size = (uint32_t)m->ram_mb << 20;
+	if (m->g4 >= 0)
+		opt->g4 = m->g4 == 1;
+	opt->no_fast_start |= m->fast_start == 0;
+	opt->no_idle |= m->idle_sleep == 0;
+	opt->interp |= m->jit == 0;
+	opt->no_fast_memory |= m->fast_memory == 0;
+	opt->no_loop_optimisation |= m->loop_optimisation == 0;
 	if (m->rom[0])
 		*rom = m->rom;
 	if (m->enabler[0])
@@ -134,10 +151,7 @@ void machinecfg_apply(const struct settings_machine *m, struct nk_boot_options *
 	opt->no_status_bar = m->status_bar == 0 ? true : opt->no_status_bar;
 	opt->integer_scale = m->integer_scale == 1 ? true : opt->integer_scale;
 	opt->seamless = m->seamless == 1 ? true : opt->seamless;
-	if (m->slow_68k >= 0)
-		opt->slow_68k = m->slow_68k == 1;
-	if (m->mhz_68k)
-		opt->mhz_68k = m->mhz_68k;
+	opt->throttle_mhz = m->throttle_mhz;
 	if (m->drives) {
 		opt->disks = m->drives;
 		for (unsigned k = 0; k < m->drives; k++) {
@@ -171,6 +185,9 @@ void machinecfg_apply(const struct settings_machine *m, struct nk_boot_options *
 void machinecfg_reset(struct nk_boot_options *opt)
 {
 	opt->ram_size = (uint32_t)MACHINECFG_DEFAULT_RAM_MB << 20;
+	opt->g4 = false;
+	opt->no_fast_start = opt->no_fast_memory = opt->no_loop_optimisation = false;
+	opt->no_idle = opt->interp = false;
 	memset(opt->disk, 0, sizeof opt->disk);
 	memset(opt->cdrom, 0, sizeof opt->cdrom);
 	opt->disks = 0;
@@ -195,8 +212,7 @@ void machinecfg_reset(struct nk_boot_options *opt)
 	opt->scale = 0;
 	opt->integer_scale = false;
 	opt->seamless = false;
-	opt->slow_68k = false;
-	opt->mhz_68k = 0;
+	opt->throttle_mhz = 0;
 	opt->no_gpu = opt->no_net = opt->no_modem = opt->no_sound = opt->no_status_bar = false;
 }
 
@@ -291,8 +307,13 @@ static bool is_on(int8_t v)
 
 bool machinecfg_restart_needed(const struct settings_machine *r, const struct settings_machine *w)
 {
-	if ((r->slow_68k == 1) != (w->slow_68k == 1) ||
-	    (w->slow_68k == 1 && (r->mhz_68k ? r->mhz_68k : 8) != (w->mhz_68k ? w->mhz_68k : 8)))
+	if ((r->g4 == 1) != (w->g4 == 1))
+		return true;
+	if (is_on(r->jit) != is_on(w->jit) || is_on(r->idle_sleep) != is_on(w->idle_sleep) ||
+	    is_on(r->fast_start) != is_on(w->fast_start) || is_on(r->fast_memory) != is_on(w->fast_memory) ||
+	    is_on(r->loop_optimisation) != is_on(w->loop_optimisation))
+		return true;
+	if (r->throttle_mhz != w->throttle_mhz)
 		return true;
 	if ((r->old_world == 1) != (w->old_world == 1) || (w->old_world == 1 && strcmp(r->enabler, w->enabler)))
 		return true;

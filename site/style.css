@@ -353,7 +353,27 @@ a:visited { color: var(--link-visited); }
   .notes { padding: 0 12px 8px 38px; color: #333; }
 }
 
-/* Compatibility matrix */
+/* How it works */
+
+.arch { margin: 20px auto; max-width: 760px; text-align: center; font: 13px/1.4 var(--text-font); }
+.arch strong, .arch span { display: block; }
+.arch .guest, .arch .host, .arch .iface { display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; gap: 8px; }
+.arch .guest > div, .arch .host > div, .arch .cpu, .arch .platform {
+  display: grid;
+  align-content: center;
+  padding: 10px;
+  border: 1px solid #333;
+  background: var(--plat-light);
+  box-shadow: inset 1px 1px #fff, inset -1px -1px var(--plat-mid);
+}
+.arch .cpu, .arch .host > div { background: var(--accent-light); }
+.arch .cpu, .arch .platform { margin-top: 8px; }
+.arch .iface { margin: 10px 0; padding: 6px; border-block: 3px double #000; }
+@media (max-width: 600px) {
+  .arch .guest, .arch .host, .arch .iface { grid-auto-flow: row; }
+}
+
+/* Comparison and compatibility matrix */
 
 .doc.compare-intro { padding-bottom: 18px; }
 .compare-wrap { overflow-x: auto; border-block: 1px solid #000; }
@@ -383,6 +403,15 @@ a:visited { color: var(--link-visited); }
 }
 .compare tbody tr + tr > * { border-top: 1px solid #e6e6e6; }
 .compare thead th:first-child, .compare tbody th { position: sticky; left: 0; z-index: 1; }
+
+.scroll-hint { display: none; margin: 8px; font-size: 13px; }
+@media (max-width: 803px) {
+  .scroll-hint { display: block; }
+}
+.runtimes thead th:first-child { width: 14%; }
+.runtimes thead th:nth-child(2) { background: var(--accent-light); }
+.runtimes td { padding: 8px; vertical-align: top; }
+.runtimes td:first-of-type { background: #ecfaff; }
 
 .matrix thead th:first-child { width: 19%; }
 .matrix thead th.experimental { background: #fff0bd; }

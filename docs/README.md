@@ -35,6 +35,8 @@
   software rasterizer and the GPU backend.
 - [jit.md](jit.md): the PowerPC JIT for AArch64 and x86-64, and its
   measurements.
+- [optimisations.md](optimisations.md): five performance ideas, existing
+  measurements and how to test each proposal.
 - [bring-up.md](bring-up.md): how Mac OS 8.5 through 9.2.2 started on Blue,
   and the [compatibility fixes for System 7 and Mac OS 8.1](bring-up.md#old-world-mode).
 - [findings.md](findings.md): what was found along the way, in detail:
@@ -57,10 +59,6 @@
   Trampoline and NanoKernel.
 - [nk2-reference.md](nk2-reference.md): what Apple's NanoKernel 2 does,
   found under QEMU.
-
-## What's next
-
-- [roadmap.md](roadmap.md): the next steps.
 
 ## Acknowledgements
 

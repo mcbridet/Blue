@@ -55,7 +55,7 @@ static void enter(void)
 	cpu.gpr[7] = 0;
 	CHECK(priv_skeleton_key(&p, cpu.gpr));
 	CHECK(priv_supervisor(&p));
-	CHECK_EQ(p.msr, 0x1022);
+	CHECK_EQ(p.msr, 0x1022 | (p.spr[SPR_PVR] == PPC_PVR_7400 ? MSR_VEC : 0));
 }
 
 static uint32_t mfspr(unsigned spr)
@@ -266,4 +266,14 @@ void test_priv(void)
 	test_registers();
 	test_thermal();
 	test_macbench();
+	uint32_t zero[16] = { 0 };
+	priv_init(&p, PPC_PVR_7400, 0, zero, zero);
+	CHECK_EQ(p.msr, PRIV_USER_MSR | MSR_VEC);
+	enter();
+	CHECK_EQ(mfspr(SPR_PVR), PPC_PVR_7400);
+	mtspr(SPR_MSSCR0, 0x1234);
+	CHECK_EQ(mfspr(SPR_MSSCR0), 0x1234);
+	mtspr(SPR_SRR1, PRIV_USER_MSR | MSR_VEC);
+	CHECK(exec(RFI));
+	CHECK_EQ(p.msr, PRIV_USER_MSR | MSR_VEC);
 }

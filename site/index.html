@@ -32,6 +32,14 @@
     <rect x="6" y="20" width="3" height="2" fill="#00a000"/>
     <path d="M12 21.5H23" stroke="#888"/>
   </symbol>
+  <symbol id="i-cpu" viewBox="0 0 32 32">
+    <path d="M10 3v26M14 3v26M18 3v26M22 3v26M3 10h26M3 14h26M3 18h26M3 22h26" stroke="#333" stroke-width="2"/>
+    <rect x="6.5" y="6.5" width="19" height="19" fill="#666" stroke="#000"/>
+    <path d="M7.5 24V7.5H24" fill="none" stroke="#ccc"/>
+    <rect x="10.5" y="10.5" width="11" height="11" fill="#9df" stroke="#000"/>
+    <path d="M11 11h10v2H11zM11 13h2v8h-2z" fill="#def"/>
+    <circle cx="9" cy="9" r="1" fill="#fff"/>
+  </symbol>
   <symbol id="i-speaker" viewBox="0 0 32 32">
     <path d="M4.5 12.5h5l7-6v19l-7-6h-5Z" fill="#ddd" stroke="#000" stroke-linejoin="round"/>
     <path d="M20 11.5c2 2.5 2 6.5 0 9M23.5 8.5c3.5 4.5 3.5 10.5 0 15" fill="none" stroke="#000" stroke-width="1.5" stroke-linecap="round"/>
@@ -169,7 +177,7 @@
       <button class="box shade" type="button" aria-expanded="true" aria-label="Collapse window"></button>
     </div>
     <div class="window-content">
-      <div class="finder-header">7 items</div>
+      <div class="finder-header">8 items</div>
       <div class="window-body list">
         <div class="list-head" aria-hidden="true"><span class="sorted">Name</span><span>What you can do</span></div>
         <div class="row">
@@ -183,6 +191,10 @@
         <div class="row">
           <span class="name"><svg aria-hidden="true"><use href="#i-pad"/></svg>Mac games</span>
           <span class="notes">Blue uses your graphics card for 3D games like <em>Bugdom</em> and <em>Unreal Tournament</em>. In <a href="https://github.com/__REPO__/blob/main/docs/software.md#bugdom-and-unreal-tournament">our tests</a> on an M5 Mac, <em>Unreal Tournament</em> ran at 60 frames per second in Mac OS 8.6.</span>
+        </div>
+        <div class="row">
+          <span class="name"><svg aria-hidden="true"><use href="#i-cpu"/></svg>G4 and AltiVec</span>
+          <span class="notes">Choose <a href="https://github.com/__REPO__/blob/main/docs/guide.md#powerpc-g4-and-altivec">G4 in Mac &amp; Startup</a>. In <a href="https://github.com/__REPO__/blob/main/docs/software.md#altivec-fractal-carbon">our Mac OS 9.1 test</a> on an M5 Mac, <em>AltiVec Fractal Carbon</em> redrew the same image in 7.0 seconds with AltiVec enabled and 41.7 seconds with it disabled.</span>
         </div>
         <div class="row">
           <span class="name"><svg aria-hidden="true"><use href="#i-cd"/></svg>Bandai Pippin</span>
@@ -277,6 +289,7 @@
               <tr><th scope="row">OpenGL</th><td class="na">N/A</td><td class="na">N/A</td><td class="na">N/A</td><td>Yes</td><td>Yes</td><td>Yes</td></tr>
               <tr><th scope="row"><a href="https://github.com/__REPO__/blob/main/docs/guide.md#game-controllers">Game Controllers</a></th><td class="na">N/A</td><td>Yes</td><td>Yes</td><td>Yes</td><td>Yes</td><td>Yes</td></tr>
               <tr><th scope="row"><a href="https://github.com/__REPO__/blob/main/docs/guide.md#pippin-titles">Pippin titles</a></th><td class="na">N/A</td><td class="note"><a href="#note-pippin">Yes<sup>7</sup></a></td><td class="note"><a href="#note-pippin">Yes<sup>7</sup></a></td><td>Yes</td><td>Yes</td><td>Yes</td></tr>
+              <tr><th scope="row"><a href="https://github.com/__REPO__/blob/main/docs/guide.md#powerpc-g4-and-altivec">PowerPC G4 (AltiVec)</a></th><td>Yes</td><td>Yes</td><td>Yes</td><td class="note"><a href="#note-altivec">Quirks<sup>8</sup></a></td><td>Yes</td><td>Yes</td></tr>
             </tbody>
           </table>
         </div>
@@ -288,7 +301,85 @@
           <li id="note-usb">In Old World Mode, <a href="https://github.com/__REPO__/blob/main/docs/guide.md#usb-devices">USB passthrough</a> requires Mac OS 8.1 and USB extensions. For USB disks on 8.6, install Apple’s USB Mass Storage Support 1.3.5.</li>
           <li id="note-rave">On System 7.1.2, <a href="https://github.com/__REPO__/blob/main/docs/guide.md#3d-graphics">QuickDraw 3D RAVE</a> worked on its own. The full QuickDraw 3D 1.5.3 installation could crash Finder.</li>
           <li id="note-pippin">On System 7.5.3 and Mac OS 8.1, install the <a href="https://github.com/__REPO__/blob/main/docs/guide.md#pippin-titles">guest tools</a> for experimental Pippin support. Games on these systems are untested.</li>
+          <li id="note-altivec">Retail Mac OS 8.5 runs AltiVec code, but some apps may not detect it. If an app leaves AltiVec disabled, try Mac OS 8.6 or later.</li>
         </ol>
+      </div>
+    </div>
+  </section>
+
+  <section class="window" id="how" aria-labelledby="how-title">
+    <div class="titlebar">
+      <span class="box close" aria-hidden="true"></span>
+      <h2 class="title" id="how-title">How It Works</h2>
+      <span class="box zoom" aria-hidden="true"></span>
+      <button class="box shade" type="button" aria-expanded="true" aria-label="Collapse window"></button>
+    </div>
+    <div class="window-content">
+      <div class="window-body">
+        <div class="doc">
+          <p>To Mac OS, Blue looks like an original iMac. Blue replaces the lowest layer of Mac OS, the NanoKernel, with a native kernel. Apple’s own 68k emulator comes from your Mac OS ROM. It’s a PowerPC program, so Blue runs it the same way it runs a PowerPC app.</p>
+          <figure class="arch" aria-label="How Mac OS reaches Blue’s native kernel">
+            <div class="guest">
+              <div><strong>68k apps and Toolbox code</strong><span aria-hidden="true">↓</span>Apple’s 68k emulator from the ROM</div>
+              <div><strong>PowerPC apps, Toolbox and drivers</strong>Blue’s guest tools for seamless mode, 3D, game controllers and Pippin titles</div>
+            </div>
+            <div class="cpu"><strong>PowerPC interpreter and JIT</strong>G3 (750) or G4 (7400, AltiVec)</div>
+            <div class="iface">
+              <div><strong>↕ NanoKernel interface</strong>Kernel calls, exceptions and interrupts</div>
+              <div><strong>↕ Host calls</strong>From Blue’s drivers and guest tools</div>
+            </div>
+            <div class="host">
+              <div><strong>Blue’s native kernel</strong>Memory, interrupts and Multiprocessing Services</div>
+              <div><strong>Devices and drivers</strong>Display, disks, sound, Ethernet and USB</div>
+              <div><strong>Loader</strong>Mac OS ROM, system tables and device tree</div>
+            </div>
+            <div class="platform">macOS or Linux · ARM64 or x86-64</div>
+          </figure>
+          <p>Blue defaults to a <strong>G3 (750)</strong>. Choose <strong>G4 (7400, AltiVec)</strong> in <strong>Mac &amp; Startup</strong> to enable the G4’s vector unit (VMX). Both just-in-time compilers (JITs) translate all 162 classic AltiVec instructions, using NEON on ARM64 and AVX2 on x86-64.</p>
+          <p>See <a href="https://github.com/__REPO__/blob/main/docs/architecture.md">the architecture</a> and <a href="https://github.com/__REPO__/blob/main/docs/jit.md#altivec">how the JITs handle AltiVec</a>.</p>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section class="window" id="compare" aria-labelledby="compare-title">
+    <div class="titlebar">
+      <span class="box close" aria-hidden="true"></span>
+      <h2 class="title" id="compare-title">How Blue Compares</h2>
+      <span class="box zoom" aria-hidden="true"></span>
+      <button class="box shade" type="button" aria-expanded="true" aria-label="Collapse window"></button>
+    </div>
+    <div class="window-content">
+      <div class="window-body">
+        <p class="scroll-hint">Scroll sideways to compare all four.</p>
+        <div class="compare-wrap" role="region" aria-labelledby="compare-title" tabindex="0">
+          <table class="compare runtimes" aria-labelledby="compare-title">
+            <thead>
+              <tr><th scope="col">Feature</th><th scope="col">Blue</th><th scope="col">SheepShaver</th><th scope="col">QEMU (Power Mac)</th><th scope="col">Apple’s Classic</th></tr>
+            </thead>
+            <tbody>
+              <tr><th scope="row">Mac OS</th><td>8.5 to 9.2.2 (stable), 7.1 to 8.1 (experimental Old World Mode)</td><td>7.5.3 to 9.0.4, depending on the ROM</td><td>Mac OS 9 and PowerPC versions of Mac OS X</td><td>Mac OS 9 inside Mac OS X</td></tr>
+              <tr><th scope="row">Runs on</th><td>macOS 11 or later, Linux</td><td>macOS, Linux, Windows</td><td>macOS, Linux, Windows</td><td>PowerPC Macs running Mac OS X 10.0 to 10.4</td></tr>
+              <tr><th scope="row">How it works</th><td>Native kernel and PowerPC JIT</td><td>Patches a Mac ROM at startup</td><td>Emulates a whole Power Mac with OpenBIOS firmware</td><td>Runs PowerPC code on the Mac’s own processor</td></tr>
+              <tr><th scope="row">What you need</th><td>CD or disk image, plus a ROM for Old World Mode and an enabler for System 7</td><td>CD or disk image and a compatible ROM file</td><td>Compatible CD or disk image</td><td>A Mac OS 9 System Folder</td></tr>
+              <tr><th scope="row">Desktop</th><td>Window, full screen or seamless mode</td><td>Window or full screen</td><td>Window or full screen</td><td>Mac OS 9 windows alongside Mac OS X apps</td></tr>
+              <tr><th scope="row">Processor</th><td>G3 or G4 with AltiVec, JIT on ARM64 and x86-64</td><td>PowerPC emulation, JIT on x86</td><td>Selectable PowerPC CPU with memory management unit</td><td>Mac’s own PowerPC CPU</td></tr>
+              <tr><th scope="row">3D</th><td>GPU or software rendering for RAVE and OpenGL</td><td>Software rendering</td><td>Software rendering in classic Mac OS</td><td>Depends on the OS X driver and application</td></tr>
+              <tr><th scope="row">Startup</th><td>Restart and Startup Disk preferences</td><td>Select volumes in preferences</td><td>OpenBIOS and boot options</td><td>Select a System Folder in OS X</td></tr>
+              <tr><th scope="row">Audio</th><td>Playback, CD audio and microphone</td><td>Playback and CD audio</td><td>Depends on machine and build</td><td>Mac OS X audio</td></tr>
+              <tr><th scope="row">Disks</th><td>Eight slots for disks and CDs, separate floppy drive</td><td>Disk and CD images</td><td>Raw and QEMU disk formats</td><td>Mac OS X volumes</td></tr>
+              <tr><th scope="row">Shared folders</th><td>HFS disk, writes back on eject or shutdown</td><td>Live Unix disk</td><td>Additional guest software or network sharing</td><td>Direct access to OS X volumes</td></tr>
+              <tr><th scope="row">Networking</th><td>NAT and port forwarding, bridging on Linux</td><td>NAT or host-specific networking</td><td>User networking or bridging</td><td>Mac OS X networking</td></tr>
+              <tr><th scope="row">Modem and serial</th><td>Simulated dial-up over TCP and host serial port</td><td>Host serial ports</td><td>Emulated devices and serial backends</td><td>Mac OS X dial-up networking</td></tr>
+              <tr><th scope="row">Controllers</th><td>Key mappings, InputSprocket and AppleJack</td><td>Host key mapping tools</td><td>USB passthrough</td><td>Depends on device and driver</td></tr>
+              <tr><th scope="row">USB</th><td>Host passthrough at USB 1.1 speeds from Mac OS 8.1</td><td>No native passthrough</td><td>Host passthrough</td><td>Through Mac OS X</td></tr>
+              <tr><th scope="row">Pippin</th><td>Blue Pippin Library and AppleJack emulation</td><td>No built-in support</td><td>No built-in support</td><td>No built-in support</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <div class="doc">
+          <p>See <a href="https://github.com/__REPO__/blob/main/docs/comparison.md">how the setups differ</a> and the <a href="#compatibility-matrix">compatibility matrix</a> for individual Blue features.</p>
+        </div>
       </div>
     </div>
   </section>

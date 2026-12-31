@@ -302,8 +302,7 @@ struct handed {
 	bool menu;
 	bool info_changed;              /* (what it shows) */
 	enum ui_mouse mouse;
-	bool slow_68k;
-	unsigned mhz_68k;
+	unsigned throttle_mhz;
 	char status[480];
 	bool has_drives;
 	struct ui_drives drives;
@@ -397,8 +396,7 @@ struct display {
 	bool menu;                      /* the menu's open: input goes to it */
 	double menu_time;               /* (when it was last drawn, in seconds) */
 	enum ui_mouse menu_mouse;       /* what it shows */
-	bool slow_68k;
-	unsigned mhz_68k;
+	unsigned throttle_mhz;
 	char menu_status[480];
 	bool has_drives;                /* ... drives with removable media: */
 	struct ui_drives drives;
@@ -1196,8 +1194,7 @@ static void draw(struct display *d)
 			.bar = d->bar,
 			.fullscreen = d->fullscreen,
 			.mouse = d->menu_mouse,
-			.slow_68k = d->slow_68k,
-			.mhz_68k = d->mhz_68k,
+			.throttle_mhz = d->throttle_mhz,
 			.news = d->menu_status[0] ? d->menu_status : NULL,
 			.prompt = d->prompt ? d->prompt_text : NULL,
 			.prompt_yes = d->prompt_yes,
@@ -2178,8 +2175,7 @@ static void take(struct display *d, struct taken *t)
 	}
 	if (in->info_changed) {
 		d->menu_mouse = in->mouse;
-		d->slow_68k = in->slow_68k;
-		d->mhz_68k = in->mhz_68k;
+		d->throttle_mhz = in->throttle_mhz;
 		memcpy(d->menu_status, in->status, sizeof d->menu_status);
 		d->has_drives = in->has_drives;
 		d->drives = in->drives;
@@ -2933,12 +2929,11 @@ void display_menu(struct display *d, bool open)
 	wake(d);
 }
 
-void display_menu_state(struct display *d, enum ui_mouse mouse, const char *status, bool slow_68k, unsigned mhz_68k)
+void display_menu_state(struct display *d, enum ui_mouse mouse, const char *status, unsigned throttle_mhz)
 {
 	pthread_mutex_lock(&host.lock);
 	d->in.mouse = mouse;
-	d->in.slow_68k = slow_68k;
-	d->in.mhz_68k = mhz_68k;
+	d->in.throttle_mhz = throttle_mhz;
 	snprintf(d->in.status, sizeof d->in.status, "%s", status ? status : "");
 	d->in.info_changed = true;
 	pthread_mutex_unlock(&host.lock);

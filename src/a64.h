@@ -229,6 +229,74 @@ static inline uint32_t a64_fp_ldst(bool dbl, bool load, unsigned t, unsigned n, 
 	return size << 30 | 0x3D000000u | (unsigned)load << 22 | (byte_offset >> size) << 10 | n << 5 | t;
 }
 
+/* Advanced SIMD, full 128-bit registers. LDR/STR Q scales the offset by 16. */
+static inline uint32_t a64_q_ldst(bool load, unsigned t, unsigned n, unsigned byte_offset)
+{
+	return 0x3D800000u | (unsigned)load << 22 | (byte_offset >> 4) << 10 | n << 5 | t;
+}
+
+/* Three vector registers; size 0/1/2 for B/H/S on integer arithmetic,
+ * comparisons and ZIP, 0 otherwise. */
+enum a64_vec {
+	A64_VAND = 0x4E201C00, A64_VBIC = 0x4E601C00, A64_VORR = 0x4EA01C00,
+	A64_VEOR = 0x6E201C00, A64_VBSL = 0x6E601C00, A64_VTBL2 = 0x4E002000,
+	A64_VADD = 0x4E208400, A64_VSUB = 0x6E208400,
+	A64_SQADD = 0x4E200C00, A64_UQADD = 0x6E200C00,
+	A64_SQSUB = 0x4E202C00, A64_UQSUB = 0x6E202C00,
+	A64_SMAX = 0x4E206400, A64_UMAX = 0x6E206400,
+	A64_SMIN = 0x4E206C00, A64_UMIN = 0x6E206C00,
+	A64_SRHADD = 0x4E201400, A64_URHADD = 0x6E201400,
+	A64_CMEQ = 0x6E208C00, A64_CMGT = 0x4E203400,
+	A64_CMHI = 0x6E203400, A64_CMHS = 0x6E203C00,
+	A64_ZIP1 = 0x4E003800, A64_ZIP2 = 0x4E007800,
+	A64_VBIF = 0x6EE01C00, A64_VBIT = 0x6EA01C00,
+	A64_VFMUL = 0x6E20DC00, A64_VFDIV = 0x6E20FC00,
+	A64_VFADD = 0x4E20D400, A64_VFSUB = 0x4EA0D400, A64_VFMLA = 0x4E20CC00,
+	A64_VFCMEQ = 0x4E20E400, A64_VFCMGE = 0x6E20E400, A64_VFCMGT = 0x6EA0E400,
+};
+
+static inline uint32_t a64_vec(uint32_t op, unsigned size, unsigned d, unsigned n, unsigned m)
+{
+	return (unsigned)op | size << 22 | m << 16 | n << 5 | d;
+}
+
+static inline uint32_t a64_vext(unsigned d, unsigned n, unsigned m, unsigned bytes)
+{
+	return 0x6E000000u | m << 16 | bytes << 11 | n << 5 | d;
+}
+
+static inline uint32_t a64_vnot(unsigned d, unsigned n) { return 0x6E205800u | n << 5 | d; }
+static inline uint32_t a64_neg_4s(unsigned d, unsigned n) { return 0x6EA0B800u | n << 5 | d; }
+static inline uint32_t a64_addv_16b(unsigned d, unsigned n) { return 0x4E31B800u | n << 5 | d; }
+static inline uint32_t a64_mrs_fpsr(unsigned d) { return 0xD53B4420u | d; }
+static inline uint32_t a64_msr_fpsr(unsigned n) { return 0xD51B4420u | n; }
+static inline uint32_t a64_vfneg(unsigned d, unsigned n) { return 0x6EA0F800u | n << 5 | d; }
+static inline uint32_t a64_uminv_4s(unsigned d, unsigned n) { return 0x6EB1A800u | n << 5 | d; }
+
+/* MOVI or ORR of an eight-bit immediate in one byte of each word. */
+static inline uint32_t a64_imm_4s(bool merge, unsigned d, unsigned imm8, unsigned byte)
+{
+	return 0x4F000400u | (imm8 & 0xE0) << 11 | byte << 13 | (unsigned)merge << 12 | (imm8 & 31) << 5 | d;
+}
+
+/* REV16/REV32 of bytes within each halfword/word */
+static inline uint32_t a64_vrev(unsigned size, unsigned d, unsigned n)
+{
+	return (size == 1 ? 0x4E201800u : 0x6E200800u) | n << 5 | d;
+}
+
+static inline uint32_t a64_movi_16b(unsigned d, unsigned imm8)
+{
+	return 0x4F00E400u | (imm8 & 0xE0) << 11 | (imm8 & 31) << 5 | d;
+}
+
+/* DUP from Wn (gp, index 0) or from element `index` of Vn */
+static inline uint32_t a64_dup(unsigned size, unsigned d, unsigned n, bool gp, unsigned index)
+{
+	unsigned imm5 = (2 * index + 1) << size;
+	return 0x4E000400u | imm5 << 16 | (unsigned)gp << 11 | n << 5 | d;
+}
+
 static inline uint32_t a64_br(unsigned n) { return 0xD61F0000u | n << 5; }
 static inline uint32_t a64_blr(unsigned n) { return 0xD63F0000u | n << 5; }
 static inline uint32_t a64_ret(void) { return 0xD65F03C0u; }

@@ -22,7 +22,8 @@ void machinecfg_forward_settings(const struct net_forward *f, struct settings_fo
 /*
  * What the command line's options say: `rom` and `share` are the paths given
  * to --rom and --share (or NULL), and `ram` and `scale` say whether --ram
- * and --scale were (their options have values without them). A switch that
+ * and --scale were (their options have values without them). G4 is recorded
+ * here; the caller records an explicit --cpu g3 before overlaying. A switch that
  * only turns something off (--no-net) is off here or not given. False if a
  * path is too long for the file: the options then stand alone.
  */
@@ -38,7 +39,7 @@ void machinecfg_apply(const struct settings_machine *m, struct nk_boot_options *
 		      const char **share);
 
 /*
- * Takes back the options machinecfg_apply() sets (the drives, floppies, shared folder, memory, NVRAM,
+ * Takes back the options machinecfg_apply() sets (the drives, floppies, shared folder, CPU, memory, NVRAM,
  * the window's scale, whole-number scaling, status bar, and the network, modem, sound and GPU switches,
  * and where the ROM came from; the forwarded ports, the modem's address and the USB devices) to what they are without it, for a machine that's to be applied to
  * options that had another's.
@@ -54,7 +55,7 @@ void machinecfg_reset(struct nk_boot_options *opt);
 bool machinecfg_check(const struct settings_machine *m, char *what, size_t size, unsigned *early_version, void *arg);
 
 /*
- * Whether `wanted` differs from `running` in what only a restart changes: the memory, the drives
+ * Whether `wanted` differs from `running` in what only a restart changes: the CPU, memory, drives
  * and floppies, the shared folder, the ROM file and NVRAM, the network, modem, sound and GPU
  * and the modem's address (not the window's scale, whole-number scaling or status bar, which change as it
  * runs, nor the forwarded ports or USB devices, which change at once too). A

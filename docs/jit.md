@@ -127,6 +127,14 @@ between blocks; computed ones look the target up in a two-level table
 ROM, so each 68k opcode handler gets its own copy of the emulator's
 dispatch code and of its indirect branch.
 
+On AArch64, the translator also recognises two loops common in StuffIt
+Expander 5.5: a running sum that stops above an unsigned threshold and
+a backwards byte copy that shifts a string one byte to the right. The
+first keeps the sum in a register and sets CR0 on exit. The second moves
+eight bytes per load and store. Both check page permissions, stop at
+page boundaries and charge the full PowerPC instruction count for each
+iteration. The interpreter handles partial iterations and faults.
+
 ## Memory ("fastmem")
 
 Guest memory is mapped a second time (a memfd on
@@ -151,6 +159,59 @@ emulator rewrites its own translation cache all the time. Rewritten
 code must run 16 times again before it's translated: most of the 68k
 emulator's translations are replaced after a few runs (a boot
 translated 222,000 blocks before this, 140,000 after).
+
+## AltiVec
+
+Both JITs cover the classic 7400's 162 AltiVec instructions: 144 under
+primary opcode 4, 12 indexed transfers and alignment operations, and
+six data stream hints. This count groups the recording and non-recording
+forms of each comparison. The hints retire without a host cache operation.
+
+Both translators emit 128-bit host SIMD for whole-vector
+loads and stores, integer arithmetic, comparisons, logic, shifts and
+rotates, permutations, packs and unpacks (including pixels), merges and
+splats. This includes the multiply-add, multiply-sum and horizontal sum
+families. Saturating instructions set VSCR.SAT if any lane saturates and
+leave it set until the guest clears it. On ARM64 Blue isolates the host
+FPSR.QC flag for this purpose; on x86-64 it checks for overflow with
+packed comparisons. Recording integer comparisons also update CR6.
+
+The floating-point paths cover arithmetic, fused operations, min/max,
+rounding, conversions, comparisons (including bounds) and estimates.
+NaN results get the 7400's operand priority and quiet bit. A single test
+of VSCR.NJ selects the native non-Java path for a run of arithmetic
+instructions. That path flushes subnormal inputs and results to signed zero.
+
+The reciprocal uses division. Reciprocal square root uses double precision
+before rounding to single. For `vexptefp`, split the argument into the
+nearest integer and a remainder in [−0.5, 0.5]. For `vlogefp`, split it
+into a power of two and a mantissa `m` in [0.75, 1.5), then approximate
+log₂ using the odd series in `(m−1)/(m+1)`. Both JITs evaluate the same
+polynomials as the interpreter in pairs of doubles with fused multiply-add.
+These are estimates; their low bits may differ from a physical 7400.
+
+During a sequence of native vector floating-point instructions, the JIT
+keeps up to eight vectors in host word order (v16–v23 on ARM64, xmm6–xmm13
+on x86-64). It writes each result back in Mac byte order so the next
+instruction can exit, fault or switch tasks without a separate spill. An
+unrelated instruction ends the sequence. Guest operands stay live through
+NaN handling even when one is also the destination.
+
+Byte operations use guest byte order directly; halfword and word arithmetic
+reverses bytes within each lane before and after the operation. Whole
+vector accesses round the address down to 16 bytes and check one page,
+including code invalidation and write watching. Element operations update
+only the addressed lane. As for scalar accesses, a fault or a store to
+watched or translated memory can exit to the interpreter. A change of
+processor invalidates translated blocks.
+
+`blue-tests vmx` compares the two execution paths across all 2,048
+opcode-4 extensions with several register assignments and checks memory
+faults, aliases, saturation boundaries, cache eviction and G3/G4 changes.
+It also checks for unintended interpreter calls and compares exponential
+and logarithm estimates with independent double-precision library results.
+`vmx-int`, `vmx-perm` and `vmx-fp`
+exercise the individual operations and their status flags.
 
 ## Floating point
 

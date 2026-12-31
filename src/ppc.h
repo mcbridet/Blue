@@ -22,7 +22,7 @@ enum ppc_exit {
 	PPC_EXIT_TRAP,      /* tw/twi whose condition was true (NanoKernel calls) */
 	PPC_EXIT_PRIV,      /* privileged instruction in user mode */
 	PPC_EXIT_ILLEGAL,   /* reserved/invalid instruction */
-	PPC_EXIT_UNIMPL,    /* valid, but not implemented here yet (FP, AltiVec, ...) */
+	PPC_EXIT_UNIMPL,    /* unsupported by the selected model, e.g. AltiVec on a G3 */
 	PPC_EXIT_DSI,       /* data access to an unmapped or protected address */
 	PPC_EXIT_ISI,       /* instruction fetch from a non-executable address */
 	PPC_EXIT_HOSTCALL,  /* primary opcode 6: call into native code, selector in low 26 bits */
@@ -50,6 +50,21 @@ enum { PPC_MMIO_NO, PPC_MMIO_DONE, PPC_MMIO_STOP };
 
 #define PPC_OPCODE_HOSTCALL 6u
 #define PPC_HOSTCALL_INSN(selector) (PPC_OPCODE_HOSTCALL << 26 | ((selector) & 0x03FFFFFFu))
+
+/* Vector byte zero is the most significant byte (low address on the Mac).
+ * Keep VRSAVE separate: some G3 programs already access SPR 256. */
+struct vmx_state {
+	uint8_t vr[32][16];
+	uint32_t vscr;
+};
+
+#define PPC_PVR_750  0x00080301u
+#define PPC_PVR_7400 0x000C0209u
+
+struct vmx_saved {
+	struct vmx_state state;
+	uint32_t vrsave;
+};
 
 struct ppc_cpu {
 	uint32_t gpr[32];
@@ -123,6 +138,8 @@ struct ppc_cpu {
 
 	struct mem *mem;
 	struct jit *jit;        /* translate to host code (NULL: interpret) */
+	struct vmx_state vmx;
+	bool altivec;           /* the selected processor has the 7400 vector unit */
 };
 
 struct jit;

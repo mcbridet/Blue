@@ -1,4 +1,5 @@
 #include "bootinfo.h"
+#include "ppc.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -203,8 +204,13 @@ static struct dt_node *build_tree(const struct bootinfo_machine *hw, unsigned *p
 	struct dt_node *cpus = dt_add_node(root, "cpus");
 	dt_prop_u32(cpus, "#address-cells", 1);
 	dt_prop_u32(cpus, "#size-cells", 0);
-	struct dt_node *cpu = dt_add_node(cpus, "PowerPC,750");
+	bool g4 = hw->pvr == PPC_PVR_7400;
+	struct dt_node *cpu = dt_add_node(cpus, g4 ? "PowerPC,7400" : "PowerPC,750");
 	dt_prop_str(cpu, "device_type", "cpu");
+	/* With the extra property System 7.1.2 bus-errors at startup. Keep
+	 * System 7's tree compact; the PVR and ProcessorInfo still say G4. */
+	if (g4 && !(hw->old_world && hw->early_version < 0x800))
+		dt_prop(cpu, "altivec", NULL, 0);
 	dt_prop_u32(cpu, "reg", 0);
 	dt_prop_u32(cpu, "cpu-version", hw->pvr);
 	dt_prop_u32(cpu, "clock-frequency", hw->cpu_hz);

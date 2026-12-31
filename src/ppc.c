@@ -4,6 +4,7 @@
 
 #include "jit.h"
 #include "ppc_fp.h"
+#include "vmx.h"
 
 #define OPCD(i) ((i) >> 26)
 #define RD(i) (((i) >> 21) & 31)

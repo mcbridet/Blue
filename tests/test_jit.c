@@ -422,7 +422,7 @@ static void report(const struct side *a, const struct side *b, enum ppc_exit ea,
 }
 
 /* Unless turned off, fastmem must have been on, and faulted (on watched pages too) */
-static void check_fastmem(const struct jit *j)
+static void check_fastmem(const struct jit *j, bool disabled)
 {
 	const char *mode = getenv("BLUE_JIT_FASTMEM");
 	char *text = NULL;
@@ -431,7 +431,7 @@ static void check_fastmem(const struct jit *j)
 	jit_print_stats(j, f);
 	fclose(f);
 	const char *line = strstr(text, "fastmem: ");
-	if (mode && !strcmp(mode, "0"))
+	if (disabled || (mode && !strcmp(mode, "0")))
 		CHECK(line == NULL);
 	else
 		CHECK(line && strtoul(line + 9, NULL, 10) > 0 && strstr(line, "writes to watched pages seen"));
@@ -624,7 +624,7 @@ static void test_random_programs(unsigned programs, bool rom_code)
 		device_accesses += b.dev.accesses;
 	}
 	free(data);
-	check_fastmem(b.cpu.jit);
+	check_fastmem(b.cpu.jit, false);
 	CHECK(device_accesses > 0);
 	jit_free(b.cpu.jit);
 	mem_free(&a.mem);
@@ -1270,6 +1270,103 @@ static void test_wrapping_ea(void)
 	mem_free(&s[1].mem);
 }
 
+/* Compare every way out of a short table scan and an unrolled overlapping
+ * byte copy, including partial budgets, crossing a page and debug hooks. */
+static void test_tight_loops(struct jit_options options)
+{
+	static struct side s[2];
+	setup(&s[0], false);
+	setup(&s[1], false);
+	setenv("BLUE_JIT_HOT", "0", 1);
+	s[1].cpu.jit = jit_create_with_options(&s[1].mem, options);
+	unsetenv("BLUE_JIT_HOT");
+	if (!s[1].cpu.jit)
+		goto done;
+	if (options.no_fast_memory)
+		check_fastmem(s[1].cpu.jit, true);
+	for (unsigned kind = 0; kind < 6; kind++) {
+		bool copy = kind & 1;
+		unsigned tmp = kind < 2 ? 0 : kind < 4 ? 3 : 8, ptr = kind < 2 ? 31 : kind < 4 ? 4 : 9;
+		unsigned sum = 5, limit = kind < 2 ? 3 : 6;
+		uint32_t code[19];
+		unsigned n = 0;
+		if (copy) {
+			for (int k = 0; k < 8; k++) {
+				code[n++] = LBZ(tmp, -k - 1, ptr);
+				code[n++] = enc_d(38, tmp, ptr, (uint32_t)-k);
+			}
+			code[n++] = ADDI(ptr, ptr, -8);
+			code[n++] = BDNZ(-68);
+		} else {
+			code[n++] = LWZU(tmp, 4, ptr);
+			code[n++] = ADD(sum, sum, tmp);
+			code[n++] = enc_x(31, 0, sum, limit, 32, 0);
+			code[n++] = BC(4, 1, -12);
+		}
+		code[n] = SC;
+		for (unsigned k = 0; k < 2; k++) {
+			mem_invalidate(&s[k].mem, CODE, sizeof code);
+			for (unsigned j = 0; j <= n; j++)
+				mem_w32(&s[k].mem, CODE + j * 4, code[j]);
+		}
+		for (unsigned trial = 0; trial < 160; trial++) {
+			struct ppc_cpu init;
+			ppc_init(&init, NULL);
+			init.pc = CODE;
+			init.cr = 0x5abcdeff;
+			init.xer = (trial & 1) ? XER_SO : 0;
+			init.ctr = trial % 23;
+			init.gpr[tmp] = 0x12345678;
+			init.gpr[ptr] = copy ? BASE_A + (trial % 3 ? 256 : trial % 32) : BASE_A - (trial % 4 + 1) * 4;
+			init.gpr[sum] = trial % 11 ? 0 : UINT32_MAX - 2;
+			init.gpr[limit] = trial % 23;
+			if (trial == 132)
+				init.gpr[ptr] = copy ? RO_PAGE : RO_PAGE + MEM_PAGE_SIZE - 8;
+			if (trial == 133)
+				init.gpr[ptr] = IO_PAGE + 48;
+			if (trial == 134)
+				init.gpr[ptr] += 1;
+			if (trial == 135)
+				init.hook_pc = CODE;
+			if (trial == 136)
+				init.hook_pc = CODE + 4 * n;
+			if (trial == 137) {
+				init.hook_match_pc = CODE + 4;
+				init.hook_match_reg = 10;
+				init.gpr[10] = DATA;
+			}
+			if (trial == 138) {
+				init.gpr[ptr] = BASE_A - 4;
+				init.gpr[limit] = UINT32_MAX; /* scan a complete page */
+			}
+			uint64_t budget = trial < 128 ? trial : 4097;
+			enum ppc_exit e[2];
+			for (unsigned k = 0; k < 2; k++) {
+				struct jit *jit = s[k].cpu.jit;
+				s[k].cpu = init;
+				s[k].cpu.mem = &s[k].mem;
+				s[k].cpu.jit = jit;
+				for (unsigned j = 0; j < 512; j += 4)
+					mem_w32(&s[k].mem, BASE_A - 192 + j, copy ? j * 0x1234567u : 1);
+				if (trial == 139)
+					mem_watch(&s[k].mem, BASE_A, 512);
+				e[k] = ppc_run(&s[k].cpu, budget);
+				if (trial == 139 && copy)
+					CHECK(!(s[k].mem.pageflags[BASE_A >> MEM_PAGE_SHIFT] & MEM_WATCH));
+			}
+			if (!same(&s[0], &s[1], e[0], e[1])) {
+				report(&s[0], &s[1], e[0], e[1], code, n + 1, trial);
+				CHECK(false);
+				goto done;
+			}
+		}
+	}
+done:
+	jit_free(s[1].cpu.jit);
+	mem_free(&s[0].mem);
+	mem_free(&s[1].mem);
+}
+
 /* ---- BLUE_JIT_BENCH=1: speed, not a test ---- */
 
 #define X_FORM(rt, ra, rb, xo) enc_x(31, rt, ra, rb, xo, 0)
@@ -1409,6 +1506,8 @@ void test_jit(void)
 	test_kcalls();
 	test_device_in_place();
 	test_wrapping_ea();
+	for (unsigned mask = 0; mask < 4; mask++)
+		test_tight_loops((struct jit_options){ .no_fast_memory = mask & 1, .no_loop_optimisation = (mask & 2) != 0 });
 	test_hostcall_fprs();
 	test_random_programs(programs, false);
 	test_random_programs(programs / 2 + 1, true);

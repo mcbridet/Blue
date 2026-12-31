@@ -155,6 +155,14 @@ static void test_parse(void)
 
 	/* what it can't make sense of: said (the first), and left out */
 	settings_init(again);
+	settings_parse(again, "[machine]\ncpu-throttle = unlimited\nslow-68k = on\n68k-mhz = 16\n"
+		"[machine A]\n68k-mhz = 16\nslow-68k = on\n[machine B]\nslow-68k = off\n68k-mhz = 40\n"
+		"[machine C]\nslow-68k = on\n", warn, sizeof warn);
+	CHECK(!warn[0] && !again->machine.throttle_mhz && again->spares == 3);
+	CHECK(again->spare[0].throttle_mhz == 16 && !again->spare[1].throttle_mhz && again->spare[2].throttle_mhz == 8);
+	settings_parse(again, "[machine]\ncpu-throttle = 233\ncpu-throttle = 234\n", warn, sizeof warn);
+	CHECK(strstr(warn, "cpu-throttle") && again->machine.throttle_mhz == 233);
+	settings_init(again);
 	settings_parse(again, "[controller]\na = Return\nb = Hyper-Q\nfoo = Space\nx\n", warn, sizeof warn);
 	CHECK(!strcmp(warn, "line 3: not a key, a click or Nothing"));
 	CHECK(again->all.control[PAD_B].key == pad_default_map.control[PAD_B].key);
@@ -367,7 +375,7 @@ static void test_machine(void)
 	settings_init(again);
 	settings_parse(again, out, warn, sizeof warn);
 	CHECK(again->machine.boot_floppy);
-	CHECK(again->machine.mhz_68k == 40);
+	CHECK(again->machine.throttle_mhz == 40 && strstr(out, "cpu-throttle = 40") && !strstr(out, "slow-68k"));
 	CHECK(!warn[0] && again->machine.drives == 4 && again->machine.floppies == 2 && again->machine.ram_mb == 256 &&
 	      again->machine.drive[2].cdrom && !again->machine.drive[2].path[0]);
 	char *twice = malloc(len + 1);
@@ -394,6 +402,8 @@ static void test_machine(void)
 
 	/* what it can't make sense of: said (the first), and left out */
 	settings_init(again);
+	settings_parse(again, "[machine]\ncpu = g5\n", warn, sizeof warn);
+	CHECK(!strcmp(warn, "line 2: [machine] cpu: g3 or g4") && again->machine.g4 < 0);
 	settings_parse(again, "[machine]\nram = 4\nram = 2048\nram = lots\ngpu = maybe\n", warn, sizeof warn);
 	CHECK(!strcmp(warn, "line 2: [machine] ram: 8 to 1024 (MB)") && !again->machine.ram_mb && again->machine.gpu < 0);
 	settings_parse(again, "[machine]\nram = 512\nflavour = mint\n", warn, sizeof warn);
@@ -487,6 +497,23 @@ static void test_machine_options(void)
 	/* nothing given: nothing in the machine (RAM and the scale have values anyway) */
 	CHECK(machinecfg_from_options(&given, &opt, NULL, NULL, false, false));
 	CHECK(!settings_machine_given(&given));
+	opt.g4 = true;
+	CHECK(machinecfg_from_options(&given, &opt, NULL, NULL, false, false));
+	CHECK(settings_machine_given(&given) && given.g4 == 1);
+	machinecfg_reset(&opt);
+	CHECK(!opt.g4);
+	opt.no_fast_start = opt.no_fast_memory = opt.no_loop_optimisation = true;
+	opt.interp = opt.no_idle = true;
+	CHECK(machinecfg_from_options(&given, &opt, NULL, NULL, false, false));
+	CHECK(settings_machine_given(&given) && !given.fast_start && !given.fast_memory && !given.loop_optimisation);
+	CHECK(given.jit == 0 && given.idle_sleep == 0);
+	machinecfg_reset(&opt);
+	CHECK(!opt.no_fast_start && !opt.no_fast_memory && !opt.no_loop_optimisation);
+	CHECK(!opt.interp && !opt.no_idle);
+	machinecfg_apply(&given, &opt, NULL, NULL);
+	CHECK(opt.no_fast_start && opt.no_fast_memory && opt.no_loop_optimisation);
+	CHECK(opt.interp && opt.no_idle);
+	machinecfg_reset(&opt);
 
 	/* what --disk, --cdrom, --cdrom-drive, --floppy and the others say */
 	opt.ram_size = 64u << 20;
@@ -531,8 +558,8 @@ static void test_machine_options(void)
 	const char *rom = NULL, *share = NULL;
 	struct settings_machine whole = file->machine;
 	machinecfg_apply(&whole, &run, &rom, &share);           /* (no options: all of it) */
-	CHECK(run.old_world && run.slow_68k && run.enabler && !strcmp(run.enabler, "/Other Folder/System Enabler.bin"));
-	CHECK_EQ(run.mhz_68k, 40);
+	CHECK(run.old_world && run.enabler && !strcmp(run.enabler, "/Other Folder/System Enabler.bin"));
+	CHECK_EQ(run.throttle_mhz, 40);
 	CHECK_EQ(run.ram_size, 256u << 20);
 	CHECK(!strcmp(rom, "/roms/Mac OS ROM") && !strcmp(share, "/Users/me/Shared") && !strcmp(run.nvram, "/Users/me/blue.nvram"));
 	CHECK(run.disks == 4 && !run.cdrom[0] && run.cdrom[1] && run.cdrom[2] && !run.cdrom[3]);
@@ -547,10 +574,16 @@ static void test_machine_options(void)
 	cmd.disk[0] = "/cmd.img";
 	CHECK(machinecfg_from_options(&given, &cmd, NULL, NULL, true, false));
 	whole = file->machine;
+	whole.g4 = 1;
 	settings_machine_overlay(&whole, &given);
 	rom = NULL;
 	share = NULL;
 	machinecfg_apply(&whole, &cmd, &rom, &share);
+	CHECK(cmd.g4);
+	given.g4 = 0;
+	settings_machine_overlay(&whole, &given);
+	machinecfg_apply(&whole, &cmd, &rom, &share);
+	CHECK(!cmd.g4);
 	CHECK_EQ(cmd.ram_size, 32u << 20);                      /* (--ram) over the file's 256 */
 	CHECK(cmd.disks == 1 && !strcmp(cmd.disk[0], "/cmd.img"));      /* (its drive, not the file's four) */
 	CHECK(cmd.floppies == 2 && !strcmp(cmd.floppy[0], "/flop/one.img"));    /* (no floppy given: the file's) */
@@ -624,6 +657,9 @@ static void test_restart_needed(void)
 	CHECK(!machinecfg_restart_needed(&a, &b));
 	/* what isn't given is what it is without the file: 128 MB, and the switches on */
 	b.ram_mb = MACHINECFG_DEFAULT_RAM_MB;
+	b.g4 = 1;
+	CHECK(machinecfg_restart_needed(&a, &b) && machinecfg_restart_needed(&b, &a));
+	b.g4 = 0;
 	b.gpu = b.net = b.modem = b.sound = 1;
 	CHECK(!machinecfg_restart_needed(&a, &b) && !machinecfg_restart_needed(&b, &a));
 	b.ram_mb = 256;
@@ -876,7 +912,18 @@ static void test_machines(void)
 	/* the machine that has no name, chosen out: it's "Mac" in the file, and read back as that */
 	settings_init(s);
 	s->machine.ram_mb = 192;
+	s->machine.g4 = 1;
+	s->machine.throttle_mhz = 733;
+	s->machine.fast_start = s->machine.loop_optimisation = 0;
+	s->machine.fast_memory = 1;
+	s->machine.jit = 0;
+	s->machine.idle_sleep = 1;
 	settings_machine_init(m);
+	m->g4 = 0;
+	m->fast_start = m->loop_optimisation = 1;
+	m->fast_memory = 0;
+	m->jit = 1;
+	m->idle_sleep = 0;
 	snprintf(m->name, sizeof m->name, "Second");
 	CHECK(settings_machine_add(s, m, why, sizeof why));
 	CHECK(settings_machine_choose(s, 1));
@@ -886,6 +933,12 @@ static void test_machines(void)
 	CHECK(made > 0 && strstr(text_unnamed, "[machine Mac]") && !strstr(text_unnamed, "[machine ]"));
 	settings_init(again);
 	settings_parse(again, text_unnamed, warn, sizeof warn);
+	CHECK(again->machine.g4 == 0 && again->spare[0].g4 == 1);
+	CHECK(again->machine.throttle_mhz == 0 && again->spare[0].throttle_mhz == 733);
+	CHECK(again->machine.fast_start == 1 && again->machine.fast_memory == 0 && again->machine.loop_optimisation == 1);
+	CHECK(again->machine.jit == 1 && again->machine.idle_sleep == 0);
+	CHECK(again->spare[0].jit == 0 && again->spare[0].idle_sleep == 1);
+	CHECK(again->spare[0].fast_start == 0 && again->spare[0].fast_memory == 1 && again->spare[0].loop_optimisation == 0);
 	CHECK(!warn[0] && again->spares == 1 && !strcmp(again->spare[0].name, "Mac") && again->spare[0].ram_mb == 192 &&
 	      !strcmp(again->machine.name, "Second"));
 	/* (and so can't be the name of another) */

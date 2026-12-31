@@ -90,6 +90,7 @@ struct settings_machine;
 
 struct nk_boot_options {
 	uint32_t ram_size;
+	bool g4;                        /* PowerPC 7400 with AltiVec; otherwise 750 */
 	uint64_t max_insns;
 	bool trace;
 	uint64_t trace_from;    /* start tracing after this many instructions */
@@ -122,6 +123,7 @@ struct nk_boot_options {
 	bool realtime;          /* guest time follows the host clock */
 	bool no_idle;           /* keep running flat out while the guest idles */
 	bool no_fast_start;     /* in real time, guest time doesn't run faster until the Finder is up */
+	bool no_fast_memory, no_loop_optimisation;
 	bool interp;            /* interpret only (no JIT) */
 	bool no_sound;          /* don't play sound on the host (it plays to nowhere) */
 	bool no_mic;            /* sound input records silence (the host's microphone is never opened) */
@@ -131,8 +133,7 @@ struct nk_boot_options {
 	unsigned scale;         /* the window's scale: display pixels to a screen pixel (0: Auto, display.h) */
 	bool no_status_bar;     /* the window starts without its status bar */
 	bool seamless;          /* seamless mode: Mac OS's windows float over the host desktop */
-	bool slow_68k;          /* pace the ROM's 68k emulator after Finder starts */
-	unsigned mhz_68k;
+	unsigned throttle_mhz;  /* approximate application speed after Finder starts; 0: unlimited */
 	bool no_net;            /* no host network behind the guest's Ethernet (real time has one) */
 	bool no_modem;          /* no internal modem (a window or real time has one) */
 	bool no_printer;        /* disable the LPR printer and the serial ImageWriter */

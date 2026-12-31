@@ -233,7 +233,7 @@ static void sample_launcher(struct ui_launcher *l)
 	l->on[UI_SWITCH_INTEGER_SCALE] = false;
 	l->on[UI_SWITCH_SEAMLESS] = false;
 	l->on[UI_SWITCH_SKIP_LAUNCHER] = false;
-	l->on[UI_SWITCH_SLOW_68K] = false;
+	l->on[UI_SWITCH_G4] = false;
 	l->on[UI_SWITCH_OLD_WORLD] = false;
 	l->can_start = true;
 	snprintf(l->status, sizeof l->status,
@@ -378,10 +378,32 @@ static void test_launcher_window(struct scene *c)
 	press(c, &s, UI_KEY_DOWN);
 	scene_draw(c, &s, 3);
 	shot(c, "launcher-startup");
-	CHECK(DID(click_launcher(c, &s, 387, 175), UI_LAUNCH_RAM, 0, 256));
-	CHECK(DID(click_launcher(c, &s, 180, 200), UI_LAUNCH_SWITCH, UI_SWITCH_NVRAM, 0));
-	CHECK(DID(click_launcher(c, &s, 180, 217), UI_LAUNCH_SWITCH, UI_SWITCH_SKIP_LAUNCHER, 1));
-	CHECK(DID(click_launcher(c, &s, 180, 253), UI_LAUNCH_SWITCH, UI_SWITCH_OLD_WORLD, 1));
+	CHECK(DID(click_launcher(c, &s, 438, 175), UI_LAUNCH_RAM, 0, 256));
+	CHECK(DID(click_launcher(c, &s, 410, 199), UI_LAUNCH_SWITCH, UI_SWITCH_G4, 1));
+	CHECK(DID(click_launcher(c, &s, 180, 239), UI_LAUNCH_SWITCH, UI_SWITCH_NVRAM, 0));
+	CHECK(DID(click_launcher(c, &s, 180, 263), UI_LAUNCH_SWITCH, UI_SWITCH_SKIP_LAUNCHER, 1));
+	CHECK(DID(click_launcher(c, &s, 180, 287), UI_LAUNCH_SWITCH, UI_SWITCH_OLD_WORLD, 1));
+	CHECK(DID(click_launcher(c, &s, 180, 351), UI_LAUNCH_SWITCH, UI_SWITCH_FAST_START, 0));
+	CHECK(DID(click_launcher(c, &s, 375, 351), UI_LAUNCH_SWITCH, UI_SWITCH_IDLE_SLEEP, 0));
+	CHECK(DID(click_launcher(c, &s, 180, 375), UI_LAUNCH_SWITCH, UI_SWITCH_JIT, 0));
+	l.on[UI_SWITCH_JIT] = false;
+	scene_draw(c, &s, 3);
+	shot(c, "launcher-interpreter");
+	CHECK(click_launcher(c, &s, 375, 375).action == UI_NONE);
+	CHECK(click_launcher(c, &s, 550, 375).action == UI_NONE);
+	CHECK(DID(click_launcher(c, &s, 180, 375), UI_LAUNCH_SWITCH, UI_SWITCH_JIT, 1));
+	l.on[UI_SWITCH_JIT] = true;
+	scene_draw(c, &s, 3);
+	CHECK(DID(click_launcher(c, &s, 375, 375), UI_LAUNCH_SWITCH, UI_SWITCH_FAST_MEMORY, 0));
+#if defined(__aarch64__) && (defined(__APPLE__) || defined(__linux__))
+	CHECK(DID(click_launcher(c, &s, 550, 375), UI_LAUNCH_SWITCH, UI_SWITCH_LOOP_OPTIMISATION, 0));
+#else
+	CHECK(click_launcher(c, &s, 550, 375).action == UI_NONE);
+#endif
+	CHECK(click(c, &s, 400, 327) == UI_NONE);
+	scene_draw(c, &s, 4);
+	shot(c, "launcher-clock");
+	CHECK(DID(click_launcher(c, &s, 395, 390), UI_LAUNCH_THROTTLE, 0, 16));
 	CHECK(click(c, &s, 80, 230) == UI_NONE);
 	scene_draw(c, &s, 3);
 	shot(c, "launcher-display");
@@ -412,40 +434,38 @@ static void test_launcher_window(struct scene *c)
 	CHECK(DID(click_launcher(c, &s, 520, 216), UI_LAUNCH_CHOOSE_FILE, UI_FILE_PHONEBOOK, 0));
 	CHECK(click(c, &s, 80, 190) == UI_NONE);
 	l.on[UI_SWITCH_OLD_WORLD] = true;
+	l.on[UI_SWITCH_G4] = true;
 	l.can_start = false;
 	snprintf(l.status, sizeof l.status, "Old World Mode needs a startup ROM. Choose patched Mac OS ROM 1.7.1.");
 	snprintf(l.enabler_hint, sizeof l.enabler_hint, "System 7.5.3: use System.Enabler.356_patched_75x76x.bin");
 	scene_draw(c, &s, 3);
 	shot(c, "launcher-old-world");
-	CHECK(DID(click_launcher(c, &s, 180, 235), UI_LAUNCH_SWITCH, UI_SWITCH_SLOW_68K, 1));
-	l.on[UI_SWITCH_SLOW_68K] = true;
-	scene_draw(c, &s, 3);
-	CHECK(click(c, &s, 400, 235) == UI_NONE);
-	scene_draw(c, &s, 4);
-	shot(c, "launcher-clock");
-	CHECK(DID(click_launcher(c, &s, 395, 265), UI_LAUNCH_68K_MHZ, 0, 16));
-	CHECK(DID(click_launcher(c, &s, 520, 288), UI_LAUNCH_CHOOSE_FILE, UI_FILE_ROM, 0));
-	CHECK(DID(click_launcher(c, &s, 520, 354), UI_LAUNCH_CHOOSE_FILE, UI_FILE_ENABLER, 0));
-	CHECK(DID(click_launcher(c, &s, 520, 404), UI_LAUNCH_CHOOSE_FILE, UI_FILE_NVRAM, 0));
+	CHECK(DID(click_launcher(c, &s, 300, 199), UI_LAUNCH_SWITCH, UI_SWITCH_G4, 0));
+	ui_mouse_wheel(c->ui, 0, -30);
+	scene_draw(c, &s, 6);
+	shot(c, "launcher-old-world-files");
+	CHECK(DID(click_launcher(c, &s, 520, 294), UI_LAUNCH_CHOOSE_FILE, UI_FILE_ROM, 0));
+	CHECK(DID(click_launcher(c, &s, 520, 342), UI_LAUNCH_CHOOSE_FILE, UI_FILE_ENABLER, 0));
+	CHECK(DID(click_launcher(c, &s, 520, 409), UI_LAUNCH_CHOOSE_FILE, UI_FILE_NVRAM, 0));
 	snprintf(l.file[UI_FILE_ROM], sizeof l.file[0], "/ROMs/Mac.OS.ROM_1.7.1_patched.bin");
 	snprintf(l.file[UI_FILE_ENABLER], sizeof l.file[0], "/Other Folder/System.Enabler.356_patched_71x.bin");
 	snprintf(l.status, sizeof l.status, "This enabler doesn't match System 7.5.3. Choose System.Enabler.356_patched_75x76x.bin.");
 	scene_draw(c, &s, 2);
 	shot(c, "launcher-enabler-mismatch");
-	struct did cleared_enabler = click_launcher(c, &s, 620, 354);
+	struct did cleared_enabler = click_launcher(c, &s, 620, 342);
 	CHECK(DID(cleared_enabler, UI_LAUNCH_SET_FILE, UI_FILE_ENABLER, 0) && !cleared_enabler.e.text[0]);
 	sample_launcher(&l);
 	scene_draw(c, &s, 3);
-	CHECK(click(c, &s, 180, 288) == UI_NONE);
+	CHECK(click(c, &s, 180, 414) == UI_NONE);
 	scene_draw(c, &s, 4);
 	shot(c, "launcher-files");
-	CHECK(DID(click_launcher(c, &s, 520, 312), UI_LAUNCH_CHOOSE_FILE, UI_FILE_ROM, 0));
-	CHECK(DID(click_launcher(c, &s, 520, 382), UI_LAUNCH_CHOOSE_FILE, UI_FILE_NVRAM, 0));
-	CHECK(click_launcher(c, &s, 620, 312).action == UI_NONE);
-	struct did cleared = click_launcher(c, &s, 620, 382);
+	CHECK(DID(click_launcher(c, &s, 520, 334), UI_LAUNCH_CHOOSE_FILE, UI_FILE_ROM, 0));
+	CHECK(DID(click_launcher(c, &s, 520, 394), UI_LAUNCH_CHOOSE_FILE, UI_FILE_NVRAM, 0));
+	CHECK(click_launcher(c, &s, 620, 334).action == UI_NONE);
+	struct did cleared = click_launcher(c, &s, 620, 394);
 	CHECK(DID(cleared, UI_LAUNCH_SET_FILE, UI_FILE_NVRAM, 0) && !cleared.e.text[0]);
 	/* a path typed in a field, and Return: that's what's set */
-	CHECK(click_launcher(c, &s, 350, 338).action == UI_NONE);
+	CHECK(click_launcher(c, &s, 350, 350).action == UI_NONE);
 	scene_draw(c, &s, 2);
 	type(c, &s, "/some/rom");
 	struct did typed = commit(c, &s);
@@ -457,6 +477,7 @@ static void test_launcher_window(struct scene *c)
 	shot(c, "launcher-files-missing");
 	l.file[UI_FILE_ROM][0] = '\0';
 	l.file_missing[UI_FILE_ROM] = false;
+	CHECK(click(c, &s, 180, 300) == UI_NONE); /* close Advanced */
 	scene_draw(c, &s, 2);
 	CHECK(click_launcher(c, &s, 80, 151).action == UI_NONE);                    /* (Drives again) */
 	ui_mouse_move(c->ui, 0, 0);
@@ -515,15 +536,13 @@ static void test_settings_box(struct scene *c)
 	snprintf(l.kept, sizeof l.kept, "Kept in ~/Library/Application Support/Blue/settings.ini");
 	scene_draw(c, &s, 4);
 	shot(c, "menu-settings");
-	CHECK(click(c, &s, 134, 282) == UI_SLOW_68K);
-	s.slow_68k = true;
+	s.throttle_mhz = 16;
 	scene_draw(c, &s, 3);
 	CHECK(click(c, &s, 330, 282) == UI_NONE);
 	scene_draw(c, &s, 4);
 	shot(c, "menu-clock");
-	CHECK(click(c, &s, 330, 342) == UI_68K_IIFX);
-	CHECK(click(c, &s, 134, 282) == UI_SLOW_68K);
-	s.slow_68k = false;
+	CHECK(click(c, &s, 330, 418) == (enum ui_action)(UI_THROTTLE + cpu_preset_index(60)));
+	s.throttle_mhz = 0;
 	CHECK(click(c, &s, 500, 194) == UI_NONE);               /* Settings... */
 	scene_draw(c, &s, 3);
 	shot(c, "settings-drives");
@@ -538,16 +557,18 @@ static void test_settings_box(struct scene *c)
 	CHECK(click(c, &s, 80, 180) == UI_NONE);               /* Mac & Startup */
 	scene_draw(c, &s, 3);
 	shot(c, "settings-settings");
-	/* (the README's picture: 256 MB chosen, which needs the Mac to restart, and nothing else said) */
+	/* The guide's picture: changing to a G4 with 256 MB needs a restart. */
 	char said[sizeof l.news];
 	memcpy(said, l.news, sizeof said);
 	l.ram_mb = 256;
+	l.on[UI_SWITCH_G4] = true;
 	l.news[0] = '\0';
 	s.has_right_click = s.right_click = true;               /* (a Mac that's running has its microphone and button: shown) */
 	s.mic = "not in use";
 	s.mic_on = true;
 	scene_draw(c, &s, 3);
 	shot(c, "docs-settings");
+	l.on[UI_SWITCH_G4] = false;
 	s.has_right_click = s.right_click = false;
 	s.mic = NULL;
 	l.ram_mb = 128;
@@ -555,8 +576,12 @@ static void test_settings_box(struct scene *c)
 	scene_draw(c, &s, 3);
 
 	/* The live switches go to the window; restart settings go to the machine. */
-	CHECK(DID(click_launcher(c, &s, 387, 166), UI_LAUNCH_RAM, 0, 256));
-	CHECK(DID(click_launcher(c, &s, 180, 190), UI_LAUNCH_SWITCH, UI_SWITCH_NVRAM, 0));
+	CHECK(DID(click_launcher(c, &s, 438, 166), UI_LAUNCH_RAM, 0, 256));
+	CHECK(DID(click_launcher(c, &s, 410, 190), UI_LAUNCH_SWITCH, UI_SWITCH_G4, 1));
+	CHECK(DID(click_launcher(c, &s, 180, 230), UI_LAUNCH_SWITCH, UI_SWITCH_NVRAM, 0));
+	CHECK(DID(click_launcher(c, &s, 180, 342), UI_LAUNCH_SWITCH, UI_SWITCH_FAST_START, 0));
+	CHECK(DID(click_launcher(c, &s, 375, 342), UI_LAUNCH_SWITCH, UI_SWITCH_IDLE_SLEEP, 0));
+	CHECK(DID(click_launcher(c, &s, 180, 366), UI_LAUNCH_SWITCH, UI_SWITCH_JIT, 0));
 	CHECK(click(c, &s, 80, 220) == UI_NONE);
 	CHECK(click(c, &s, 391, 166) == (enum ui_action)(UI_SCALE + 2));
 	CHECK(click(c, &s, 180, 190) == UI_INTEGER_SCALE);
@@ -611,7 +636,7 @@ static void test_settings_box(struct scene *c)
 	CHECK(click(c, &s, 200, 194) == UI_RESUME);
 	CHECK(click(c, &s, 500, 194) == UI_NONE);
 	CHECK(click(c, &s, 80, 180) == UI_NONE);
-	CHECK(DID(click_launcher(c, &s, 387, 166), UI_LAUNCH_RAM, 0, 256));
+	CHECK(DID(click_launcher(c, &s, 438, 166), UI_LAUNCH_RAM, 0, 256));
 
 	/* a menu that's closed takes Settings with it; one without Settings has no button */
 	s.menu = false;
@@ -693,7 +718,7 @@ static void test_settings_prompt(struct scene *c)
 	scene_draw(c, &s, 3);
 	shot(c, "settings-over-prompt");
 	CHECK(click(c, &s, 80, 190) == UI_NONE);
-	CHECK(DID(click_launcher(c, &s, 387, 175), UI_LAUNCH_RAM, 0, 256));
+	CHECK(DID(click_launcher(c, &s, 438, 175), UI_LAUNCH_RAM, 0, 256));
 	CHECK(click(c, &s, 80, 229) == UI_NONE);
 	CHECK(click(c, &s, 391, 175) == (enum ui_action)(UI_SCALE + 2));
 	l.pending = true;
@@ -1608,7 +1633,7 @@ static void test_compact_launcher(struct scene *c)
 	CHECK(click(c, &s, box.x + 30, box.y + 114) == UI_NONE);   /* startup icon */
 	scene_draw(c, &s, 3);
 	shot(c, "launcher-compact-startup");
-	CHECK(DID(click_launcher(c, &s, box.x + 80, box.y + 144), UI_LAUNCH_SWITCH, UI_SWITCH_NVRAM, 0));
+	CHECK(DID(click_launcher(c, &s, box.x + 80, box.y + 184), UI_LAUNCH_SWITCH, UI_SWITCH_NVRAM, 0));
 }
 
 void test_ui(void)

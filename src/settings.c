@@ -12,6 +12,7 @@
 #include <unistd.h>
 
 #include "serial.h"
+#include "throttle.h"
 
 #define FILE_NAME "settings.ini"
 #define SECTION "controller"
@@ -36,8 +37,9 @@ bool settings_default_path(char *out, size_t size)
 void settings_machine_init(struct settings_machine *m)
 {
 	memset(m, 0, sizeof *m);
-	m->gpu = m->net = m->modem = m->sound = m->status_bar = m->integer_scale = m->seamless =
-		m->old_world = m->slow_68k = m->scale = -1;
+	m->g4 = m->gpu = m->net = m->modem = m->sound = m->status_bar = m->integer_scale = m->seamless =
+		m->old_world = m->scale = -1;
+	m->fast_start = m->idle_sleep = m->jit = m->fast_memory = m->loop_optimisation = -1;
 }
 
 void settings_init(struct settings *s)
@@ -60,7 +62,8 @@ bool settings_machine_given(const struct settings_machine *m)
 {
 	return m->ram_mb || m->rom[0] || m->enabler[0] || m->nvram[0] || m->share[0] || m->phonebook[0] || m->gpu >= 0 || m->net >= 0 ||
 	       m->modem >= 0 || m->sound >= 0 || m->status_bar >= 0 || m->integer_scale >= 0 || m->seamless >= 0 ||
-	       m->old_world >= 0 || m->slow_68k >= 0 || m->mhz_68k || m->boot_floppy ||
+	       m->g4 >= 0 || m->old_world >= 0 || m->throttle_mhz || m->boot_floppy ||
+	       m->fast_start >= 0 || m->idle_sleep >= 0 || m->jit >= 0 || m->fast_memory >= 0 || m->loop_optimisation >= 0 ||
 	       m->scale >= 0 || m->drives || m->floppies || m->forwards || m->modem_listen[0] || m->usbs || m->serial[0];
 }
 
@@ -68,8 +71,8 @@ void settings_machine_overlay(struct settings_machine *base, const struct settin
 {
 	if (over->ram_mb)
 		base->ram_mb = over->ram_mb;
-	if (over->mhz_68k)
-		base->mhz_68k = over->mhz_68k;
+	if (over->throttle_mhz)
+		base->throttle_mhz = over->throttle_mhz;
 #define TAKE_PATH(f) do { if (over->f[0]) memcpy(base->f, over->f, sizeof base->f); } while (0)
 #define TAKE_SWITCH(f) do { if (over->f >= 0) base->f = over->f; } while (0)
 	TAKE_PATH(rom);
@@ -80,8 +83,13 @@ void settings_machine_overlay(struct settings_machine *base, const struct settin
 	TAKE_PATH(modem_listen);
 	TAKE_PATH(serial);
 	TAKE_SWITCH(gpu);
+	TAKE_SWITCH(g4);
 	TAKE_SWITCH(old_world);
-	TAKE_SWITCH(slow_68k);
+	TAKE_SWITCH(fast_start);
+	TAKE_SWITCH(idle_sleep);
+	TAKE_SWITCH(jit);
+	TAKE_SWITCH(fast_memory);
+	TAKE_SWITCH(loop_optimisation);
 	TAKE_SWITCH(net);
 	TAKE_SWITCH(modem);
 	TAKE_SWITCH(sound);
@@ -597,7 +605,9 @@ static void named_line(struct settings *s, struct settings_machine *m, char *lin
 	} keys[] = {
 		{ "ram", SEC_MACHINE }, { "rom", SEC_MACHINE }, { "nvram", SEC_MACHINE }, { "gpu", SEC_MACHINE },
 		{ "old-world", SEC_MACHINE }, { "enabler", SEC_MACHINE }, { "slow-68k", SEC_MACHINE },
-		{ "68k-mhz", SEC_MACHINE },
+		{ "68k-mhz", SEC_MACHINE }, { "cpu", SEC_MACHINE }, { "cpu-throttle", SEC_MACHINE },
+		{ "fast-start", SEC_MACHINE }, { "fast-memory", SEC_MACHINE }, { "loop-optimisation", SEC_MACHINE },
+		{ "idle-sleep", SEC_MACHINE }, { "jit", SEC_MACHINE },
 		{ "boot-floppy", SEC_DRIVES },
 		{ "disk", SEC_DRIVES }, { "cdrom", SEC_DRIVES }, { "floppy", SEC_DRIVES }, { "share", SEC_DRIVES },
 		{ "scale", SEC_DISPLAY }, { "integer-scale", SEC_DISPLAY }, { "status-bar", SEC_DISPLAY },
@@ -669,6 +679,11 @@ static void section_line(struct settings *s, struct settings_machine *m, enum se
 			warn_in(warn, warn_size, n, sec, name, "on or off");
 	} else if (sec == SEC_SOUND && (!strcasecmp(name, "output") || !strcasecmp(name, "sound"))) {
 		flag = &m->sound;                       /* ("sound": its name in a machine's section of its own) */
+	} else if (sec == SEC_MACHINE && !strcasecmp(name, "cpu")) {
+		if (!strcasecmp(value, "g3") || !strcasecmp(value, "g4"))
+			m->g4 = value[1] == '4';
+		else
+			warn_in(warn, warn_size, n, sec, name, "g3 or g4");
 	} else if (sec == SEC_MACHINE && !strcasecmp(name, "ram")) {
 		char *end;
 		unsigned long mb = strtoul(value, &end, 10);
@@ -689,10 +704,31 @@ static void section_line(struct settings *s, struct settings_machine *m, enum se
 	} else if (sec == SEC_MACHINE && !strcasecmp(name, "old-world")) {
 		flag = &m->old_world;
 	} else if (sec == SEC_MACHINE && !strcasecmp(name, "slow-68k")) {
-		flag = &m->slow_68k;
+		flag = &m->legacy_slow;
+	} else if (sec == SEC_MACHINE && !strcasecmp(name, "cpu-throttle")) {
+		char *end;
+		unsigned long rate = strtoul(value, &end, 10);
+		if (!strcasecmp(value, "unlimited")) {
+			rate = 0;
+		} else if (end == value || *end || rate > UINT32_MAX || cpu_preset_index((unsigned)rate) < 0) {
+			warn_in(warn, warn_size, n, sec, name, "unlimited or a CPU Throttle preset in MHz");
+			return;
+		}
+		m->throttle_mhz = (unsigned)rate;
+		m->throttle_seen = true;
+	} else if (sec == SEC_MACHINE && !strcasecmp(name, "fast-start")) {
+		flag = &m->fast_start;
+	} else if (sec == SEC_MACHINE && !strcasecmp(name, "idle-sleep")) {
+		flag = &m->idle_sleep;
+	} else if (sec == SEC_MACHINE && !strcasecmp(name, "jit")) {
+		flag = &m->jit;
+	} else if (sec == SEC_MACHINE && !strcasecmp(name, "fast-memory")) {
+		flag = &m->fast_memory;
+	} else if (sec == SEC_MACHINE && !strcasecmp(name, "loop-optimisation")) {
+		flag = &m->loop_optimisation;
 	} else if (sec == SEC_MACHINE && !strcasecmp(name, "68k-mhz")) {
 		if (!strcmp(value, "8") || !strcmp(value, "16") || !strcmp(value, "40"))
-			m->mhz_68k = (unsigned)strtoul(value, NULL, 10);
+			m->legacy_mhz = (int8_t)strtoul(value, NULL, 10);
 		else
 			warn_in(warn, warn_size, n, sec, name, "8, 16 or 40 (MHz)");
 	} else if (sec == SEC_MACHINE && !strcasecmp(name, "nvram")) {
@@ -923,6 +959,14 @@ void settings_parse(struct settings *s, const char *text, char *warn, size_t war
 		}
 		pad_line(map, pad_name, line, n, warn, warn_size);
 	}
+	/* Old files can give the switch and the speed in either order. */
+	for (unsigned k = 0; k <= s->spares; k++) {
+		struct settings_machine *m = k ? &s->spare[k - 1] : &s->machine;
+		if (!m->throttle_seen && m->legacy_slow == 1)
+			m->throttle_mhz = m->legacy_mhz ? (unsigned)m->legacy_mhz : 8;
+		m->throttle_seen = false;
+		m->legacy_slow = m->legacy_mhz = 0;
+	}
 	/* (the chosen machine's name is a line of its own: it may be the name of one of the others, which is said, and not kept) */
 	for (unsigned k = 0; k < s->spares; k++)
 		if (!strcasecmp(settings_machine_label(&s->machine), s->spare[k].name)) {
@@ -965,7 +1009,8 @@ size_t settings_format(const struct settings *s, char *out, size_t size)
 		PUT("\n%.*s\n", (int)other, s->other);
 	const struct settings_machine *m = &s->machine;
 	if (m->name[0] || m->ram_mb || m->rom[0] || m->enabler[0] || m->nvram[0] || m->gpu >= 0 ||
-	    m->old_world >= 0 || m->slow_68k >= 0 || m->mhz_68k) {
+	    m->g4 >= 0 || m->old_world >= 0 || m->throttle_mhz ||
+	    m->fast_start >= 0 || m->idle_sleep >= 0 || m->jit >= 0 || m->fast_memory >= 0 || m->loop_optimisation >= 0) {
 		PUT("\n[machine]\n"
 		    "# The machine's name; RAM in MB (8 to 1024); a ROM file to start from, instead of the\n"
 		    "# startup disk's; a file to keep the Mac's NVRAM in; whether the 3D engine draws with your GPU\n");
@@ -973,6 +1018,18 @@ size_t settings_format(const struct settings *s, char *out, size_t size)
 			PUT("name = %s\n", m->name);
 		if (m->ram_mb)
 			PUT("ram = %u\n", m->ram_mb);
+		if (m->g4 >= 0)
+			PUT("cpu = %s\n", m->g4 ? "g4" : "g3");
+		if (m->fast_start >= 0)
+			PUT("fast-start = %s\n", m->fast_start ? "on" : "off");
+		if (m->idle_sleep >= 0)
+			PUT("idle-sleep = %s\n", m->idle_sleep ? "on" : "off");
+		if (m->jit >= 0)
+			PUT("jit = %s\n", m->jit ? "on" : "off");
+		if (m->fast_memory >= 0)
+			PUT("fast-memory = %s\n", m->fast_memory ? "on" : "off");
+		if (m->loop_optimisation >= 0)
+			PUT("loop-optimisation = %s\n", m->loop_optimisation ? "on" : "off");
 		if (m->rom[0])
 			PUT("rom = %s\n", m->rom);
 		if (m->old_world >= 0)
@@ -983,10 +1040,8 @@ size_t settings_format(const struct settings *s, char *out, size_t size)
 			PUT("nvram = %s\n", m->nvram);
 		if (m->gpu >= 0)
 			PUT("gpu = %s\n", m->gpu ? "on" : "off");
-		if (m->slow_68k >= 0)
-			PUT("slow-68k = %s\n", m->slow_68k ? "on" : "off");
-		if (m->mhz_68k)
-			PUT("68k-mhz = %u\n", m->mhz_68k);
+		if (m->throttle_mhz)
+			PUT("cpu-throttle = %u\n", m->throttle_mhz);
 	}
 	if (m->drives || m->floppies || m->share[0] || m->boot_floppy) {
 		PUT("\n[drives]\n"
@@ -1088,6 +1143,18 @@ size_t settings_format(const struct settings *s, char *out, size_t size)
 		PUT("\n[machine %s]\n", settings_machine_label(sp));
 		if (sp->ram_mb)
 			PUT("ram = %u\n", sp->ram_mb);
+		if (sp->g4 >= 0)
+			PUT("cpu = %s\n", sp->g4 ? "g4" : "g3");
+		if (sp->fast_start >= 0)
+			PUT("fast-start = %s\n", sp->fast_start ? "on" : "off");
+		if (sp->idle_sleep >= 0)
+			PUT("idle-sleep = %s\n", sp->idle_sleep ? "on" : "off");
+		if (sp->jit >= 0)
+			PUT("jit = %s\n", sp->jit ? "on" : "off");
+		if (sp->fast_memory >= 0)
+			PUT("fast-memory = %s\n", sp->fast_memory ? "on" : "off");
+		if (sp->loop_optimisation >= 0)
+			PUT("loop-optimisation = %s\n", sp->loop_optimisation ? "on" : "off");
 		if (sp->rom[0])
 			PUT("rom = %s\n", sp->rom);
 		if (sp->old_world >= 0)
@@ -1098,10 +1165,8 @@ size_t settings_format(const struct settings *s, char *out, size_t size)
 			PUT("nvram = %s\n", sp->nvram);
 		if (sp->gpu >= 0)
 			PUT("gpu = %s\n", sp->gpu ? "on" : "off");
-		if (sp->slow_68k >= 0)
-			PUT("slow-68k = %s\n", sp->slow_68k ? "on" : "off");
-		if (sp->mhz_68k)
-			PUT("68k-mhz = %u\n", sp->mhz_68k);
+		if (sp->throttle_mhz)
+			PUT("cpu-throttle = %u\n", sp->throttle_mhz);
 		for (unsigned j = 0; j < sp->drives; j++)
 			PUT("%s =%s%s\n", sp->drive[j].cdrom ? "cdrom" : "disk", sp->drive[j].path[0] ? " " : "", sp->drive[j].path);
 		if (sp->boot_floppy)

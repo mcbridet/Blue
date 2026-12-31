@@ -406,6 +406,27 @@ static void test_attach(struct launcher *l)
 	CHECK(launcher_do(l, UI_LAUNCH_RAM, 0, MACHINECFG_DEFAULT_RAM_MB, NULL) == NULL);
 	launcher_describe(l, &ui);
 	CHECK(!ui.pending);                                     /* (put back: 128 is what it started with) */
+	CHECK(!ui.on[UI_SWITCH_G4]);
+	CHECK(launcher_do(l, UI_LAUNCH_SWITCH, UI_SWITCH_G4, 1, NULL) == NULL);
+	launcher_describe(l, &ui);
+	CHECK(ui.pending && ui.on[UI_SWITCH_G4] && running.g4 < 0 && file_says(settings, "cpu = g4"));
+	CHECK(launcher_do(l, UI_LAUNCH_SWITCH, UI_SWITCH_G4, 0, NULL) == NULL);
+	launcher_describe(l, &ui);
+	CHECK(!ui.pending && !ui.on[UI_SWITCH_G4] && file_says(settings, "cpu = g3"));
+	const enum ui_launch_switch speed[] = { UI_SWITCH_FAST_START, UI_SWITCH_FAST_MEMORY, UI_SWITCH_LOOP_OPTIMISATION,
+		UI_SWITCH_JIT, UI_SWITCH_IDLE_SLEEP };
+	const char *off[] = { "fast-start = off", "fast-memory = off", "loop-optimisation = off", "jit = off", "idle-sleep = off" };
+	for (unsigned k = 0; k < sizeof speed / sizeof *speed; k++) {
+		CHECK(ui.on[speed[k]]);
+		CHECK(!launcher_do(l, UI_LAUNCH_SWITCH, speed[k], 0, NULL));
+		launcher_describe(l, &ui);
+		CHECK(ui.pending && !ui.on[speed[k]] && file_says(settings, off[k]));
+		if (speed[k] == UI_SWITCH_JIT)
+			CHECK(ui.on[UI_SWITCH_FAST_MEMORY] && ui.on[UI_SWITCH_LOOP_OPTIMISATION]);
+		CHECK(!launcher_do(l, UI_LAUNCH_SWITCH, speed[k], 1, NULL));
+		launcher_describe(l, &ui);
+		CHECK(!ui.pending && ui.on[speed[k]]);
+	}
 
 	/* a drive changed: the startup disk is looked at again, and what that says is said */
 	CHECK(launcher_do(l, UI_LAUNCH_CHANGE, 0, 0, path_in("Attach/other.img")) == NULL);
@@ -477,14 +498,22 @@ static void test_files(struct launcher *l)
 	launcher_describe(l, &ui);
 	CHECK(checks == 1);
 
-	CHECK(!ui.on[UI_SWITCH_SLOW_68K]);
-	CHECK_EQ(ui.mhz_68k, 8);
-	CHECK(!launcher_do(l, UI_LAUNCH_68K_MHZ, 0, 16, NULL));
-	CHECK(!launcher_do(l, UI_LAUNCH_SWITCH, UI_SWITCH_SLOW_68K, 1, NULL));
-	CHECK(launcher_switch(l, UI_SWITCH_SLOW_68K) && file_says(settings, "slow-68k = on"));
-	CHECK(!launcher_do(l, UI_LAUNCH_SWITCH, UI_SWITCH_SLOW_68K, 0, NULL));
-	CHECK(!launcher_switch(l, UI_SWITCH_SLOW_68K) && file_says(settings, "slow-68k = off"));
-	CHECK(file_says(settings, "68k-mhz = 16"));
+	CHECK_EQ(ui.throttle_mhz, 0);
+	for (int i = 1; i < CPU_PRESETS; i++) {
+		unsigned mhz = cpu_presets[i].mhz, fraction = 0;
+		CHECK(cpu_preset_index(mhz) == i);
+		CHECK(!launcher_do(l, UI_LAUNCH_THROTTLE, 0, (int)mhz, NULL));
+		launcher_describe(l, &ui);
+		CHECK_EQ(ui.throttle_mhz, mhz);
+		uint64_t ns = 0;
+		for (unsigned j = 0; j < mhz; j++)
+			ns += throttle_ns(mhz, 1, &fraction);
+		CHECK_EQ(ns, mhz <= 40 ? 1600 : 1000);
+		CHECK_EQ(fraction, 0);
+	}
+	CHECK(file_says(settings, "cpu-throttle = 1000"));
+	CHECK(!launcher_do(l, UI_LAUNCH_THROTTLE, 0, 0, NULL));
+	CHECK(!file_says(settings, "cpu-throttle = 1000"));
 
 	/* the ROM file: it must be there, and a file; typed as ~ or from where Blue is, it's made whole */
 	unsigned version = 0x753;

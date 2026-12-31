@@ -69,6 +69,7 @@
 #include "usbmsd.h"
 #include "via.h"
 #include "video.h"
+#include "vmx.h"
 #include "wheel.h"
 
 /* Mac OS low-memory globals */
@@ -495,7 +496,7 @@ const char *nk_kcall_name(unsigned n)
 
 #define TIMEBASE_HZ 16600000u
 #define SYNC_INSNS 20000u               /* instructions between device updates */
-#define CPU_PVR 0x00080301u             /* PowerPC 750 */
+#define NK_FLAG_VEC 0x00080000u         /* EWA.kFlagVec, shared by both contexts */
 #define CPU_HZ 266000000u
 /*
  * The 750's timebase counts every fourth bus clock, and Mac OS takes it to
@@ -515,11 +516,22 @@ enum {
 	HOSTCALL_FLOPPY_DRIVER = HOSTCALL_DISK_DRIVER + NK_MAX_DISKS,  /* the floppy drive's */
 };
 
+/* Native context blocks belong to Mac OS, and some ROMs allocate just
+ * the 0x300-byte scalar block. Keep the extra save areas in the kernel. */
+struct vector_context {
+	uint32_t cb;
+	struct vmx_saved saved;
+	struct vector_context *next;
+};
+
 struct machine {
 	const struct rom *rom;
 	struct nk_config ci;
 	struct mem mem;
 	struct ppc_cpu cpu;
+	uint32_t pvr;
+	struct vector_context system_vectors, *vectors, *alternate_vectors;
+	unsigned vector_contexts;
 	struct bootinfo bootinfo;
 	struct rtas rtas;
 	const uint8_t *kept_nvram;      /* NVRAM as it was before a restart (else it's the --nvram file's) */
@@ -567,9 +579,8 @@ struct machine {
 	struct perf perf;
 	/* instruction time at another rate (the script's "clock"): this many million per guest second */
 	unsigned clock_mips;
-	bool slow_68k;
-	unsigned mhz_68k;
-	uint64_t slow_68k_due;
+	unsigned throttle_mhz, throttle_fraction;
+	uint64_t throttle_due;
 	uint64_t clock_tb, clock_icount;
 	uint64_t perf_ns, perf_cycles, perf_insns, perf_icount, perf_idle_ns, perf_disk_read, perf_disk_written;
 	unsigned want_w, want_h;        /* screen size the window asks for (0: none) */
@@ -874,9 +885,9 @@ static void init_info_records(struct machine *m)
 		put_be32(nki + NKI_TASK_COUNT, m->mp.tasks);
 	}
 
-	/* ProcessorInfo: a 266 MHz PowerPC 750 on a 66.4 MHz bus */
+	/* ProcessorInfo: a 266 MHz 750 or 7400 on a 66.4 MHz bus */
 	uint8_t *pi = k + proc_info;
-	put_be32(pi + 0x00, CPU_PVR);
+	put_be32(pi + 0x00, m->pvr);
 	put_be32(pi + 0x04, CPU_HZ);
 	put_be32(pi + 0x08, BUS_HZ);
 	put_be32(pi + 0x0C, TIMEBASE_HZ);       /* decrementer clock */
@@ -894,7 +905,8 @@ static void init_info_records(struct machine *m)
 	put_be16(pi + 0x2E, 8);                 /* D-cache associativity */
 	put_be16(pi + 0x30, 128);               /* TLB entries */
 	put_be16(pi + 0x32, 2);                 /* TLB associativity */
-	put_be32(pi + 0x48, 7);                 /* ProcessorFlags: L2CR, PLRU L1, TAU */
+	/* ProcessorFlags: L2CR, PLRU L1, TAU, plus VMX and MSS registers on the 7400. */
+	put_be32(pi + 0x48, m->pvr == PPC_PVR_7400 ? 0x1F : 7);
 	if (m->mp_kernel) {                     /* ClockRates, the first step's */
 		put_be32(pi + 0x60, CPU_HZ);
 		put_be32(pi + 0x64, BUS_HZ);
@@ -1648,6 +1660,7 @@ static void net_started(struct net *n, void *ctx)
 static int setup_machine(struct machine *m, const struct nk_boot_options *opt)
 {
 	const struct nk_config *ci = &m->ci;
+	m->pvr = opt->g4 ? PPC_PVR_7400 : PPC_PVR_750;
 
 	if (mem_init(&m->mem)) {
 		fprintf(stderr, "cannot reserve the guest address space\n");
@@ -1735,8 +1748,8 @@ static int setup_machine(struct machine *m, const struct nk_boot_options *opt)
 		m->helper.early_version = m->early.version;
 	}
 	m->usb_allowed = oldworld_usb(opt->old_world, m->early.version);
-	m->slow_68k = opt->realtime && opt->slow_68k;
-	m->mhz_68k = opt->mhz_68k ? opt->mhz_68k : 8;
+	m->throttle_mhz = opt->realtime ? opt->throttle_mhz : 0;
+	m->throttle_due = m->throttle_fraction = 0;
 	m->video.hw_cursor = opt->window && opt->realtime && oldworld_cursor(opt, &m->early, m->modem_on);
 	size_t ndrv_size = video_build_ndrv(&m->video, m->display_ndrv, sizeof m->display_ndrv, HOSTCALL_VIDEO_DRIVER);
 	for (unsigned k = 0; k < opt->disks + (opt->share != NULL) && k < NK_MAX_DISKS; k++) {
@@ -1869,7 +1882,7 @@ static int setup_machine(struct machine *m, const struct nk_boot_options *opt)
 		.startup_cd = opt->old_world && opt->cdrom[m->early.drive],
 		.early_version = m->early.version,
 		.ram_size = m->ram_size,
-		.pvr = CPU_PVR,
+		.pvr = m->pvr,
 		.cpu_hz = CPU_HZ,
 		.bus_hz = BUS_HZ,
 		.timebase_hz = TIMEBASE_HZ,
@@ -2058,7 +2071,18 @@ static int setup_machine(struct machine *m, const struct nk_boot_options *opt)
 	mem_w32(&m->mem, ecb + CB_INTRA_HANDLER_RETURN, traps);
 
 	ppc_init(&m->cpu, &m->mem);
-	if (!opt->interp && !(m->cpu.jit = jit_create(&m->mem)))
+	if (opt->g4) {
+		m->cpu.altivec = true;
+		m->flags |= NK_FLAG_VEC;
+		m->system_vectors.cb = ecb;
+		m->vectors = &m->system_vectors;
+		printf("cpu: PowerPC 7400 (G4, AltiVec)\n");
+	}
+	struct jit_options jit_opts = {
+		.no_fast_memory = opt->no_fast_memory,
+		.no_loop_optimisation = opt->no_loop_optimisation,
+	};
+	if (!opt->interp && !(m->cpu.jit = jit_create_with_options(&m->mem, jit_opts)))
 		fprintf(stderr, "%s: interpreting\n", jit_unavailable());
 	m->cpu.pc = entry;
 	m->cpu.gpr[3] = edp;
@@ -3716,7 +3740,7 @@ static void menu_state(struct machine *m)
 {
 	enum ui_mouse mouse = !m->cursor_hidden_ns ? UI_MOUSE_FOLLOWS :
 			      m->mouse_released ? UI_MOUSE_RELEASED : UI_MOUSE_CAPTURED;
-	display_menu_state(m->display, mouse, m->menu_status, m->slow_68k, m->mhz_68k);
+	display_menu_state(m->display, mouse, m->menu_status, m->throttle_mhz);
 	seamless_sync(m);
 	drives_state(m);
 	pads_state(m);
@@ -3905,16 +3929,6 @@ static void menu_action(struct machine *m, enum ui_action action, const char *pa
 		seamless_sync(m);
 		settings_window(m, UI_SEAMLESS);
 		break;
-	case UI_68K_SE:
-	case UI_68K_II:
-	case UI_68K_IIFX:
-		m->mhz_68k = action == UI_68K_SE ? 8 : action == UI_68K_II ? 16 : 40;
-		m->slow_68k_due = 0;
-		break;
-	case UI_SLOW_68K:
-		m->slow_68k = m->realtime && !m->slow_68k;
-		m->slow_68k_due = 0;
-		break;
 	case UI_SHOW_DESKTOP:
 		m->seamless_show_desktop = !m->seamless_show_desktop;
 		seamless_sync(m);
@@ -3986,7 +4000,10 @@ static void menu_action(struct machine *m, enum ui_action action, const char *pa
 		usb_list(m);
 		break;
 	default:
-		if (action >= UI_USB_DISCONNECT && action <= UI_USB_DISCONNECT_LAST) {
+		if (action >= UI_THROTTLE && action <= UI_THROTTLE_LAST) {
+			m->throttle_mhz = m->realtime ? cpu_presets[action - UI_THROTTLE].mhz : 0;
+			m->throttle_due = m->throttle_fraction = 0;
+		} else if (action >= UI_USB_DISCONNECT && action <= UI_USB_DISCONNECT_LAST) {
 			m->usb_lost[action - UI_USB_DISCONNECT][0] = '\0';
 			usb_unplug(m, action - UI_USB_DISCONNECT, "");
 		} else if (action >= UI_USB_CONNECT && action <= UI_USB_CONNECT_LAST &&
@@ -5444,6 +5461,8 @@ static void load_context(struct machine *m, uint32_t cb)
 	const uint8_t *p = mem_ptr(&m->mem, cb);
 
 	m->flags = be32(p + CB_INTER_FLAGS);
+	if (cpu->altivec)
+		m->flags |= NK_FLAG_VEC;
 	m->enables = be32(p + CB_INTER_ENABLES);
 	cpu->pc = be32(p + CB_PC);
 	cpu->lr = be32(p + CB_LR);
@@ -5463,11 +5482,43 @@ static void load_context(struct machine *m, uint32_t cb)
 	get_fprs(cpu->fpr, p + CB_FPR);
 }
 
+/* The first visit to a native context goes through the outer loop so
+ * allocation failure can be reported. Keep the last one at the front. */
+static struct vector_context *vector_context(struct machine *m, uint32_t cb)
+{
+	if (cb == m->system_cb)
+		return &m->system_vectors;
+	struct vector_context **link = &m->alternate_vectors;
+	while (*link && (*link)->cb != cb)
+		link = &(*link)->next;
+	struct vector_context *v = *link;
+	if (v) {
+		*link = v->next;
+	} else {
+		/* Bound host allocations even if the guest keeps requesting new addresses. */
+		if (m->vector_contexts >= 4096 || !(v = calloc(1, sizeof *v)))
+			return NULL;
+		m->vector_contexts++;
+		v->cb = cb;
+	}
+	v->next = m->alternate_vectors;
+	m->alternate_vectors = v;
+	return v;
+}
+
 /* Saves the running context (to resume at resume_pc) and runs the one at `to`. */
 static const char *switch_context(struct machine *m, uint32_t to, uint32_t resume_pc)
 {
 	if (!mem_ok(&m->mem, to, CB_SIZE, MEM_RW))
 		return "context block not in writable memory";
+	if (m->cpu.altivec) {
+		struct vector_context *next = vector_context(m, to);
+		if (!next)
+			return "no space for a vector context";
+		vmx_save(&m->vectors->saved, &m->cpu);
+		vmx_load(&m->cpu, &next->saved);
+		m->vectors = next;
+	}
 	save_context(m, m->context, resume_pc);
 	load_context(m, to);
 	m->context = to;
@@ -5653,7 +5704,7 @@ static const char *privileged(struct machine *m)
 	if (blue && priv_insn(&m->priv, cpu))
 		return m->hw_super ? hw_check(m, pc) : NULL;
 	if (!blue && is_mfmsr(cpu->exit_insn)) {
-		cpu->gpr[(cpu->exit_insn >> 21) & 31] = USER_MSR;
+		cpu->gpr[(cpu->exit_insn >> 21) & 31] = USER_MSR | (cpu->altivec ? MSR_VEC : 0);
 		cpu->pc += 4;
 		return NULL;
 	}
@@ -5680,7 +5731,7 @@ static void init_priv(struct machine *m)
 	}
 	for (int s = 0; s < 16; s++)
 		sr[s] = ci->segmap_usr[s][1];
-	priv_init(&m->priv, CPU_PVR, (m->ram_size - 0x00100000u) | 0x000Fu, bat, sr);
+	priv_init(&m->priv, m->pvr, (m->ram_size - 0x00100000u) | 0x000Fu, bat, sr);
 }
 
 /*
@@ -6447,6 +6498,8 @@ static void switch_task(struct machine *m, uint32_t to)
 		out->ctr = cpu->ctr;
 		out->pc = cpu->pc;
 		out->fpscr = cpu->fpscr;
+		if (cpu->altivec)
+			vmx_save(&out->vectors, cpu);
 	}
 	memcpy(cpu->gpr, in->gpr, sizeof cpu->gpr);
 	memcpy(cpu->fpr, in->fpr, sizeof cpu->fpr);
@@ -6456,6 +6509,8 @@ static void switch_task(struct machine *m, uint32_t to)
 	cpu->ctr = in->ctr;
 	cpu->pc = in->pc;
 	ppc_fp_set_fpscr(cpu, in->fpscr);
+	if (cpu->altivec)
+		vmx_load(cpu, &in->vectors);
 	cpu->resv_valid = false;
 	mp_switch(&m->mp, to, cpu->tb);
 }
@@ -6542,7 +6597,7 @@ static int32_t cpu_plugin_run(struct machine *m, uint32_t selector, uint32_t *r4
 			*r4 = cpu->gpr[4];
 			return (int32_t)cpu->gpr[3];
 		} else if (e == PPC_EXIT_PRIV && is_mfmsr(cpu->exit_insn)) {
-			cpu->gpr[(cpu->exit_insn >> 21) & 31] = SUPERVISOR_MSR;
+			cpu->gpr[(cpu->exit_insn >> 21) & 31] = SUPERVISOR_MSR | (cpu->altivec ? MSR_VEC : 0);
 			cpu->pc += 4;
 		} else if (e == PPC_EXIT_DSI && mmio_find(&m->bus, cpu->fault_addr)) {
 			update_device_time(m);
@@ -6577,6 +6632,8 @@ static int32_t cpu_plugin_call(struct machine *m)
 	caller.lr = cpu->lr;
 	caller.ctr = cpu->ctr;
 	caller.fpscr = cpu->fpscr;
+	if (cpu->altivec)
+		vmx_save(&caller.vectors, cpu);
 	int32_t result = cpu_plugin_run(m, selector, &r4);
 	memcpy(cpu->gpr, caller.gpr, sizeof cpu->gpr);
 	memcpy(cpu->fpr, caller.fpr, sizeof cpu->fpr);
@@ -6585,6 +6642,8 @@ static int32_t cpu_plugin_call(struct machine *m)
 	cpu->lr = caller.lr;
 	cpu->ctr = caller.ctr;
 	ppc_fp_set_fpscr(cpu, caller.fpscr);
+	if (cpu->altivec)
+		vmx_load(cpu, &caller.vectors);
 	cpu->resv_valid = false;
 	cpu->gpr[4] = r4;
 	return result;
@@ -6666,6 +6725,8 @@ static bool hw_map(struct machine *m)
 		put_be32(buf + HW_MARKER + v * 4, v << 8);
 	put_be32(buf + EWA_PA_IRP, m->ci.la_info_record);
 	put_be32(buf + EWA_PA_KDP, m->ci.la_kernel_data);
+	if (m->cpu.altivec)
+		put_be32(buf + 0x698, NK_FLAG_VEC);     /* PSA.FlagsTemplate, KDP - 0x968 */
 	mem_load(&m->mem, page, buf, MEM_PAGE_SIZE);
 	m->hw_mapped = true;
 	return true;
@@ -6912,7 +6973,8 @@ static bool kcall_common(struct machine *m, unsigned n)
 	uint32_t r3 = cpu->gpr[3];
 	bool common;
 	if (n == 1)
-		common = !(cpu->gpr[4] & cpu->cr) && mem_ok(&m->mem, r3, CB_SIZE, MEM_RW);
+		common = !(cpu->gpr[4] & cpu->cr) && mem_ok(&m->mem, r3, CB_SIZE, MEM_RW) &&
+			 (!cpu->altivec || (m->alternate_vectors && m->alternate_vectors->cb == r3));
 	else
 		common = n == 0 && (r3 == 0 || (r3 >= 32 && r3 < 256 && !m->system &&
 						 mem_ok(&m->mem, m->system_cb, CB_SIZE, MEM_RW)));
@@ -6978,9 +7040,8 @@ static void in_place(struct machine *m, bool on)
 		cpu->sc_blue = blue_running(m) ? NK2_FLAG_BLUE : 0;
 		cpu->sc_word = task->task.label;
 	}
-	/* When pacing the emulator, return to the loop at each context
-	 * switch so no native instructions get charged to the 68k budget. */
-	if (blue_running(m) && !(m->slow_68k && m->os_up)) {
+	/* Native code and the 68k emulator share the same throttle budget. */
+	if (blue_running(m)) {
 		cpu->kcall_until = until;
 		cpu->kcall = kcall_in_place;
 	}
@@ -7039,6 +7100,11 @@ static void printer_notify(void *display, const char *text)
 
 static void stop_machine(struct machine *m)
 {
+	while (m->alternate_vectors) {
+		struct vector_context *v = m->alternate_vectors;
+		m->alternate_vectors = v->next;
+		free(v);
+	}
 	for (unsigned k = 0; k < m->disks; k++)
 		disk_close(&m->disk[k]);
 	if (m->has_floppy)
@@ -7377,18 +7443,16 @@ static struct gpu *open_gpu(const struct nk_boot_options *opt)
 	return gpu_open(forced);
 }
 
-/* The SE preset budgets five million guest PowerPC instructions per
- * second for the ROM's emulator. Scale that budget by clock ratio. The
- * ROM translates 68k code, so these speeds are approximate. Keep the timebase in real time
- * and discard accumulated credit after an idle period or menu pause. */
-static void pace_68k(struct machine *m, uint64_t instructions)
+/* Keep the timebase in real time and discard accumulated credit after
+ * an idle period or menu pause. Batch small sleeps at high clock rates. */
+static void pace_cpu(struct machine *m, uint64_t instructions)
 {
 	uint64_t now = host_ns();
-	if (now > m->slow_68k_due + 1000000)
-		m->slow_68k_due = now;
-	m->slow_68k_due += instructions * (1600 / m->mhz_68k); /* 200, 100 or 40 ns */
-	if (m->slow_68k_due > now + 100000) {
-		struct timespec delay = { 0, (long)(m->slow_68k_due - now) };
+	if (now > m->throttle_due + 1000000)
+		m->throttle_due = now;
+	m->throttle_due += throttle_ns(m->throttle_mhz, instructions, &m->throttle_fraction);
+	if (m->throttle_due > now + 100000) {
+		struct timespec delay = { 0, (long)(m->throttle_due - now) };
 		nanosleep(&delay, NULL);
 	}
 }
@@ -7668,7 +7732,7 @@ int nk_boot(const struct rom *rom, const struct nk_boot_options *options)
 			script_run(&m, &script);
 			pads_sync(&m);
 			wheel_sync(&m);
-			if (m.slow_68k && !m.os_up && finder_current(&m))
+			if (m.throttle_mhz && !m.os_up && finder_current(&m))
 				m.os_up = true;
 			if (m.install.phase == INSTALL_WAIT_FINDER && finder_current(&m))
 				install_finder(&m.install, cpu->tb);    /* (at idle calls it may well be another's turn) */
@@ -7744,10 +7808,10 @@ int nk_boot(const struct rom *rom, const struct nk_boot_options *options)
 		m.run_sample = m.run_sample * 1664525u + 1013904223u;
 		bool timed = m.display && m.run_sample < UINT32_MAX / RUN_SAMPLE;
 		uint64_t run_from = timed ? host_ns() : 0, insns_from = cpu->icount;
-		bool pacing = m.slow_68k && m.os_up && !m.fast_start && m.system && blue_running(&m) && !finder_current(&m);
+		bool pacing = m.throttle_mhz && m.os_up && !m.fast_start && blue_running(&m) && !finder_current(&m);
 		enum ppc_exit e = ppc_run(cpu, chunk);
 		if (pacing)
-			pace_68k(&m, cpu->icount - insns_from);
+			pace_cpu(&m, cpu->icount - insns_from);
 		if (timed) {
 			m.run_ns += host_ns() - run_from;
 			m.run_insns += cpu->icount - insns_from;

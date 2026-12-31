@@ -34,6 +34,10 @@ struct jit;
 
 /* NULL if this host has no JIT or no executable memory can be had (jit_unavailable() says which). */
 struct jit *jit_create(struct mem *mem);
+struct jit_options {
+	bool no_fast_memory, no_loop_optimisation;
+};
+struct jit *jit_create_with_options(struct mem *mem, struct jit_options options);
 const char *jit_unavailable(void);
 void jit_free(struct jit *j);
 

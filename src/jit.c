@@ -15,6 +15,11 @@ const char *jit_unavailable(void)
 	return unavailable;
 }
 
+struct jit *jit_create(struct mem *mem)
+{
+	return jit_create_with_options(mem, (struct jit_options){0});
+}
+
 #ifdef JIT_HOST
 
 #include <signal.h>
@@ -604,7 +609,7 @@ static void slow_down(struct jit *j, uint32_t site)
 
 static void prof_start(struct jit *j, const char *window);
 
-struct jit *jit_create(struct mem *mem)
+struct jit *jit_create_with_options(struct mem *mem, struct jit_options options)
 {
 	struct jit *j = arch_alloc(&unavailable);
 	if (!j)
@@ -653,6 +658,8 @@ struct jit *jit_create(struct mem *mem)
 		.pages = j->pages,
 		.fastbase = mem->base,
 	};
+	for (unsigned k = 0; k < VMX_CONSTANTS; k++)
+		j->st.vmx_k[k][0] = j->st.vmx_k[k][1] = vmx_coeff[k];
 	arch_init(j);
 	for (unsigned w = 0; w < PAGE_WORDS; w++)
 		j->l2_empty[w] = j->miss_exit;
@@ -673,7 +680,9 @@ struct jit *jit_create(struct mem *mem)
 	mem->code_changed = code_changed;
 	mem->flags_changed = flags_changed;
 	mem->code_ctx = j;
-	fastmem_init(j);
+	j->loop_optimisation = !options.no_loop_optimisation;
+	if (!options.no_fast_memory)
+		fastmem_init(j);
 	const char *window = getenv("BLUE_JIT_PROFILE");
 	if (window)
 		prof_start(j, window);
@@ -701,8 +710,10 @@ void jit_free(struct jit *j)
 
 enum ppc_exit jit_run(struct jit *j, struct ppc_cpu *c, uint64_t budget)
 {
-	if (c->hook_pc != j->linked_hook || c->hook_match_pc != j->match_pc || c->hook_match_reg != j->match_reg ||
+	if (c->altivec != j->altivec || c->hook_pc != j->linked_hook ||
+	    c->hook_match_pc != j->match_pc || c->hook_match_reg != j->match_reg ||
 	    c->hook_match_value != j->match_value) {    /* links may lead past the old hooks */
+		j->altivec = c->altivec;
 		j->linked_hook = c->hook_pc;
 		j->match_pc = c->hook_match_pc;
 		j->match_reg = c->hook_match_reg;
@@ -1036,8 +1047,9 @@ void jit_print_stats(const struct jit *j, FILE *f)
 
 #else   /* no JIT for this host */
 
-struct jit *jit_create(struct mem *mem)
+struct jit *jit_create_with_options(struct mem *mem, struct jit_options options)
 {
+	(void)options;
 	(void)mem;
 	return NULL;
 }

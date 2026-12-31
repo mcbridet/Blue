@@ -208,7 +208,7 @@ void display_capture_mouse(struct display *d, bool on);
 void display_menu(struct display *d, bool open);
 
 /* What the menu shows of the machine: the mouse, and news (copied; NULL for none) */
-void display_menu_state(struct display *d, enum ui_mouse mouse, const char *status, bool slow_68k, unsigned mhz_68k);
+void display_menu_state(struct display *d, enum ui_mouse mouse, const char *status, unsigned throttle_mhz);
 
 /* ... and of the drives with removable media (copied; NULL: there are none) */
 void display_drives_state(struct display *d, const struct ui_drives *drives);

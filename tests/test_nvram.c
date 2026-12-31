@@ -6,6 +6,7 @@
 #include "../src/devtree.h"
 #include "../src/mem.h"
 #include "../src/nvram.h"
+#include "../src/ppc.h"
 #include "test.h"
 
 /* A property of a node in the flattened tree: its value and length, or NULL. */
@@ -85,8 +86,19 @@ void test_nvram(void)
 	struct bootinfo_machine hw = { .ram_size = 32u << 20, .timebase_hz = 16600000, .disks = 2,
 				       .boot = true, .boot_disk = 1, .boot_map_entry = 3 };
 	struct bootinfo bi;
+	struct bootinfo_machine early = hw;
+	early.pvr = PPC_PVR_7400;
+	early.old_world = true;
+	early.early_version = 0x712;
+	CHECK_EQ(bootinfo_build(&mem, &bi, &early), 0);
+	const uint8_t *cpu = flat_find(mem_ptr(&mem, bi.device_tree), NULL, "PowerPC,7400", "cpus");
+	uint32_t prop_size;
+	CHECK(cpu && flat_u32(cpu, "cpu-version", 0) == PPC_PVR_7400 && !flat_prop(cpu, "altivec", &prop_size));
+	hw.pvr = PPC_PVR_750;
 	CHECK(bootinfo_build(&mem, &bi, &hw) == 0);
 	const uint8_t *tree = mem_ptr(&mem, bi.device_tree);
+	cpu = flat_find(tree, NULL, "PowerPC,750", "cpus");
+	CHECK(cpu && flat_u32(cpu, "cpu-version", 0) == PPC_PVR_750 && !flat_prop(cpu, "altivec", &prop_size));
 	CHECK(flat_find(tree, NULL, "via-cuda", "mac-io") != NULL);
 	CHECK(flat_find(tree, NULL, "nvram", NULL) == NULL);
 	CHECK(flat_find(tree, NULL, "chosen", NULL) == NULL);
@@ -118,8 +130,11 @@ void test_nvram(void)
 	hw.interrupt_index = true;
 	hw.lanlib = lib;
 	hw.lanlib_size = sizeof lib;
+	hw.pvr = PPC_PVR_7400;
 	CHECK(bootinfo_build(&mem, &bi, &hw) == 0);
 	tree = mem_ptr(&mem, bi.device_tree);
+	cpu = flat_find(tree, NULL, "PowerPC,7400", "cpus");
+	CHECK(cpu && flat_u32(cpu, "cpu-version", 0) == PPC_PVR_7400 && flat_prop(cpu, "altivec", &prop_size) && !prop_size);
 	usb = flat_find(tree, NULL, "usb", "pci");
 	CHECK(usb && flat_u32(usb, "AAPL,interrupt-index", 0) == IRQ_USB);
 	const uint8_t *dav = flat_find(tree, NULL, "davbus", "mac-io");

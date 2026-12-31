@@ -83,8 +83,29 @@ how the Startup Disk control panel chooses it, is in
 
 Blue has a user-mode PowerPC interpreter (integer, FP, string/multiple, reservations)
 with kernel exits for `sc`, traps, privileged instructions, faults and a
-host-call opcode (primary opcode 6). AltiVec is not implemented. Floating
-point is the host's IEEE arithmetic, but NaN results are a 750's on
+host-call opcode (primary opcode 6). The default processor is a PowerPC
+750 (G3). The PowerPC 7400 (G4, `--cpu g4`) adds classic AltiVec
+(VMX). Both present the same iMac board and clocks to Mac OS.
+
+The G4 has 32 128-bit registers, VSCR and VRSAVE. Blue keeps vectors in
+guest byte order and enables the unit eagerly. It saves vector state per
+NanoKernel context and per Multiprocessing Services task. The native
+context save areas live in Blue, keyed by the guest context block, so
+older ROMs can keep their original 0x300-byte blocks. The kernel also
+preserves vectors around CPU plug-in calls. Cache stream instructions
+are hints. The [floating-point estimates](jit.md#altivec) use the same
+range reduction in the interpreter and both JITs. Their low bits
+can differ from a physical 7400. Blue handles denormals directly and
+doesn't model vector assist or lazy-enable exceptions.
+
+With Mac OS 9.0.4, 9.1 and 9.2.2, guest `Gestalt` calls reported `cput`
+0x010C and `ppcf` 0x3B, including the vector and data stream bits. The
+same query on a G3 with 9.1 returned 0x0108 and 0x03. On retail 8.5
+the CPU query returned 0x010C and vector code ran, but `ppcf` was
+undefined. System 7 uses the G4 processor version and flags without the
+extra `altivec` device-tree property, which caused a 7.1.2 startup bus error.
+
+Scalar floating point uses the host's IEEE arithmetic, but NaN results are a 750's on
 every host (the first NaN of frA, frB and frC, quieted, else
 0x7FF8000000000000; never negated by `fnmadd`/`fnmsub`; cut to single
 precision by single-precision operations and `frsp`), where hosts
@@ -278,7 +299,7 @@ timeouts of startup:
 
 What the Trampoline replacement (`src/bootinfo.c`) tells the ROM:
 
-- Model `iMac,1`, a 266 MHz PowerPC 750 on a 66.4 MHz bus, timebase 16.6 MHz:
+- Model `iMac,1`, a 266 MHz PowerPC 750 or 7400 on a 66.4 MHz bus, timebase 16.6 MHz:
   a quarter of the bus clock, as the 750's is, and as Mac OS 9.1 and later
   take it to be (their AbsoluteTime is converted with Gestalt's bus clock;
   with a 66 MHz bus, their Microseconds ran 0.6% fast).
