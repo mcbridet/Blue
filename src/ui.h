@@ -16,6 +16,7 @@ extern "C" {
 
 #include "drive_slots.h"
 #include "pad.h"
+#include "keyboard.h"
 #include "throttle.h"
 
 struct ui;
@@ -182,6 +183,7 @@ enum ui_launch_what {
 	UI_LAUNCH_REMOVE_SHARE,
 	UI_LAUNCH_RAM,                  /* value: megabytes */
 	UI_LAUNCH_THROTTLE,            /* value: nominal MHz, 0 for Unlimited */
+	UI_LAUNCH_KEYBOARD,             /* value: the keyboard's handler ID (keyboard.h) */
 	UI_LAUNCH_SCALE,                /* value: 0 for Auto, else 1 to 4 */
 	UI_LAUNCH_SWITCH,               /* index: which (ui_launch_switch), value: 1 (on) or 0 */
 	UI_LAUNCH_NEW_DISK,             /* value: its size in megabytes, index: 1 for HFS+ (else HFS); where it goes is to choose */
@@ -279,6 +281,7 @@ struct ui_launcher {
 	struct ui_launch_item folder;
 	unsigned ram_mb;
 	unsigned throttle_mhz;
+	uint8_t keyboard;               /* its handler ID (keyboard.h) */
 	int scale;                      /* 0: Auto, else 1 to 4 */
 	bool on[UI_SWITCHES];
 	bool can_start;

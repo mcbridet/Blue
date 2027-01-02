@@ -518,6 +518,19 @@ static void test_files(struct launcher *l)
 	CHECK(!launcher_do(l, UI_LAUNCH_THROTTLE, 0, 0, NULL));
 	CHECK(!file_says(settings, "cpu-throttle = 1000"));
 
+	CHECK_EQ(ui.keyboard, KEYBOARD_DEFAULT);
+	for (int i = 0; i < KEYBOARD_KINDS; i++) {
+		char line[64];
+		CHECK(!launcher_do(l, UI_LAUNCH_KEYBOARD, 0, keyboard_kinds[i].handler, NULL));
+		launcher_describe(l, &ui);
+		CHECK_EQ(ui.keyboard, keyboard_kinds[i].handler);
+		snprintf(line, sizeof line, "keyboard = %s\n", keyboard_kinds[i].name);
+		CHECK(file_says(settings, line));
+	}
+	CHECK(!launcher_do(l, UI_LAUNCH_KEYBOARD, 0, 3, NULL));         /* (not a keyboard: the guest chooses it) */
+	launcher_describe(l, &ui);
+	CHECK_EQ(ui.keyboard, 4);
+
 	/* the ROM file: it must be there, and a file; typed as ~ or from where Blue is, it's made whole */
 	unsigned version = 0x753;
 	l->arg = &version;

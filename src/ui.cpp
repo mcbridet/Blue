@@ -916,16 +916,14 @@ static void beside_buttons(void)
 
 #define ELLIPSIS "\xE2\x80\xA6"
 #define MENU_BUTTON 144.0f
-static int cpu_throttle(unsigned mhz, const char *why, float label_width = 0)
+/* A label and a drop-down list: the line chosen now, or -1 */
+static int dropdown(const char *label, const char *id, int selected, const char *const *names, int count, const char *why,
+		    float label_width = 0)
 {
-	const char *names[CPU_PRESETS];
-	for (int k = 0; k < CPU_PRESETS; k++)
-		names[k] = cpu_presets[k].label;
-	int selected = cpu_preset_index(mhz);
 	ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(6, 3));
 	ImGui::AlignTextToFramePadding();
 	const float x = ImGui::GetCursorPosX();
-	ImGui::TextUnformatted("CPU Throttle:");
+	ImGui::TextUnformatted(label);
 	ImGui::SameLine(label_width ? x + label_width : 0, 12);
 	const float spacing = ImGui::GetStyle().ItemSpacing.y;
 	ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(8, 6));
@@ -936,12 +934,20 @@ static int cpu_throttle(unsigned mhz, const char *why, float label_width = 0)
 	ImGui::PushStyleColor(ImGuiCol_Header, ACCENT_LIGHT);
 	ImGui::PushStyleColor(ImGuiCol_HeaderHovered, ACCENT_LIGHT);
 	ImGui::SetNextItemWidth(289);
-	bool changed = ImGui::Combo("##cpu-throttle", &selected, names, CPU_PRESETS, 10);
+	bool changed = ImGui::Combo(id, &selected, names, count, 10);
 	ImGui::SetCursorPosY(ImGui::GetCursorPosY() + spacing - ImGui::GetStyle().ItemSpacing.y);
 	ImGui::PopStyleColor(4);
 	ImGui::PopStyleVar(4);
 	tip(why);
 	return changed ? selected : -1;
+}
+
+static int cpu_throttle(unsigned mhz, const char *why, float label_width = 0)
+{
+	const char *names[CPU_PRESETS];
+	for (int k = 0; k < CPU_PRESETS; k++)
+		names[k] = cpu_presets[k].label;
+	return dropdown("CPU Throttle:", "##cpu-throttle", cpu_preset_index(mhz), names, CPU_PRESETS, why, label_width);
 }
 #define MENU_WIDTH (3 * MENU_BUTTON + 16)
 
@@ -2962,6 +2968,19 @@ static void launch_input(struct ui *u, const struct ui_state *s, const struct ui
 	launch_switch(u, l, UI_SWITCH_SWAP_OPTION_COMMAND, "Swap Option and Command",
 		      "Swap the left pair and the right pair for this Mac. Blue's own shortcuts stay the same.");
 	ImGui::TextDisabled("On a PC keyboard, Alt becomes Command and Windows becomes Option.");
+	separator();
+	const char *names[KEYBOARD_KINDS];
+	for (int k = 0; k < KEYBOARD_KINDS; k++)
+		names[k] = keyboard_kinds[k].label;
+	int kind = dropdown("Keyboard:", "##keyboard", keyboard_index(l->keyboard), names, KEYBOARD_KINDS,
+			    "The Apple keyboard Mac OS finds as it starts up");
+	if (kind >= 0)
+		launch(u, UI_LAUNCH_KEYBOARD, 0, keyboard_kinds[kind].handler);
+	if (l->running) {
+		ImGui::SameLine();
+		ImGui::TextDisabled("After restart");
+	}
+	ImGui::TextDisabled("International keyboards have one more key, next to the left Shift.");
 	separator();
 	if (!l->running || s->has_right_click) {
 		live_switch(u, l, UI_SWITCH_RIGHT_CLICK, s->right_click, UI_RIGHT_CLICK, "Right button as a Control-click",

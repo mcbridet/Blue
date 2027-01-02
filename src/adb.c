@@ -14,6 +14,9 @@
 #define HANDLER_MOVE_AND_FLAGS 0x00
 
 static const uint8_t keyboard_handlers[] = { 1, 2, 3, 0 };      /* standard, extended, extended+right mods */
+static const uint8_t standard_handlers[] = { 1, 0 };            /* (standard keyboards can't tell the right mods) */
+static const uint8_t standard_iso_handlers[] = { 4, 0 };
+static const uint8_t extended_iso_handlers[] = { 3, 5, 0 };
 static const uint8_t mouse_handlers[] = { 1, 2, 0 };            /* 100 and 200 cpi */
 static const uint8_t sound_handlers[] = { 2, 0 };
 
@@ -29,6 +32,13 @@ void adb_init(struct adb_bus *b)
 	b->kbd = (struct adb_device){ 2, 2, 2, 2, keyboard_handlers };
 	b->mouse = (struct adb_device){ 3, 1, 3, 1, mouse_handlers };
 	b->sound = (struct adb_device){ 7, 2, 7, 2, sound_handlers };
+}
+
+void adb_keyboard(struct adb_bus *b, uint8_t handler)
+{
+	b->kbd.handler = b->kbd.default_handler = handler;
+	b->kbd.handlers = handler == 1 ? standard_handlers : handler == 4 ? standard_iso_handlers :
+			  handler == 5 ? extended_iso_handlers : keyboard_handlers;
 }
 
 static struct adb_device *device_at(struct adb_bus *b, unsigned addr)
@@ -169,6 +179,22 @@ void adb_key(struct adb_bus *b, uint8_t code, bool down)
 		b->held[(code & 0x7F) >> 3] |= bit;
 	else
 		b->held[(code & 0x7F) >> 3] &= (uint8_t)~bit;
+	/*
+	 * An Apple keyboard only tells the right shift, option and control keys from the left ones with handler 3.
+	 * System 7 needs that; later systems take the right keys' own codes with handler 2 too, and games use them.
+	 * Shared, both sides are one key, which is up when neither is held.
+	 */
+	if (b->shared_sides && b->kbd.handler != 3) {
+		static const uint8_t sides[3][2] = { { 0x38, 0x7B }, { 0x3A, 0x7C }, { 0x36, 0x7D } };
+		for (unsigned k = 0; k < 3; k++) {
+			if (code != sides[k][0] && code != sides[k][1])
+				continue;
+			if (adb_key_held(b, sides[k][code == sides[k][0]]))
+				return;
+			code = sides[k][0];
+			break;
+		}
+	}
 	unsigned volume = (code & 0x7F) - ADB_KEY_VOLUME_UP;
 	if (volume < 3) {
 		if (b->sound_count < sizeof b->sound_keys)

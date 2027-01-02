@@ -431,7 +431,11 @@ static void test_launcher_window(struct scene *c)
 	CHECK(DID(click_launcher(c, &s, 180, 175), UI_LAUNCH_SWITCH, UI_SWITCH_NET, 0));
 	CHECK(click(c, &s, 80, 307) == UI_NONE);
 	CHECK(DID(click_launcher(c, &s, 180, 175), UI_LAUNCH_SWITCH, UI_SWITCH_SWAP_OPTION_COMMAND, 1));
-	CHECK(DID(click_launcher(c, &s, 180, 234), UI_LAUNCH_SWITCH, UI_SWITCH_RIGHT_CLICK, 0));
+	CHECK(DID(click_launcher(c, &s, 180, 292), UI_LAUNCH_SWITCH, UI_SWITCH_RIGHT_CLICK, 0));
+	CHECK(click(c, &s, 400, 233) == UI_NONE);
+	scene_draw(c, &s, 4);
+	shot(c, "launcher-keyboard");
+	CHECK(DID(click_launcher(c, &s, 400, 290), UI_LAUNCH_KEYBOARD, 0, 5));
 	CHECK(click(c, &s, 80, 268) == UI_NONE);
 	shot(c, "launcher-sound");
 	CHECK(DID(click_launcher(c, &s, 180, 215), UI_LAUNCH_SWITCH, UI_SWITCH_MIC, 0));
@@ -602,12 +606,12 @@ static void test_settings_box(struct scene *c)
 	CHECK(click(c, &s, 80, 298) == UI_NONE);
 	CHECK(DID(click_launcher(c, &s, 180, 166), UI_LAUNCH_SWITCH, UI_SWITCH_SWAP_OPTION_COMMAND, 1));
 	l.on[UI_SWITCH_SWAP_OPTION_COMMAND] = true;
-	CHECK(click(c, &s, 180, 225) != UI_RIGHT_CLICK);
+	CHECK(click(c, &s, 180, 283) != UI_RIGHT_CLICK);
 	s.has_right_click = s.right_click = true;
 	scene_draw(c, &s, 3);
 	shot(c, "settings-input");
 	CHECK(DID(click_launcher(c, &s, 180, 166), UI_LAUNCH_SWITCH, UI_SWITCH_SWAP_OPTION_COMMAND, 0));
-	CHECK(click(c, &s, 180, 225) == UI_RIGHT_CLICK);
+	CHECK(click(c, &s, 180, 283) == UI_RIGHT_CLICK);
 	CHECK(click(c, &s, 80, 259) == UI_NONE);
 	CHECK(click(c, &s, 180, 206) != UI_MIC);
 	s.mic = "not in use";

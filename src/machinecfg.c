@@ -5,6 +5,7 @@
 #include <string.h>
 
 #include "hfsread.h"
+#include "keyboard.h"
 #include "oldworld.h"
 #include "rom.h"
 #include "rtas.h"
@@ -88,6 +89,7 @@ bool machinecfg_from_options(struct settings_machine *m, const struct nk_boot_op
 	if (opt->seamless)
 		m->seamless = 1;
 	m->throttle_mhz = opt->throttle_mhz;
+	m->keyboard = opt->keyboard;
 	if (opt->swap_option_command)
 		m->swap_option_command = 1;
 	for (unsigned k = 0; k < opt->disks && k < SETTINGS_DRIVES; k++) {
@@ -154,6 +156,7 @@ void machinecfg_apply(const struct settings_machine *m, struct nk_boot_options *
 	opt->integer_scale = m->integer_scale == 1 ? true : opt->integer_scale;
 	opt->seamless = m->seamless == 1 ? true : opt->seamless;
 	opt->throttle_mhz = m->throttle_mhz;
+	opt->keyboard = m->keyboard;
 	if (m->swap_option_command >= 0)
 		opt->swap_option_command = m->swap_option_command == 1;
 	if (m->drives) {
@@ -217,6 +220,7 @@ void machinecfg_reset(struct nk_boot_options *opt)
 	opt->integer_scale = false;
 	opt->seamless = false;
 	opt->throttle_mhz = 0;
+	opt->keyboard = 0;
 	opt->swap_option_command = false;
 	opt->no_gpu = opt->no_net = opt->no_modem = opt->no_sound = opt->no_status_bar = false;
 }
@@ -317,6 +321,8 @@ bool machinecfg_restart_needed(const struct settings_machine *r, const struct se
 	if (is_on(r->jit) != is_on(w->jit) || is_on(r->idle_sleep) != is_on(w->idle_sleep) ||
 	    is_on(r->fast_start) != is_on(w->fast_start) || is_on(r->fast_memory) != is_on(w->fast_memory) ||
 	    is_on(r->loop_optimisation) != is_on(w->loop_optimisation))
+		return true;
+	if (keyboard_index(r->keyboard) != keyboard_index(w->keyboard))
 		return true;
 	if (r->throttle_mhz != w->throttle_mhz)
 		return true;

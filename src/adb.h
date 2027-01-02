@@ -26,6 +26,7 @@ struct adb_device {
 
 struct adb_bus {
 	struct adb_device kbd, mouse, sound;
+	bool shared_sides;              /* the right shift, option and control keys send the left ones' codes until handler 3 */
 	uint8_t keys[ADB_KEY_QUEUE];    /* ADB key codes, bit 7 set for key up */
 	unsigned key_head, key_count;
 	uint8_t sound_keys[16];         /* the sound keys' device's codes (3 up, 2 down, 1 mute), bit 7 for key up */
@@ -39,6 +40,9 @@ struct adb_bus {
 };
 
 void adb_init(struct adb_bus *b);
+
+/* Makes the keyboard another of keyboard.h's (after adb_init(), before the guest runs). */
+void adb_keyboard(struct adb_bus *b, uint8_t handler);
 
 /*
  * Executes the ADB command byte `cmd` (with Listen data); returns the number

@@ -20,7 +20,8 @@
  *
  * The machine a run starts is here too, for what `blue boot` has options
  * for (struct settings_machine): [machine] (name; cpu; ram, in MB; rom; old-world;
- * enabler; nvram; gpu; cpu-throttle; fast-start; idle-sleep; jit; fast-memory; loop-optimisation; swap-option-command),
+ * enabler; nvram; gpu; cpu-throttle; fast-start; idle-sleep; jit; fast-memory; loop-optimisation; keyboard;
+ * swap-option-command),
  * [drives] (disk, cdrom and floppy images, one to a line, in order, boot-floppy and
  * share, a folder), [display] (scale, integer-scale, status-bar, seamless),
  * [network] (net, modem, modem-phonebook, modem-listen, and a forward line for
@@ -97,6 +98,7 @@ struct settings_machine {
 	unsigned ram_mb;
 	int8_t g4;                      /* -1: unspecified, 0: G3, 1: G4 */
 	unsigned throttle_mhz;          /* 0: unlimited */
+	uint8_t keyboard;               /* its handler ID (keyboard.h); 0: unspecified */
 	int8_t legacy_slow, legacy_mhz; /* only while reading pre-throttle settings */
 	bool throttle_seen;             /* an explicit cpu-throttle overrides those keys */
 	char rom[SETTINGS_PATH];

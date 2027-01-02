@@ -248,6 +248,7 @@ void launcher_describe(struct launcher *l, struct ui_launcher *out)
 	show_item(&out->folder, false, m->share, true);
 	out->ram_mb = m->ram_mb ? m->ram_mb : MACHINECFG_DEFAULT_RAM_MB;
 	out->throttle_mhz = m->throttle_mhz;
+	out->keyboard = m->keyboard ? m->keyboard : KEYBOARD_DEFAULT;
 	out->scale = m->scale > 0 ? m->scale : 0;
 	for (unsigned k = 0; k < UI_SWITCHES; k++)
 		out->on[k] = switch_on(m, (enum ui_launch_switch)k);
@@ -1016,6 +1017,10 @@ const char *launcher_do(struct launcher *l, enum ui_launch_what what, int index,
 	case UI_LAUNCH_THROTTLE:
 		if (cpu_preset_index((unsigned)value) >= 0)
 			m->throttle_mhz = (unsigned)value;
+		break;
+	case UI_LAUNCH_KEYBOARD:
+		if (value > 0 && keyboard_index((unsigned)value) >= 0)
+			m->keyboard = (uint8_t)value;
 		break;
 	case UI_LAUNCH_RAM:
 		if (value >= 8 && value <= 1024)

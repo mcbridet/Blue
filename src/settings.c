@@ -12,6 +12,7 @@
 #include <unistd.h>
 
 #include "serial.h"
+#include "keyboard.h"
 #include "throttle.h"
 
 #define FILE_NAME "settings.ini"
@@ -66,7 +67,7 @@ bool settings_machine_given(const struct settings_machine *m)
 {
 	return m->ram_mb || m->rom[0] || m->enabler[0] || m->nvram[0] || m->share[0] || m->phonebook[0] || m->gpu >= 0 || m->net >= 0 ||
 	       m->modem >= 0 || m->sound >= 0 || m->status_bar >= 0 || m->integer_scale >= 0 || m->seamless >= 0 ||
-	       m->g4 >= 0 || m->old_world >= 0 || m->swap_option_command >= 0 || m->throttle_mhz || m->boot_floppy ||
+	       m->g4 >= 0 || m->old_world >= 0 || m->swap_option_command >= 0 || m->keyboard || m->throttle_mhz || m->boot_floppy ||
 	       m->fast_start >= 0 || m->idle_sleep >= 0 || m->jit >= 0 || m->fast_memory >= 0 || m->loop_optimisation >= 0 ||
 	       m->scale >= 0 || m->drives || m->floppies || m->forwards || m->modem_listen[0] || m->usbs || m->serial[0];
 }
@@ -77,6 +78,8 @@ void settings_machine_overlay(struct settings_machine *base, const struct settin
 		base->ram_mb = over->ram_mb;
 	if (over->throttle_mhz)
 		base->throttle_mhz = over->throttle_mhz;
+	if (over->keyboard)
+		base->keyboard = over->keyboard;
 #define TAKE_PATH(f) do { if (over->f[0]) memcpy(base->f, over->f, sizeof base->f); } while (0)
 #define TAKE_SWITCH(f) do { if (over->f >= 0) base->f = over->f; } while (0)
 	TAKE_PATH(rom);
@@ -613,7 +616,7 @@ static void named_line(struct settings *s, struct settings_machine *m, char *lin
 		{ "68k-mhz", SEC_MACHINE }, { "cpu", SEC_MACHINE }, { "cpu-throttle", SEC_MACHINE },
 		{ "fast-start", SEC_MACHINE }, { "fast-memory", SEC_MACHINE }, { "loop-optimisation", SEC_MACHINE },
 		{ "idle-sleep", SEC_MACHINE }, { "jit", SEC_MACHINE },
-		{ "swap-option-command", SEC_MACHINE },
+		{ "keyboard", SEC_MACHINE }, { "swap-option-command", SEC_MACHINE },
 		{ "boot-floppy", SEC_DRIVES },
 		{ "disk", SEC_DRIVES }, { "cdrom", SEC_DRIVES }, { "floppy", SEC_DRIVES }, { "share", SEC_DRIVES },
 		{ "scale", SEC_DISPLAY }, { "integer-scale", SEC_DISPLAY }, { "status-bar", SEC_DISPLAY },
@@ -732,6 +735,14 @@ static void section_line(struct settings *s, struct settings_machine *m, enum se
 		flag = &m->fast_memory;
 	} else if (sec == SEC_MACHINE && !strcasecmp(name, "loop-optimisation")) {
 		flag = &m->loop_optimisation;
+	} else if (sec == SEC_MACHINE && !strcasecmp(name, "keyboard")) {
+		for (int k = 0; k < KEYBOARD_KINDS; k++)
+			if (!strcasecmp(value, keyboard_kinds[k].name)) {
+				m->keyboard = keyboard_kinds[k].handler;
+				return;
+			}
+		warn_in(warn, warn_size, n, sec, name, "extended, standard, extended-iso or standard-iso");
+		return;
 	} else if (sec == SEC_MACHINE && !strcasecmp(name, "swap-option-command")) {
 		flag = &m->swap_option_command;
 	} else if (sec == SEC_MACHINE && !strcasecmp(name, "68k-mhz")) {
@@ -1017,7 +1028,7 @@ size_t settings_format(const struct settings *s, char *out, size_t size)
 		PUT("\n%.*s\n", (int)other, s->other);
 	const struct settings_machine *m = &s->machine;
 	if (m->name[0] || m->ram_mb || m->rom[0] || m->enabler[0] || m->nvram[0] || m->gpu >= 0 ||
-	    m->g4 >= 0 || m->old_world >= 0 || m->swap_option_command >= 0 || m->throttle_mhz ||
+	    m->g4 >= 0 || m->old_world >= 0 || m->swap_option_command >= 0 || m->keyboard || m->throttle_mhz ||
 	    m->fast_start >= 0 || m->idle_sleep >= 0 || m->jit >= 0 || m->fast_memory >= 0 || m->loop_optimisation >= 0) {
 		PUT("\n[machine]\n"
 		    "# The machine's name; RAM in MB (8 to 1024); a ROM file to start from, instead of the\n"
@@ -1050,6 +1061,8 @@ size_t settings_format(const struct settings *s, char *out, size_t size)
 			PUT("gpu = %s\n", m->gpu ? "on" : "off");
 		if (m->throttle_mhz)
 			PUT("cpu-throttle = %u\n", m->throttle_mhz);
+		if (m->keyboard)
+			PUT("keyboard = %s\n", keyboard_kinds[keyboard_index(m->keyboard)].name);
 		if (m->swap_option_command >= 0)
 			PUT("swap-option-command = %s\n", m->swap_option_command ? "on" : "off");
 	}
@@ -1177,6 +1190,8 @@ size_t settings_format(const struct settings *s, char *out, size_t size)
 			PUT("gpu = %s\n", sp->gpu ? "on" : "off");
 		if (sp->throttle_mhz)
 			PUT("cpu-throttle = %u\n", sp->throttle_mhz);
+		if (sp->keyboard)
+			PUT("keyboard = %s\n", keyboard_kinds[keyboard_index(sp->keyboard)].name);
 		if (sp->swap_option_command >= 0)
 			PUT("swap-option-command = %s\n", sp->swap_option_command ? "on" : "off");
 		for (unsigned j = 0; j < sp->drives; j++)

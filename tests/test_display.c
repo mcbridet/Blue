@@ -353,6 +353,28 @@ static void modifier_events(struct keys_test *t, struct display *d)
 	expect_key(d, &b, 0x7B, false);
 }
 
+/* The keys left of 1 (53) and next to left Shift (100): an ISO keyboard has their codes the other way round */
+static void iso_events(struct keys_test *t, struct display *d)
+{
+	struct adb_bus b;
+	adb_init(&b);
+	for (int iso = 1; iso >= 0; iso--) {
+		display_iso_keyboard(d, iso);
+		push_key(t, 0x300, false, 53);
+		push_key(t, 0x301, false, 53);
+		push_key(t, 0x300, false, 100);
+		push_key(t, 0x301, false, 100);
+		push_key(t, 0x300, false, 29);
+		push_key(t, 0x301, false, 29);
+		for (int down = 1; down >= 0; down--)
+			expect_key(d, &b, iso ? 0x0A : 0x32, down);
+		for (int down = 1; down >= 0; down--)
+			expect_key(d, &b, iso ? 0x32 : 0x0A, down);
+		for (int down = 1; down >= 0; down--)
+			expect_key(d, &b, 0x06, down);
+	}
+}
+
 static void swapped_events(struct keys_test *t, struct display *d)
 {
 	struct adb_bus b;
@@ -463,6 +485,7 @@ static int keys_body(void *arg)
 	}
 	CHECK(!display_key_held(d, 0x08) && !display_key_held(NULL, 0x08));
 	modifier_events(t, d);
+	iso_events(t, d);
 	swapped_events(t, d);
 #ifdef __HAIKU__
 	paste_events(t, d, false);
