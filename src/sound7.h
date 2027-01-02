@@ -33,7 +33,7 @@ struct sound7 {
 
 static inline bool sound7_supported(unsigned version)
 {
-	return version == 0x712 || version == 0x753;
+	return version == 0x712 || version == 0x753 || version == 0x755;
 }
 
 size_t sound7_fork(uint8_t *out, size_t size);
