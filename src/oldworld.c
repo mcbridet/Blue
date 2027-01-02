@@ -457,23 +457,38 @@ static uint32_t date_time_81(const struct hfsread_volume *v)
 }
 
 /* Keep incompatible items outside the folders scanned for INITs, on the
- * prepared copy only. Never move an unrelated copy elsewhere. */
-static bool incompatible(const struct hfs_entry *e, const struct hfs_entry *parent, const struct extra *extra)
+ * prepared copy only. Never move an unrelated copy elsewhere. Go by
+ * the version: names and sizes depend on the language. */
+static bool incompatible(const struct hfsread_volume *v, const struct item *x, const struct extra *extra)
 {
+	static const struct {
+		char finder[9];
+		bool panel;
+		unsigned version;
+	} items[] = {
+		{ "cdevmous", true, 0x753 },   /* Mouse 7.5.3 */
+		{ "cdevtime", true, 0x750 },   /* Date & Time 7.5 */
+		{ "INITascr", false, 0x101 },  /* AppleScript 1.1 */
+	};
+	const struct hfs_entry *e = &x->entry;
 	if ((extra->date_time && extra->date_time == e->id) || (extra->floppy_cd && extra->floppy_cd == e->id))
 		return true;
 	if (extra->os != 0x753 || !extra->bytes || e->folder)
 		return false;
-	/* (the sizes are those of the English and the German files) */
-	if (extra->panels && parent->id == extra->panels)
-		return (!memcmp(e->finder, "cdevmous", 8) && (e->rsrc_len == 21179 || e->rsrc_len == 21273)) ||
-		       (!memcmp(e->finder, "cdevtime", 8) && (e->rsrc_len == 68403 || e->rsrc_len == 70642));
-	return extra->extensions && parent->id == extra->extensions && !memcmp(e->finder, "INITascr", 8) &&
-	       (e->rsrc_len == 304366 || e->rsrc_len == 307248);
+	for (unsigned i = 0; i < sizeof items / sizeof *items; i++) {
+		uint32_t folder = items[i].panel ? extra->panels : extra->extensions;
+		if (!folder || x->parent != folder || memcmp(e->finder, items[i].finder, 8))
+			continue;
+		uint8_t *fork = read_fork(v, &x->rsrc);
+		bool match = fork && version(fork, x->rsrc.size, 1) == items[i].version;
+		free(fork);
+		return match;
+	}
+	return false;
 }
 
-static int arrange(struct catalog *c, struct hfs_entry *entries, unsigned *order, uint32_t blessed,
-		   const struct extra *extra, unsigned *count)
+static int arrange(const struct hfsread_volume *v, struct catalog *c, struct hfs_entry *entries,
+		   unsigned *order, const struct extra *extra, unsigned *count)
 {
 	if (!c->count || c->items[0].entry.id != 2)
 		return -1;
@@ -483,7 +498,7 @@ static int arrange(struct catalog *c, struct hfs_entry *entries, unsigned *order
 		if (!entries[i].folder || !entries[i].id)
 			continue;
 		uint32_t id = entries[i].id;
-		if (id == blessed)
+		if (id == v->blessed)
 			system = i;
 		unsigned lo = 1, hi = c->count;
 		while (lo < hi) {
@@ -497,7 +512,7 @@ static int arrange(struct catalog *c, struct hfs_entry *entries, unsigned *order
 			if (n >= c->count + (disabled != 0))
 				return -1;
 			unsigned parent = i;
-			if (entries[i].parent == system && incompatible(&c->items[j].entry, &entries[i], extra)) {
+			if (entries[i].parent == system && incompatible(v, &c->items[j], extra)) {
 				if (!disabled) {
 					disabled = n++;
 					struct hfs_entry *folder = &entries[disabled];
@@ -578,7 +593,7 @@ static int build(int fd, struct hfsread_volume *v, uint64_t size, const struct e
 	unsigned n;
 	e = calloc(c.count + 3, sizeof *e);  /* disabled items folder, enabler, Blue Audio */
 	order = calloc(c.count + 3, sizeof *order);
-	if (!e || !order || arrange(&c, e, order, v->blessed, extra, &n) ||
+	if (!e || !order || arrange(v, &c, e, order, extra, &n) ||
 	    (hfs_build(&layout, e, n, size, 0, e[0].created) &&
 	     hfs_build(&layout, e, n, 0, 4u << 20, e[0].created)))
 		goto done;

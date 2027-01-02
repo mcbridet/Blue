@@ -589,10 +589,22 @@ static void test_incompatible_items(void)
 		{ .name = "\006System", .finder = "zsysMACS", .rsrc_len = (uint32_t)rsrc_build(sys, 2, system, sizeof system) },
 		{ .name = "\006Finder", .finder = "FNDRMACS", .rsrc_len = (uint32_t)rsrc_build(sys, 1, finder, sizeof finder) },
 		{ .name = "\016Kontrollfelder", .folder = true }, { .name = "\023Systemerweiterungen", .folder = true },
-		{ .name = "\004Maus", .parent = 3, .finder = "cdevmous", .rsrc_len = 21273 },
-		{ .name = "\005Maus2", .parent = 3, .finder = "cdevmous", .rsrc_len = 21274 },
-		{ .name = "\017Datum & Uhrzeit", .parent = 3, .finder = "cdevtime", .rsrc_len = 70642 },
-		{ .name = "\013AppleScript", .parent = 4, .finder = "INITascr", .rsrc_len = 307248 } };
+		{ .name = "\004Maus", .parent = 3, .finder = "cdevmous" },
+		{ .name = "\005Maus2", .parent = 3, .finder = "cdevmous" },
+		{ .name = "\005Maus3", .parent = 3, .finder = "cdevmous" },
+		{ .name = "\005Maus4", .parent = 4, .finder = "cdevmous" },
+		{ .name = "\017Datum & Uhrzeit", .parent = 3, .finder = "cdevtime" },
+		{ .name = "\013AppleScript", .parent = 4, .finder = "INITascr" },
+		{ .name = "\014AppleScript2", .parent = 4, .finder = "INITascr" } };
+	/* 'vers' 1 of the items: a newer Mouse, one without a version, one in
+	 * another folder and a newer AppleScript stay */
+	static const uint8_t versions[][4] = { { 7, 0x53, 0x80 }, { 7, 0x54, 0x80 }, { 0 }, { 7, 0x53, 0x80 },
+					       { 7, 0x50, 0x80 }, { 1, 1, 0x80 }, { 1, 0x37, 0x80 } };
+	uint8_t items[7][512];
+	for (unsigned i = 0; i < 7; i++) {
+		struct rsrc r = { versions[i][0] ? 0x76657273 : 0x53545220, 1, versions[i], 4 };
+		e[5 + i].rsrc_len = (uint32_t)rsrc_build(&r, 1, items[i], sizeof items[i]);
+	}
 	struct hfs_layout l;
 	if (hfs_build(&l, e, sizeof e / sizeof *e, 8u << 20, 0, 0)) {
 		CHECK(!"hfs_build");
@@ -603,6 +615,10 @@ static void test_incompatible_items(void)
 	CHECK(pwrite(fd, l.mdb, 512, (8 << 20) - 1024) == 512);
 	CHECK(pwrite(fd, system, e[1].rsrc_len, (off_t)(l.first_block + (uint64_t)e[1].rsrc_start * l.block_size)) ==
 	      (ssize_t)e[1].rsrc_len);
+	for (unsigned i = 0; i < 7; i++)
+		CHECK(pwrite(fd, items[i], e[5 + i].rsrc_len,
+			     (off_t)(l.first_block + (uint64_t)e[5 + i].rsrc_start * l.block_size)) ==
+		      (ssize_t)e[5 + i].rsrc_len);
 	CHECK(pwrite(fd, "LK", 2, 0) == 2 && pwrite(fd, "\0\0\0\2", 4, 1024 + 92) == 4);
 	close(fd);
 	hfs_layout_free(&l);
@@ -613,12 +629,15 @@ static void test_incompatible_items(void)
 	CHECK_EQ(rc, 1);
 	if (rc == 1) {
 		struct hfsread_volume v;
-		struct hfsread_file off, panels, f;
+		struct hfsread_file off, panels, ext, f;
 		CHECK(!hfsread_open(&v, d->fd, 0, d->size));
 		CHECK(hfsread_lookup(&v, v.blessed, "Disabled by Blue", &off) == 1 && off.folder);
 		CHECK(hfsread_lookup(&v, off.id, "Maus", &f) == 1 && hfsread_lookup(&v, off.id, "Datum & Uhrzeit", &f) == 1 &&
 		      hfsread_lookup(&v, off.id, "AppleScript", &f) == 1);
-		CHECK(oldworld_folder(&v, OLDWORLD_CONTROL_PANELS, &panels) && hfsread_lookup(&v, panels.id, "Maus2", &f) == 1);
+		CHECK(oldworld_folder(&v, OLDWORLD_CONTROL_PANELS, &panels) && hfsread_lookup(&v, panels.id, "Maus2", &f) == 1 &&
+		      hfsread_lookup(&v, panels.id, "Maus3", &f) == 1);
+		CHECK(oldworld_folder(&v, OLDWORLD_EXTENSIONS, &ext) && hfsread_lookup(&v, ext.id, "Maus4", &f) == 1 &&
+		      hfsread_lookup(&v, ext.id, "AppleScript2", &f) == 1);
 		disk_close(d);
 	}
 	unlink(copy);
