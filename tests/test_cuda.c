@@ -97,6 +97,34 @@ static void test_adb_held(void)
 	CHECK(!adb_key_held(&b, 0x37));
 }
 
+/* The right shift, option and control keys: codes of their own, or the left ones' until handler 3 */
+static void test_adb_sides(void)
+{
+	static const uint8_t sides[3][2] = { { 0x38, 0x7B }, { 0x3A, 0x7C }, { 0x36, 0x7D } };
+	for (unsigned k = 0; k < 3; k++) {
+		const uint8_t left = sides[k][0], right = sides[k][1];
+		struct adb_bus b;
+		adb_init(&b);
+		adb_key(&b, right, true);
+		CHECK_EQ(b.keys[0], right);
+
+		adb_init(&b);
+		b.shared_sides = true;
+		adb_key(&b, left, true);
+		adb_key(&b, right, true);       /* (already down) */
+		adb_key(&b, left, false);       /* (the right one still is) */
+		CHECK_EQ(b.key_count, 1);
+		CHECK_EQ(b.keys[0], left);
+		adb_key(&b, right, false);
+		CHECK_EQ(b.key_count, 2);
+		CHECK_EQ(b.keys[1], left | 0x80);
+
+		b.kbd.handler = 3;
+		adb_key(&b, right, true);
+		CHECK_EQ(b.keys[2], right);
+	}
+}
+
 /* The sound keys: not the keyboard's, the Adjustable Keyboard's other device's (address 7, handler 2) */
 static void test_adb_sound_keys(void)
 {
@@ -130,6 +158,7 @@ static void test_adb_sound_keys(void)
 void test_cuda(void)
 {
 	test_adb_held();
+	test_adb_sides();
 	test_adb_sound_keys();
 	via_init(&via);
 	cuda_init(&cuda, &via);

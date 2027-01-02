@@ -1929,6 +1929,7 @@ static int setup_machine(struct machine *m, const struct nk_boot_options *opt)
 	macio_init(&m->macio);
 	via_init(&m->via);
 	cuda_init(&m->cuda, &m->via);
+	m->cuda.adb.shared_sides = opt->old_world;
 	m->cuda.clock = &m->clock;
 	mmio_add(&m->bus, MACIO_BASE, MACIO_PAGE_SIZE, &macio_mmio_ops, &m->macio, "mac-io");
 	mmio_add(&m->bus, MACIO_VIA1, VIA_SIZE, &via_mmio_ops, &m->via, "via1");
