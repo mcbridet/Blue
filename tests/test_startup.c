@@ -561,6 +561,72 @@ static void test_folder_names(void)
 	rmdir(dir);
 }
 
+/* 7.5.3's incompatible items move out of a localized system's folders. */
+static void test_incompatible_items(void)
+{
+	static const uint8_t german[] = "extn\0\0\0\023Systemerweiterungen\0" "ctrl\0\0\0\016Kontrollfelder\0";
+	static const uint8_t vers[] = { 7, 0x53 };
+	char dir[512], source[550], copy[580], enabler[580], why[512];
+	snprintf(dir, sizeof dir, "%s/blue-items-XXXXXX", getenv("TMPDIR") ? getenv("TMPDIR") : "/tmp");
+	if (!mkdtemp(dir)) {
+		CHECK(!"mkdtemp");
+		return;
+	}
+	snprintf(source, sizeof source, "%s/System.img", dir);
+	snprintf(copy, sizeof copy, "%s.old-world.img", source);
+	snprintf(enabler, sizeof enabler, "%s/Enabler.bin", dir);
+	uint8_t bin[1024] = { 0 }, system[1024], finder[512];
+	const struct rsrc en[] = { { 0x67626C79, -16385, vers, 2 }, { 0x626F6F74, 3, vers, 1 } };
+	bin[1] = 1;
+	bin[2] = 'E';
+	memcpy(bin + 65, "gblyMACS", 8);
+	put_be32(bin + 87, (uint32_t)rsrc_build(en, 2, bin + 128, sizeof bin - 128));
+	int fd = open(enabler, O_CREAT | O_WRONLY | O_EXCL, 0600);
+	CHECK(fd >= 0 && write(fd, bin, sizeof bin) == sizeof bin);
+	close(fd);
+	const struct rsrc sys[] = { { 0x76657273, 1, vers, 2 }, { 0x666C6423, 0, german, sizeof german - 1 } };
+	struct hfs_entry e[] = { { .name = "\004Test", .folder = true },
+		{ .name = "\006System", .finder = "zsysMACS", .rsrc_len = (uint32_t)rsrc_build(sys, 2, system, sizeof system) },
+		{ .name = "\006Finder", .finder = "FNDRMACS", .rsrc_len = (uint32_t)rsrc_build(sys, 1, finder, sizeof finder) },
+		{ .name = "\016Kontrollfelder", .folder = true }, { .name = "\023Systemerweiterungen", .folder = true },
+		{ .name = "\004Maus", .parent = 3, .finder = "cdevmous", .rsrc_len = 21273 },
+		{ .name = "\005Maus2", .parent = 3, .finder = "cdevmous", .rsrc_len = 21274 },
+		{ .name = "\017Datum & Uhrzeit", .parent = 3, .finder = "cdevtime", .rsrc_len = 70642 },
+		{ .name = "\013AppleScript", .parent = 4, .finder = "INITascr", .rsrc_len = 307248 } };
+	struct hfs_layout l;
+	if (hfs_build(&l, e, sizeof e / sizeof *e, 8u << 20, 0, 0)) {
+		CHECK(!"hfs_build");
+		return;
+	}
+	fd = open(source, O_CREAT | O_EXCL | O_RDWR, 0600);
+	CHECK(fd >= 0 && !ftruncate(fd, 8 << 20) && pwrite(fd, l.meta, l.meta_len, 0) == (ssize_t)l.meta_len);
+	CHECK(pwrite(fd, l.mdb, 512, (8 << 20) - 1024) == 512);
+	CHECK(pwrite(fd, system, e[1].rsrc_len, (off_t)(l.first_block + (uint64_t)e[1].rsrc_start * l.block_size)) ==
+	      (ssize_t)e[1].rsrc_len);
+	CHECK(pwrite(fd, "LK", 2, 0) == 2 && pwrite(fd, "\0\0\0\2", 4, 1024 + 92) == 4);
+	close(fd);
+	hfs_layout_free(&l);
+	struct nk_boot_options opt = { .old_world = true, .rom_file = "ROM", .disks = 1, .disk = { source }, .enabler = enabler };
+	struct oldworld_startup start;
+	struct disk d[NK_MAX_DISKS];
+	int rc = oldworld_start(&opt, &start, d, NULL, why, sizeof why);
+	CHECK_EQ(rc, 1);
+	if (rc == 1) {
+		struct hfsread_volume v;
+		struct hfsread_file off, panels, f;
+		CHECK(!hfsread_open(&v, d->fd, 0, d->size));
+		CHECK(hfsread_lookup(&v, v.blessed, "Disabled by Blue", &off) == 1 && off.folder);
+		CHECK(hfsread_lookup(&v, off.id, "Maus", &f) == 1 && hfsread_lookup(&v, off.id, "Datum & Uhrzeit", &f) == 1 &&
+		      hfsread_lookup(&v, off.id, "AppleScript", &f) == 1);
+		CHECK(oldworld_folder(&v, OLDWORLD_CONTROL_PANELS, &panels) && hfsread_lookup(&v, panels.id, "Maus2", &f) == 1);
+		disk_close(d);
+	}
+	unlink(copy);
+	unlink(source);
+	unlink(enabler);
+	rmdir(dir);
+}
+
 static void test_old_world_cursor(void)
 {
 	struct nk_boot_options opt = { .disks = 2, .cdrom = { true, false } };
@@ -763,6 +829,7 @@ void test_startup(void)
 	test_pippin_disc();
 	test_requires_old_world();
 	test_folder_names();
+	test_incompatible_items();
 	test_old_world_cursor();
 	test_old_world();
 }

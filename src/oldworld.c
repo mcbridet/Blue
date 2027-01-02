@@ -98,7 +98,8 @@ bool oldworld_folder(const struct hfsread_volume *v, uint32_t type, struct hfsre
 	}
 	if (named && hfsread_lookup(v, v->blessed, name, folder) == 1 && folder->folder)
 		return true;
-	const char *english = type == OLDWORLD_EXTENSIONS ? "Extensions" : "Extensions (Disabled)";
+	const char *english = type == OLDWORLD_EXTENSIONS ? "Extensions" :
+			      type == OLDWORLD_CONTROL_PANELS ? "Control Panels" : "Extensions (Disabled)";
 	return hfsread_lookup(v, v->blessed, english, folder) == 1 && folder->folder;
 }
 
@@ -190,7 +191,8 @@ static bool finder_fix(uint8_t *fork, size_t n)
 
 /* The 7.5.3 CD predates iMac,1. Let its Easy Install rule for a NuBus
  * Power Mac match the iMac's Gestalt ID. This installs the 7.5 base System
- * and 7.5 Update, as on the CD. The PCI System needs a different enabler. */
+ * and 7.5 Update, as on the CD. The PCI System needs a different enabler.
+ * Localized CDs have the same rule in a script of another size. */
 static bool installer_fix(uint8_t *fork, size_t n)
 {
 	struct rsrc r;
@@ -299,6 +301,7 @@ struct extra {
 	uint8_t *audio;
 	uint32_t system_id, audio_len;
 	uint32_t extensions;   /* the Extensions folder, if there is one */
+	uint32_t panels;       /* ... and the Control Panels folder */
 	uint32_t sound7_len;
 	uint8_t sound7[SOUND7_FORK_SIZE];
 };
@@ -461,10 +464,12 @@ static bool incompatible(const struct hfs_entry *e, const struct hfs_entry *pare
 		return true;
 	if (extra->os != 0x753 || !extra->bytes || e->folder)
 		return false;
-	if (!memcmp(parent->name, "\016Control Panels", 15))
-		return (!memcmp(e->finder, "cdevmous", 8) && e->rsrc_len == 21179) ||
-		       (!memcmp(e->finder, "cdevtime", 8) && e->rsrc_len == 68403);
-	return extra->extensions && parent->id == extra->extensions && !memcmp(e->finder, "INITascr", 8) && e->rsrc_len == 304366;
+	/* (the sizes are those of the English and the German files) */
+	if (extra->panels && parent->id == extra->panels)
+		return (!memcmp(e->finder, "cdevmous", 8) && (e->rsrc_len == 21179 || e->rsrc_len == 21273)) ||
+		       (!memcmp(e->finder, "cdevtime", 8) && (e->rsrc_len == 68403 || e->rsrc_len == 70642));
+	return extra->extensions && parent->id == extra->extensions && !memcmp(e->finder, "INITascr", 8) &&
+	       (e->rsrc_len == 304366 || e->rsrc_len == 307248);
 }
 
 static int arrange(struct catalog *c, struct hfs_entry *entries, unsigned *order, uint32_t blessed,
@@ -598,7 +603,7 @@ static int build(int fd, struct hfsread_volume *v, uint64_t size, const struct e
 		if (extra->audio && item->entry.id == extra->system_id)
 			rsrc = extra->audio;
 		uint8_t *script = NULL;
-		if (installer && !memcmp(e[k].finder, "kajrkajr", 8) && e[k].rsrc_len == 572284) {
+		if (installer && !memcmp(e[k].finder, "kajrkajr", 8)) {
 			script = read_fork(v, &item->rsrc);
 			if (script && installer_fix(script, e[k].rsrc_len)) {
 				printf("old world: 7.5.3 Easy Install for a NuBus Power Mac\n");
@@ -782,6 +787,8 @@ static int startup(const struct nk_boot_options *opt, struct oldworld_startup *s
 	struct hfsread_file ext, disabled, item;
 	if (os < 0x800 && !v.plus && oldworld_folder(&v, OLDWORLD_EXTENSIONS, &ext))
 		extra.extensions = ext.id;
+	if (os == 0x753 && !v.plus && oldworld_folder(&v, OLDWORLD_CONTROL_PANELS, &item))
+		extra.panels = item.id;
 	if (src->floppy && os == 0x753 && floppy_753(&extra, &v, &sys, why, len))
 		goto done;
 	if (os == 0x810 && !v.plus && !enabled && !extra.bytes)

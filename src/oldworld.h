@@ -13,6 +13,7 @@ struct startup;
 /* Folders in the System Folder, by their Folder Manager types */
 #define OLDWORLD_EXTENSIONS 0x6578746Eu         /* 'extn' */
 #define OLDWORLD_EXTENSIONS_OFF 0x65787444u     /* 'extD': Extensions (Disabled) */
+#define OLDWORLD_CONTROL_PANELS 0x6374726Cu     /* 'ctrl' */
 
 /* The folder of one of these types on a volume with a System Folder. Its name
  * depends on the system's language: the System file has it ('fld#' 0).
