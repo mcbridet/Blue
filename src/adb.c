@@ -169,6 +169,22 @@ void adb_key(struct adb_bus *b, uint8_t code, bool down)
 		b->held[(code & 0x7F) >> 3] |= bit;
 	else
 		b->held[(code & 0x7F) >> 3] &= (uint8_t)~bit;
+	/*
+	 * An Apple keyboard only tells the right shift, option and control keys from the left ones with handler 3.
+	 * System 7 needs that; later systems take the right keys' own codes with handler 2 too, and games use them.
+	 * Shared, both sides are one key, which is up when neither is held.
+	 */
+	if (b->shared_sides && b->kbd.handler != 3) {
+		static const uint8_t sides[3][2] = { { 0x38, 0x7B }, { 0x3A, 0x7C }, { 0x36, 0x7D } };
+		for (unsigned k = 0; k < 3; k++) {
+			if (code != sides[k][0] && code != sides[k][1])
+				continue;
+			if (adb_key_held(b, sides[k][code == sides[k][0]]))
+				return;
+			code = sides[k][0];
+			break;
+		}
+	}
 	unsigned volume = (code & 0x7F) - ADB_KEY_VOLUME_UP;
 	if (volume < 3) {
 		if (b->sound_count < sizeof b->sound_keys)
