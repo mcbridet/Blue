@@ -14,6 +14,9 @@
 #define HANDLER_MOVE_AND_FLAGS 0x00
 
 static const uint8_t keyboard_handlers[] = { 1, 2, 3, 0 };      /* standard, extended, extended+right mods */
+static const uint8_t standard_handlers[] = { 1, 0 };            /* (standard keyboards can't tell the right mods) */
+static const uint8_t standard_iso_handlers[] = { 4, 0 };
+static const uint8_t extended_iso_handlers[] = { 3, 5, 0 };
 static const uint8_t mouse_handlers[] = { 1, 2, 0 };            /* 100 and 200 cpi */
 static const uint8_t sound_handlers[] = { 2, 0 };
 
@@ -29,6 +32,13 @@ void adb_init(struct adb_bus *b)
 	b->kbd = (struct adb_device){ 2, 2, 2, 2, keyboard_handlers };
 	b->mouse = (struct adb_device){ 3, 1, 3, 1, mouse_handlers };
 	b->sound = (struct adb_device){ 7, 2, 7, 2, sound_handlers };
+}
+
+void adb_keyboard(struct adb_bus *b, uint8_t handler)
+{
+	b->kbd.handler = b->kbd.default_handler = handler;
+	b->kbd.handlers = handler == 1 ? standard_handlers : handler == 4 ? standard_iso_handlers :
+			  handler == 5 ? extended_iso_handlers : keyboard_handlers;
 }
 
 static struct adb_device *device_at(struct adb_bus *b, unsigned addr)

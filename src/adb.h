@@ -41,6 +41,9 @@ struct adb_bus {
 
 void adb_init(struct adb_bus *b);
 
+/* Makes the keyboard another of keyboard.h's (after adb_init(), before the guest runs). */
+void adb_keyboard(struct adb_bus *b, uint8_t handler);
+
 /*
  * Executes the ADB command byte `cmd` (with Listen data); returns the number
  * of reply bytes in `reply`, or -1 if no device answered (timeout).

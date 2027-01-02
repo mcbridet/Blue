@@ -25,6 +25,7 @@
 #include "imagewriter.h"
 #include "install.h"
 #include "jit.h"
+#include "keyboard.h"
 #include "macio.h"
 #include "mic.h"
 #include "mmio.h"
@@ -1929,6 +1930,8 @@ static int setup_machine(struct machine *m, const struct nk_boot_options *opt)
 	macio_init(&m->macio);
 	via_init(&m->via);
 	cuda_init(&m->cuda, &m->via);
+	if (opt->keyboard)
+		adb_keyboard(&m->cuda.adb, opt->keyboard);
 	m->cuda.adb.shared_sides = opt->old_world;
 	m->cuda.clock = &m->clock;
 	mmio_add(&m->bus, MACIO_BASE, MACIO_PAGE_SIZE, &macio_mmio_ops, &m->macio, "mac-io");
@@ -7628,6 +7631,7 @@ int nk_boot(const struct rom *rom, const struct nk_boot_options *options)
 		/* (the launcher's window had Command-Q and -H for Blue, as it has no Mac OS: here they're Mac OS's) */
 		display_shortcuts(m.display, false);
 		display_swap_option_command(m.display, opt->swap_option_command);
+		display_iso_keyboard(m.display, keyboard_is_iso(opt->keyboard));
 		m.host_focused = true;
 		m.seamless_wanted = opt->seamless;
 		seamless_sync(&m);

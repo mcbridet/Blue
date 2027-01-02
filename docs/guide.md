@@ -743,6 +743,21 @@ keys act as one until you release both; each Option releases separately.
 The setting starts off and is saved per Mac. If any of these four keys
 are down when you change it, release them all to use the new mapping.
 
+**Keyboard**, also under **Input**, is the Apple keyboard Mac OS finds as
+it starts up. It's saved per Mac, and a change takes effect after a restart:
+
+| Keyboard | Choose it for |
+|---|---|
+| US (ANSI) - Apple Extended Keyboard | US keyboards (the default) |
+| US (ANSI) - Apple Standard Keyboard | the same, without the extended keyboard's identity |
+| International (ISO) - Extended | keyboards with an extra key next to the left Shift, as most European ones have |
+| International (ISO) - Standard | the same, without the extended keyboard's identity |
+
+If that extra key and the one left of 1 type each other's characters (`<`
+and `^` on a German keyboard), choose an International one. The keyboard
+layout itself is still chosen in Mac OS's Keyboard control panel. All of
+your keyboard's keys work with every choice.
+
 Blue's shortcuts still use the physical keys: Ctrl+Alt releases the mouse,
 and text fields and the macOS launcher keep their usual shortcuts. The
 host can still intercept combinations such as Alt-Tab or Command-Tab.

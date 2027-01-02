@@ -128,6 +128,17 @@ codes `0x3A` and `0x7C`. A change takes effect once all four keys are up.
 Physical GUI still drives the macOS shortcut cleanup, and Blue's menu,
 text fields and mouse release shortcut still use the host keys.
 
+**Input → Keyboard** (`keyboard =` `extended`, `standard`, `extended-iso` or
+`standard-iso` in `[machine]` or `[machine NAME]`; `extended` by default) is
+the ADB keyboard's handler ID: 2, 1, 5 or 4. Mac OS reads it as it starts up
+and chooses its key map by it, so a change needs a restart. With an ISO
+keyboard the window's keys left of 1 and next to left Shift send `0x0A` and
+`0x32`, with an ANSI one `0x32` and `0x0A`. The extended keyboards also take
+handler 3, which a program can ask for to tell the right Shift, Option and
+Control keys from the left ones. In Old World Mode those send the left keys'
+codes until then, as Apple's keyboards do; later systems get their own codes
+with any handler. Input scripts' `key` codes aren't changed.
+
 The left mouse button is the Mac's; the right one is a
 Control-click (Control pressed, a click, Control let go), for Mac OS 8's
 contextual menus, while the Mac's cursor shows, unless that's turned off

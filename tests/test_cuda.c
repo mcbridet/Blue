@@ -125,6 +125,28 @@ static void test_adb_sides(void)
 	}
 }
 
+/* The keyboards to choose from: what each says it is, and which handlers it takes */
+static void test_adb_keyboards(void)
+{
+	static const struct { uint8_t type, takes[4]; } kinds[] = { { 1, { 1 } }, { 2, { 1, 2, 3 } }, { 4, { 4 } }, { 5, { 3, 5 } } };
+	for (unsigned k = 0; k < 4; k++) {
+		struct adb_bus b;
+		uint8_t reply[8];
+		adb_init(&b);
+		adb_keyboard(&b, kinds[k].type);
+		CHECK(adb_command(&b, 0x2F, NULL, 0, reply) == 2 && reply[1] == kinds[k].type);
+		for (uint8_t want = 1; want <= 5; want++) {
+			const uint8_t data[2] = { 0x62, want };
+			const bool takes = memchr(kinds[k].takes, want, sizeof kinds[k].takes) != NULL;
+			adb_keyboard(&b, kinds[k].type);
+			adb_command(&b, 0x2B, data, 2, reply);
+			CHECK_EQ(b.kbd.handler, takes ? want : kinds[k].type);
+			adb_command(&b, 0x00, NULL, 0, reply);          /* (a reset: what it was) */
+			CHECK_EQ(b.kbd.handler, kinds[k].type);
+		}
+	}
+}
+
 /* The sound keys: not the keyboard's, the Adjustable Keyboard's other device's (address 7, handler 2) */
 static void test_adb_sound_keys(void)
 {
@@ -159,6 +181,7 @@ void test_cuda(void)
 {
 	test_adb_held();
 	test_adb_sides();
+	test_adb_keyboards();
 	test_adb_sound_keys();
 	via_init(&via);
 	cuda_init(&cuda, &via);

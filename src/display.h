@@ -300,6 +300,8 @@ void display_status_bar(struct display *d, bool on);
 
 /* Guest keyboard only. A chord already in progress keeps its mapping until all four keys are up. */
 void display_swap_option_command(struct display *d, bool on);
+/* The guest's keyboard is an ISO one: the keys left of 1 and next to left Shift have each other's codes. */
+void display_iso_keyboard(struct display *d, bool on);
 void display_status(struct display *d, const struct ui_status *s);
 
 /*

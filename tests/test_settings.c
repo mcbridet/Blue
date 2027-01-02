@@ -162,6 +162,8 @@ static void test_parse(void)
 	CHECK(again->spare[0].throttle_mhz == 16 && !again->spare[1].throttle_mhz && again->spare[2].throttle_mhz == 8);
 	settings_parse(again, "[machine]\ncpu-throttle = 233\ncpu-throttle = 234\n", warn, sizeof warn);
 	CHECK(strstr(warn, "cpu-throttle") && again->machine.throttle_mhz == 233);
+	settings_parse(again, "[machine]\nkeyboard = standard\nkeyboard = dvorak\n", warn, sizeof warn);
+	CHECK(strstr(warn, "keyboard") && again->machine.keyboard == 1);
 	settings_init(again);
 	settings_parse(again, "[controller]\na = Return\nb = Hyper-Q\nfoo = Space\nx\n", warn, sizeof warn);
 	CHECK(!strcmp(warn, "line 3: not a key, a click or Nothing"));
@@ -299,6 +301,7 @@ static const char machine_text[] =
 	"old-world = on\n"
 	"slow-68k = on\n"
 	"swap-option-command = on\n"
+	"keyboard = Extended-ISO\n"
 	"68k-mhz = 40\n"
 	"enabler = /Other Folder/System Enabler.bin\n"
 	"nvram = /Users/me/blue.nvram\n"
@@ -379,6 +382,7 @@ static void test_machine(void)
 	settings_parse(again, out, warn, sizeof warn);
 	CHECK(again->machine.boot_floppy);
 	CHECK(again->machine.swap_option_command == 1);
+	CHECK(again->machine.keyboard == 5 && strstr(out, "\nkeyboard = extended-iso\n"));
 	CHECK(again->machine.throttle_mhz == 40 && strstr(out, "cpu-throttle = 40") && !strstr(out, "slow-68k"));
 	CHECK(!warn[0] && again->machine.drives == 4 && again->machine.floppies == 2 && again->machine.ram_mb == 256 &&
 	      again->machine.drive[2].cdrom && !again->machine.drive[2].path[0]);
@@ -536,8 +540,9 @@ static void test_machine_options(void)
 	opt.enabler = "/other/enabler";
 	opt.integer_scale = true;
 	opt.swap_option_command = true;
+	opt.keyboard = 4;
 	CHECK(machinecfg_from_options(&given, &opt, "/rom", "/share", true, true));
-	CHECK(given.swap_option_command == 1);
+	CHECK(given.swap_option_command == 1 && given.keyboard == 4);
 	CHECK(given.ram_mb == 64 && given.scale == 2 && given.net == 0 && given.integer_scale == 1 && given.gpu < 0 &&
 	      given.modem < 0 && given.sound < 0 && given.status_bar < 0);
 	CHECK(given.drives == 3 && !given.drive[0].cdrom && !strcmp(given.drive[0].path, "/a.img") &&
@@ -566,7 +571,7 @@ static void test_machine_options(void)
 	machinecfg_apply(&whole, &run, &rom, &share);           /* (no options: all of it) */
 	CHECK(run.old_world && run.enabler && !strcmp(run.enabler, "/Other Folder/System Enabler.bin"));
 	CHECK_EQ(run.throttle_mhz, 40);
-	CHECK(run.swap_option_command);
+	CHECK(run.swap_option_command && run.keyboard == 5);
 	CHECK_EQ(run.ram_size, 256u << 20);
 	CHECK(!strcmp(rom, "/roms/Mac OS ROM") && !strcmp(share, "/Users/me/Shared") && !strcmp(run.nvram, "/Users/me/blue.nvram"));
 	CHECK(run.disks == 4 && !run.cdrom[0] && run.cdrom[1] && run.cdrom[2] && !run.cdrom[3]);
@@ -669,6 +674,11 @@ static void test_restart_needed(void)
 	b.g4 = 0;
 	b.gpu = b.net = b.modem = b.sound = 1;
 	CHECK(!machinecfg_restart_needed(&a, &b) && !machinecfg_restart_needed(&b, &a));
+	b.keyboard = 2;                 /* (the default) */
+	CHECK(!machinecfg_restart_needed(&a, &b));
+	b.keyboard = 5;
+	CHECK(machinecfg_restart_needed(&a, &b) && machinecfg_restart_needed(&b, &a));
+	b.keyboard = 0;
 	b.ram_mb = 256;
 	CHECK(machinecfg_restart_needed(&a, &b) && machinecfg_restart_needed(&b, &a));
 	b.ram_mb = 0;

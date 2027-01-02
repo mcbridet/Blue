@@ -400,6 +400,7 @@ struct display {
 	bool caps_lock;
 	bool ctrl[2], alt[2];           /* (left and right) held, for the release key */
 	atomic_bool swap_option_command;
+	atomic_bool iso_keyboard;
 	bool chord_swapped;             /* keep the mapping until all four physical keys are up */
 	bool option[2], gui[2];         /* physical Alt and GUI, independently on each side */
 	bool guest_modifier[3];         /* presses delivered to ADB: left Option, right Option, shared Command */
@@ -1859,6 +1860,15 @@ static void release_modifier(struct display *d, unsigned index)
 	}
 }
 
+/* A key's ADB code on the keyboard the guest has (display_hid_to_adb()'s are an ANSI one's) */
+static uint8_t guest_code(struct display *d, unsigned scancode)
+{
+	uint8_t code = display_hid_to_adb(scancode);
+	if ((code == 0x0A || code == 0x32) && atomic_load(&d->iso_keyboard))
+		code ^= 0x0A ^ 0x32;
+	return code;
+}
+
 /* An SDL event: for the machine (as events it takes), the menu or a prompt, or the window itself */
 static void handle(struct display *d, SDL_Event *e)
 {
@@ -1941,7 +1951,7 @@ static void handle(struct display *d, SDL_Event *e)
 		bool alt = sc == SDL_SCANCODE_LALT || sc == SDL_SCANCODE_RALT;
 		bool shared = false;
 		int modifier = -1;
-		uint8_t code = display_hid_to_adb(sc);
+		uint8_t code = guest_code(d, sc);
 		if (gui || alt) {
 			bool right = sc == SDL_SCANCODE_RGUI || sc == SDL_SCANCODE_RALT;
 			bool *physical = gui ? d->gui : d->option;
@@ -2914,6 +2924,11 @@ struct display *display_open(const char *title, unsigned width, unsigned height,
 void display_swap_option_command(struct display *d, bool on)
 {
 	atomic_store(&d->swap_option_command, on);
+}
+
+void display_iso_keyboard(struct display *d, bool on)
+{
+	atomic_store(&d->iso_keyboard, on);
 }
 
 bool display_key_held(struct display *d, uint8_t adb_code)
