@@ -21,7 +21,7 @@
 enum {
 	SYSTEM = 0x7A737973, FINDER = 0x464E4452, ENABLER = 0x67626C79, VERS = 0x76657273,
 	CODE = 0x434F4445, SCOD = 0x73636F64, BOOT = 0x626F6F74, TBXI = 0x74627869,
-	MAX_FORK = 16 * 1024 * 1024
+	FOLDERS = 0x666C6423, MAX_FORK = 16 * 1024 * 1024
 };
 
 static int fail(char *why, size_t len, const char *fmt, ...)
@@ -64,6 +64,43 @@ static uint8_t *read_fork(const struct hfsread_volume *v, const struct hfsread_f
 		return NULL;
 	}
 	return bytes;
+}
+
+/* A folder's name in 'fld#' 0, a list of types, each with a word, a byte
+ * and a Pascal string, padded to an even length */
+static bool folder_name(const uint8_t *fork, size_t n, uint32_t type, char *name, size_t len)
+{
+	struct rsrc r;
+	if (!resource(fork, n, FOLDERS, 0, &r))
+		return false;
+	for (uint32_t at = 0; at < r.len && r.len - at >= 8;) {
+		uint32_t chars = r.data[at + 7];
+		if (chars > r.len - at - 8)
+			return false;
+		if (be32(r.data + at) == type && chars && chars <= 31) {
+			hfs_to_utf8(r.data + at + 8, chars, name, len);
+			return true;
+		}
+		at += (8 + chars + 1) & ~1u;
+	}
+	return false;
+}
+
+bool oldworld_folder(const struct hfsread_volume *v, uint32_t type, struct hfsread_file *folder)
+{
+	struct hfsread_file sys;
+	char name[3 * 31 + 1];
+	bool named = false;
+	if (hfsread_find(v, v->blessed, SYSTEM, &sys) == 1) {
+		uint8_t *fork = read_fork(v, &sys.rsrc);
+		named = fork && folder_name(fork, sys.rsrc.size, type, name, sizeof name);
+		free(fork);
+	}
+	if (named && hfsread_lookup(v, v->blessed, name, folder) == 1 && folder->folder)
+		return true;
+	const char *english = type == OLDWORLD_EXTENSIONS ? "Extensions" :
+			      type == OLDWORLD_CONTROL_PANELS ? "Control Panels" : "Extensions (Disabled)";
+	return hfsread_lookup(v, v->blessed, english, folder) == 1 && folder->folder;
 }
 
 /* 'vers' 1 can say 7.5 even on a 7.5.3 CD. 'vers' 2 is the System release. */
@@ -154,7 +191,8 @@ static bool finder_fix(uint8_t *fork, size_t n)
 
 /* The 7.5.3 CD predates iMac,1. Let its Easy Install rule for a NuBus
  * Power Mac match the iMac's Gestalt ID. This installs the 7.5 base System
- * and 7.5 Update, as on the CD. The PCI System needs a different enabler. */
+ * and 7.5 Update, as on the CD. The PCI System needs a different enabler.
+ * Localized CDs have the same rule in a script of another size. */
 static bool installer_fix(uint8_t *fork, size_t n)
 {
 	struct rsrc r;
@@ -262,7 +300,9 @@ struct extra {
 	uint32_t floppy_cd;    /* Disk Tools 2's incompatible Apple CD-ROM INIT */
 	uint8_t *audio;
 	uint32_t system_id, audio_len;
-	uint32_t extensions, sound7_len;
+	uint32_t extensions;   /* the Extensions folder, if there is one */
+	uint32_t panels;       /* ... and the Control Panels folder */
+	uint32_t sound7_len;
 	uint8_t sound7[SOUND7_FORK_SIZE];
 };
 
@@ -353,9 +393,8 @@ static int floppy_753(struct extra *e, const struct hfsread_volume *v, const str
 	put_be16(cmp + 4, 72); /* vcbDrvNum */
 	/* Blue already provides the CD driver. The one on Disk Tools 2
 	 * takes an illegal instruction during extension loading. */
-	struct hfsread_file ext, cd;
-	if (hfsread_lookup(v, v->blessed, "Extensions", &ext) == 1 && ext.folder &&
-	    hfsread_lookup(v, ext.id, "Apple CD-ROM", &cd) == 1 && !cd.folder &&
+	struct hfsread_file cd;
+	if (e->extensions && hfsread_lookup(v, e->extensions, "Apple CD-ROM", &cd) == 1 && !cd.folder &&
 	    !memcmp(cd.finder, "INITpsap", 8) && cd.rsrc.size == 30395 && !cd.data.size)
 		e->floppy_cd = cd.id;
 	return 0;
@@ -418,21 +457,38 @@ static uint32_t date_time_81(const struct hfsread_volume *v)
 }
 
 /* Keep incompatible items outside the folders scanned for INITs, on the
- * prepared copy only. Never move an unrelated copy elsewhere. */
-static bool incompatible(const struct hfs_entry *e, const struct hfs_entry *parent, const struct extra *extra)
+ * prepared copy only. Never move an unrelated copy elsewhere. Go by
+ * the version: names and sizes depend on the language. */
+static bool incompatible(const struct hfsread_volume *v, const struct item *x, const struct extra *extra)
 {
+	static const struct {
+		char finder[9];
+		bool panel;
+		unsigned version;
+	} items[] = {
+		{ "cdevmous", true, 0x753 },   /* Mouse 7.5.3 */
+		{ "cdevtime", true, 0x750 },   /* Date & Time 7.5 */
+		{ "INITascr", false, 0x101 },  /* AppleScript 1.1 */
+	};
+	const struct hfs_entry *e = &x->entry;
 	if ((extra->date_time && extra->date_time == e->id) || (extra->floppy_cd && extra->floppy_cd == e->id))
 		return true;
 	if (extra->os != 0x753 || !extra->bytes || e->folder)
 		return false;
-	if (!memcmp(parent->name, "\016Control Panels", 15))
-		return (!memcmp(e->finder, "cdevmous", 8) && e->rsrc_len == 21179) ||
-		       (!memcmp(e->finder, "cdevtime", 8) && e->rsrc_len == 68403);
-	return !memcmp(parent->name, "\012Extensions", 11) && !memcmp(e->finder, "INITascr", 8) && e->rsrc_len == 304366;
+	for (unsigned i = 0; i < sizeof items / sizeof *items; i++) {
+		uint32_t folder = items[i].panel ? extra->panels : extra->extensions;
+		if (!folder || x->parent != folder || memcmp(e->finder, items[i].finder, 8))
+			continue;
+		uint8_t *fork = read_fork(v, &x->rsrc);
+		bool match = fork && version(fork, x->rsrc.size, 1) == items[i].version;
+		free(fork);
+		return match;
+	}
+	return false;
 }
 
-static int arrange(struct catalog *c, struct hfs_entry *entries, unsigned *order, uint32_t blessed,
-		   const struct extra *extra, unsigned *count)
+static int arrange(const struct hfsread_volume *v, struct catalog *c, struct hfs_entry *entries,
+		   unsigned *order, const struct extra *extra, unsigned *count)
 {
 	if (!c->count || c->items[0].entry.id != 2)
 		return -1;
@@ -442,7 +498,7 @@ static int arrange(struct catalog *c, struct hfs_entry *entries, unsigned *order
 		if (!entries[i].folder || !entries[i].id)
 			continue;
 		uint32_t id = entries[i].id;
-		if (id == blessed)
+		if (id == v->blessed)
 			system = i;
 		unsigned lo = 1, hi = c->count;
 		while (lo < hi) {
@@ -456,7 +512,7 @@ static int arrange(struct catalog *c, struct hfs_entry *entries, unsigned *order
 			if (n >= c->count + (disabled != 0))
 				return -1;
 			unsigned parent = i;
-			if (entries[i].parent == system && incompatible(&c->items[j].entry, &entries[i], extra)) {
+			if (entries[i].parent == system && incompatible(v, &c->items[j], extra)) {
 				if (!disabled) {
 					disabled = n++;
 					struct hfs_entry *folder = &entries[disabled];
@@ -537,7 +593,7 @@ static int build(int fd, struct hfsread_volume *v, uint64_t size, const struct e
 	unsigned n;
 	e = calloc(c.count + 3, sizeof *e);  /* disabled items folder, enabler, Blue Audio */
 	order = calloc(c.count + 3, sizeof *order);
-	if (!e || !order || arrange(&c, e, order, v->blessed, extra, &n) ||
+	if (!e || !order || arrange(v, &c, e, order, extra, &n) ||
 	    (hfs_build(&layout, e, n, size, 0, e[0].created) &&
 	     hfs_build(&layout, e, n, 0, 4u << 20, e[0].created)))
 		goto done;
@@ -562,7 +618,7 @@ static int build(int fd, struct hfsread_volume *v, uint64_t size, const struct e
 		if (extra->audio && item->entry.id == extra->system_id)
 			rsrc = extra->audio;
 		uint8_t *script = NULL;
-		if (installer && !memcmp(e[k].finder, "kajrkajr", 8) && e[k].rsrc_len == 572284) {
+		if (installer && !memcmp(e[k].finder, "kajrkajr", 8)) {
 			script = read_fork(v, &item->rsrc);
 			if (script && installer_fix(script, e[k].rsrc_len)) {
 				printf("old world: 7.5.3 Easy Install for a NuBus Power Mac\n");
@@ -743,6 +799,11 @@ static int startup(const struct nk_boot_options *opt, struct oldworld_startup *s
 	bool need_enabler = os != 0x810 || (opt->enabler && *opt->enabler);
 	if (!enabled && need_enabler && enabler(&extra, opt->enabler, os, why, len))
 		goto done;
+	struct hfsread_file ext, disabled, item;
+	if (os < 0x800 && !v.plus && oldworld_folder(&v, OLDWORLD_EXTENSIONS, &ext))
+		extra.extensions = ext.id;
+	if (os == 0x753 && !v.plus && oldworld_folder(&v, OLDWORLD_CONTROL_PANELS, &item))
+		extra.panels = item.id;
 	if (src->floppy && os == 0x753 && floppy_753(&extra, &v, &sys, why, len))
 		goto done;
 	if (os == 0x810 && !v.plus && !enabled && !extra.bytes)
@@ -774,16 +835,11 @@ static int startup(const struct nk_boot_options *opt, struct oldworld_startup *s
 	/* Add the output component to the private HFS copy, including when
 	 * starting from an older prepared disk. Respect a disabled component
 	 * and never replace a same-named file. */
-	if (sound7_supported(os) && !opt->cdrom[k] && !src->floppy && !v.plus) {
-		struct hfsread_file ext, disabled, item;
-		if (hfsread_lookup(&v, v.blessed, "Extensions", &ext) == 1 && ext.folder &&
-		    !hfsread_lookup(&v, ext.id, SOUND7_NAME, &item) &&
-		    (hfsread_lookup(&v, v.blessed, "Extensions (Disabled)", &disabled) != 1 ||
-		     !hfsread_lookup(&v, disabled.id, SOUND7_NAME, &item))) {
-			extra.extensions = ext.id;
-			extra.sound7_len = (uint32_t)sound7_fork(extra.sound7, sizeof extra.sound7);
-		}
-	}
+	if (sound7_supported(os) && !opt->cdrom[k] && !src->floppy && extra.extensions &&
+	    !hfsread_lookup(&v, extra.extensions, SOUND7_NAME, &item) &&
+	    (!oldworld_folder(&v, OLDWORLD_EXTENSIONS_OFF, &disabled) ||
+	     !hfsread_lookup(&v, disabled.id, SOUND7_NAME, &item)))
+		extra.sound7_len = (uint32_t)sound7_fork(extra.sound7, sizeof extra.sound7);
 	bool installer = opt->cdrom[k] && os == 0x753;
 	bool change = src->floppy || patch || extra.bytes || installer || extra.date_time || extra.audio || extra.sound7_len;
 	if (change && v.plus) {

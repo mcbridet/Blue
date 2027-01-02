@@ -252,7 +252,7 @@ static void test_sound7(void)
 	CHECK(!rsrc_find(fork, len, 0x49434F4E, 0, &r) && r.id == 128 && r.len == 128);
 	CHECK(!rsrc_find(fork, len, 0x53545220, 0, &r) && r.id == 128 && r.len == sizeof SOUND7_NAME &&
 	      r.data[0] == sizeof SOUND7_NAME - 1 && !memcmp(r.data + 1, SOUND7_NAME, sizeof SOUND7_NAME - 1));
-	CHECK(sound7_supported(0x712) && sound7_supported(0x753) && !sound7_supported(0x810) && !sound7_supported(0));
+	CHECK(sound7_supported(0x712) && sound7_supported(0x753) && sound7_supported(0x755) && !sound7_supported(0x810) && !sound7_supported(0));
 	reset();
 	CHECK_EQ(s7_read(0x80C), 0);
 	snd.s7.enabled = true;

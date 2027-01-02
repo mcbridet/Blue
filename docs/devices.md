@@ -374,7 +374,8 @@ input DMA for its level meter, including before Record is clicked.
 
 **Old World Mode, System 7.1.2 and 7.5.3.** These installations lack the
 PCI audio drivers. Blue puts **Blue Audio**, a Sound Manager 3 output
-component, in the Extensions folder on the prepared HFS copy. Sound Out
+component, in the Extensions folder on the prepared HFS copy (by the name
+the System file's `fld#` 0 has for it, as in localized systems). Sound Out
 lists Blue Audio at 44.100 kHz, 16-bit stereo. A name, an icon and the
 three lists of available formats are important: the Sound control panel
 can crash when it has no device to list or gets a missing list handle.
