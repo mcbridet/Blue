@@ -1616,7 +1616,7 @@ static bool has_ethertalk(const struct disk *d)
 		struct hfsread_file ext, file;
 		if (!disk_bootable(d, i) || hfsread_open_with(&v, disk_read, &reader, d->part[i].size) || !v.blessed)
 			continue;
-		if (hfsread_lookup(&v, v.blessed, "Extensions", &ext) != 1 || !ext.folder ||
+		if (!oldworld_folder(&v, OLDWORLD_EXTENSIONS, &ext) ||
 		    hfsread_lookup(&v, ext.id, "EtherTalk Phase 2", &file) != 1 ||
 		    file.type != 0x61646576 || file.creator != 0x65743230 || /* adev/et20 */
 		    !file.rsrc.size || file.rsrc.size > 1024 * 1024)

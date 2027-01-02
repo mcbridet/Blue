@@ -464,6 +464,103 @@ static void test_boot_floppy(const char *dir, const struct nk_boot_options *base
 
 /* Tiny made-up MacBinary and HFS files. Exercise the complete preparation
  * path without a ROM, guest code, or a mounted host volume. */
+/* The Extensions folder by the name the System file gives it. Blue Audio
+ * goes into it on the prepared copy, unless there's a disabled one. */
+static void test_folder_names(void)
+{
+	static const uint8_t german[] = "amnu\0\0\0\012Apple-Men\237"
+					"extn\0\0\0\023Systemerweiterungen\0"
+					"extD\0\0\0\031Systemerweiterungen (Aus)\0";
+	static const uint8_t accents[] = "extn\0\0\0\012Zus\212tze f\237r";
+	static const uint8_t vers[] = { 7, 0x12 }, boot[] = { 0 };
+	static const struct {
+		const uint8_t *table;
+		uint32_t len;
+		const char *folder, *off;       /* Pascal strings */
+		bool named, audio_off, audio;   /* Blue Audio in `off` already; added */
+	} t[] = {
+		{ NULL, 0, "\012Extensions", NULL, true, false, true },
+		{ NULL, 0, "\023Systemerweiterungen", NULL, false, false, false },
+		{ german, sizeof german - 1, "\023Systemerweiterungen", NULL, true, false, true },
+		{ german, sizeof german - 1, "\023Systemerweiterungen", "\031Systemerweiterungen (Aus)", true, false, true },
+		{ german, sizeof german - 1, "\023Systemerweiterungen", "\031Systemerweiterungen (Aus)", true, true, false },
+		{ german, sizeof german - 1, "\012Extensions", "\025Extensions (Disabled)", true, true, false },
+		{ accents, sizeof accents - 1, "\012Zus\212tze f\237r", NULL, true, false, true },
+		/* cut off in the name, in an entry's header, and before the entry */
+		{ german, 40, "\023Systemerweiterungen", NULL, false, false, false },
+		{ german, 24, "\012Extensions", NULL, true, false, true },
+		{ german, 20, "\012Extensions", NULL, true, false, true },
+	};
+	char dir[512], source[550], copy[580], enabler[580], why[512];
+	snprintf(dir, sizeof dir, "%s/blue-folders-XXXXXX", getenv("TMPDIR") ? getenv("TMPDIR") : "/tmp");
+	if (!mkdtemp(dir)) {
+		CHECK(!"mkdtemp");
+		return;
+	}
+	snprintf(source, sizeof source, "%s/System.img", dir);
+	snprintf(copy, sizeof copy, "%s.old-world.img", source);
+	snprintf(enabler, sizeof enabler, "%s/Enabler.bin", dir);
+	uint8_t bin[1024] = { 0 }, system[1024], finder[512];
+	const struct rsrc en[] = { { 0x67626C79, -16385, vers, 2 }, { 0x626F6F74, 3, boot, 1 }, { 0x73636F64, -16479, boot, 1 } };
+	bin[1] = 1;
+	bin[2] = 'E';
+	memcpy(bin + 65, "gblyMACS", 8);
+	put_be32(bin + 87, (uint32_t)rsrc_build(en, 3, bin + 128, sizeof bin - 128));
+	int fd = open(enabler, O_CREAT | O_WRONLY | O_EXCL, 0600);
+	CHECK(fd >= 0 && write(fd, bin, sizeof bin) == sizeof bin);
+	close(fd);
+	const struct rsrc fv = { 0x76657273, 1, vers, 2 };
+	uint32_t finder_len = (uint32_t)rsrc_build(&fv, 1, finder, sizeof finder);
+	for (unsigned k = 0; k < sizeof t / sizeof *t; k++) {
+		const struct rsrc sys[] = { { 0x76657273, 1, vers, 2 }, { 0x666C6423, 0, t[k].table, t[k].len } };
+		struct hfs_entry e[6] = { { .name = "\004Test", .folder = true },
+			{ .name = "\006System", .finder = "zsysMACS",
+			  .rsrc_len = (uint32_t)rsrc_build(sys, t[k].table ? 2 : 1, system, sizeof system) },
+			{ .name = "\006Finder", .finder = "FNDRMACS", .rsrc_len = finder_len },
+			{ .folder = true }, { .folder = true }, { .name = "\012Blue Audio", .parent = 4, .finder = "thngBlue" } };
+		memcpy(e[3].name, t[k].folder, (size_t)t[k].folder[0] + 1);
+		if (t[k].off)
+			memcpy(e[4].name, t[k].off, (size_t)t[k].off[0] + 1);
+		struct hfs_layout l;
+		if (hfs_build(&l, e, t[k].audio_off ? 6 : t[k].off ? 5 : 4, 8u << 20, 0, 0)) {
+			CHECK(!"hfs_build");
+			break;
+		}
+		fd = open(source, O_CREAT | O_TRUNC | O_RDWR, 0600);
+		CHECK(fd >= 0 && !ftruncate(fd, 8 << 20) && pwrite(fd, l.meta, l.meta_len, 0) == (ssize_t)l.meta_len);
+		CHECK(pwrite(fd, l.mdb, 512, (8 << 20) - 1024) == 512);
+		CHECK(pwrite(fd, system, e[1].rsrc_len, (off_t)(l.first_block + (uint64_t)e[1].rsrc_start * l.block_size)) ==
+		      (ssize_t)e[1].rsrc_len);
+		CHECK(pwrite(fd, finder, finder_len, (off_t)(l.first_block + (uint64_t)e[2].rsrc_start * l.block_size)) ==
+		      (ssize_t)finder_len);
+		CHECK(pwrite(fd, "LK", 2, 0) == 2 && pwrite(fd, "\0\0\0\2", 4, 1024 + 92) == 4);
+		hfs_layout_free(&l);
+		struct hfsread_volume v;
+		struct hfsread_file f, audio;
+		CHECK(!hfsread_open(&v, fd, 0, 8 << 20) && v.blessed == 2);
+		CHECK_EQ(oldworld_folder(&v, OLDWORLD_EXTENSIONS, &f), t[k].named);
+		CHECK_EQ(oldworld_folder(&v, OLDWORLD_EXTENSIONS_OFF, &f), t[k].off != NULL);
+		close(fd);
+		struct nk_boot_options opt = { .old_world = true, .rom_file = "ROM", .disks = 1, .disk = { source },
+					       .enabler = enabler };
+		struct oldworld_startup start;
+		struct disk d[NK_MAX_DISKS];
+		int rc = oldworld_start(&opt, &start, d, NULL, why, sizeof why);
+		CHECK_EQ(rc, 1);
+		if (rc == 1) {
+			CHECK(!hfsread_open(&v, d->fd, 0, d->size));
+			bool found = oldworld_folder(&v, OLDWORLD_EXTENSIONS, &f) &&
+				     hfsread_lookup(&v, f.id, "Blue Audio", &audio) == 1 && audio.rsrc.size;
+			CHECK_EQ(found, t[k].audio);
+			disk_close(d);
+		}
+		unlink(copy);
+	}
+	unlink(source);
+	unlink(enabler);
+	rmdir(dir);
+}
+
 static void test_old_world_cursor(void)
 {
 	struct nk_boot_options opt = { .disks = 2, .cdrom = { true, false } };
@@ -665,6 +762,7 @@ void test_startup(void)
 	test_startup_rom();
 	test_pippin_disc();
 	test_requires_old_world();
+	test_folder_names();
 	test_old_world_cursor();
 	test_old_world();
 }

@@ -21,7 +21,7 @@
 enum {
 	SYSTEM = 0x7A737973, FINDER = 0x464E4452, ENABLER = 0x67626C79, VERS = 0x76657273,
 	CODE = 0x434F4445, SCOD = 0x73636F64, BOOT = 0x626F6F74, TBXI = 0x74627869,
-	MAX_FORK = 16 * 1024 * 1024
+	FOLDERS = 0x666C6423, MAX_FORK = 16 * 1024 * 1024
 };
 
 static int fail(char *why, size_t len, const char *fmt, ...)
@@ -64,6 +64,42 @@ static uint8_t *read_fork(const struct hfsread_volume *v, const struct hfsread_f
 		return NULL;
 	}
 	return bytes;
+}
+
+/* A folder's name in 'fld#' 0, a list of types, each with a word, a byte
+ * and a Pascal string, padded to an even length */
+static bool folder_name(const uint8_t *fork, size_t n, uint32_t type, char *name, size_t len)
+{
+	struct rsrc r;
+	if (!resource(fork, n, FOLDERS, 0, &r))
+		return false;
+	for (uint32_t at = 0; at < r.len && r.len - at >= 8;) {
+		uint32_t chars = r.data[at + 7];
+		if (chars > r.len - at - 8)
+			return false;
+		if (be32(r.data + at) == type && chars && chars <= 31) {
+			hfs_to_utf8(r.data + at + 8, chars, name, len);
+			return true;
+		}
+		at += (8 + chars + 1) & ~1u;
+	}
+	return false;
+}
+
+bool oldworld_folder(const struct hfsread_volume *v, uint32_t type, struct hfsread_file *folder)
+{
+	struct hfsread_file sys;
+	char name[3 * 31 + 1];
+	bool named = false;
+	if (hfsread_find(v, v->blessed, SYSTEM, &sys) == 1) {
+		uint8_t *fork = read_fork(v, &sys.rsrc);
+		named = fork && folder_name(fork, sys.rsrc.size, type, name, sizeof name);
+		free(fork);
+	}
+	if (named && hfsread_lookup(v, v->blessed, name, folder) == 1 && folder->folder)
+		return true;
+	const char *english = type == OLDWORLD_EXTENSIONS ? "Extensions" : "Extensions (Disabled)";
+	return hfsread_lookup(v, v->blessed, english, folder) == 1 && folder->folder;
 }
 
 /* 'vers' 1 can say 7.5 even on a 7.5.3 CD. 'vers' 2 is the System release. */
@@ -262,7 +298,8 @@ struct extra {
 	uint32_t floppy_cd;    /* Disk Tools 2's incompatible Apple CD-ROM INIT */
 	uint8_t *audio;
 	uint32_t system_id, audio_len;
-	uint32_t extensions, sound7_len;
+	uint32_t extensions;   /* the Extensions folder, if there is one */
+	uint32_t sound7_len;
 	uint8_t sound7[SOUND7_FORK_SIZE];
 };
 
@@ -353,9 +390,8 @@ static int floppy_753(struct extra *e, const struct hfsread_volume *v, const str
 	put_be16(cmp + 4, 72); /* vcbDrvNum */
 	/* Blue already provides the CD driver. The one on Disk Tools 2
 	 * takes an illegal instruction during extension loading. */
-	struct hfsread_file ext, cd;
-	if (hfsread_lookup(v, v->blessed, "Extensions", &ext) == 1 && ext.folder &&
-	    hfsread_lookup(v, ext.id, "Apple CD-ROM", &cd) == 1 && !cd.folder &&
+	struct hfsread_file cd;
+	if (e->extensions && hfsread_lookup(v, e->extensions, "Apple CD-ROM", &cd) == 1 && !cd.folder &&
 	    !memcmp(cd.finder, "INITpsap", 8) && cd.rsrc.size == 30395 && !cd.data.size)
 		e->floppy_cd = cd.id;
 	return 0;
@@ -428,7 +464,7 @@ static bool incompatible(const struct hfs_entry *e, const struct hfs_entry *pare
 	if (!memcmp(parent->name, "\016Control Panels", 15))
 		return (!memcmp(e->finder, "cdevmous", 8) && e->rsrc_len == 21179) ||
 		       (!memcmp(e->finder, "cdevtime", 8) && e->rsrc_len == 68403);
-	return !memcmp(parent->name, "\012Extensions", 11) && !memcmp(e->finder, "INITascr", 8) && e->rsrc_len == 304366;
+	return extra->extensions && parent->id == extra->extensions && !memcmp(e->finder, "INITascr", 8) && e->rsrc_len == 304366;
 }
 
 static int arrange(struct catalog *c, struct hfs_entry *entries, unsigned *order, uint32_t blessed,
@@ -743,6 +779,9 @@ static int startup(const struct nk_boot_options *opt, struct oldworld_startup *s
 	bool need_enabler = os != 0x810 || (opt->enabler && *opt->enabler);
 	if (!enabled && need_enabler && enabler(&extra, opt->enabler, os, why, len))
 		goto done;
+	struct hfsread_file ext, disabled, item;
+	if (os < 0x800 && !v.plus && oldworld_folder(&v, OLDWORLD_EXTENSIONS, &ext))
+		extra.extensions = ext.id;
 	if (src->floppy && os == 0x753 && floppy_753(&extra, &v, &sys, why, len))
 		goto done;
 	if (os == 0x810 && !v.plus && !enabled && !extra.bytes)
@@ -774,16 +813,11 @@ static int startup(const struct nk_boot_options *opt, struct oldworld_startup *s
 	/* Add the output component to the private HFS copy, including when
 	 * starting from an older prepared disk. Respect a disabled component
 	 * and never replace a same-named file. */
-	if (sound7_supported(os) && !opt->cdrom[k] && !src->floppy && !v.plus) {
-		struct hfsread_file ext, disabled, item;
-		if (hfsread_lookup(&v, v.blessed, "Extensions", &ext) == 1 && ext.folder &&
-		    !hfsread_lookup(&v, ext.id, SOUND7_NAME, &item) &&
-		    (hfsread_lookup(&v, v.blessed, "Extensions (Disabled)", &disabled) != 1 ||
-		     !hfsread_lookup(&v, disabled.id, SOUND7_NAME, &item))) {
-			extra.extensions = ext.id;
-			extra.sound7_len = (uint32_t)sound7_fork(extra.sound7, sizeof extra.sound7);
-		}
-	}
+	if (sound7_supported(os) && !opt->cdrom[k] && !src->floppy && extra.extensions &&
+	    !hfsread_lookup(&v, extra.extensions, SOUND7_NAME, &item) &&
+	    (!oldworld_folder(&v, OLDWORLD_EXTENSIONS_OFF, &disabled) ||
+	     !hfsread_lookup(&v, disabled.id, SOUND7_NAME, &item)))
+		extra.sound7_len = (uint32_t)sound7_fork(extra.sound7, sizeof extra.sound7);
 	bool installer = opt->cdrom[k] && os == 0x753;
 	bool change = src->floppy || patch || extra.bytes || installer || extra.date_time || extra.audio || extra.sound7_len;
 	if (change && v.plus) {

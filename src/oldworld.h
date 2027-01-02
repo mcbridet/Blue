@@ -6,7 +6,18 @@
 #include "disk.h"
 #include "nk.h"
 
+struct hfsread_file;
+struct hfsread_volume;
 struct startup;
+
+/* Folders in the System Folder, by their Folder Manager types */
+#define OLDWORLD_EXTENSIONS 0x6578746Eu         /* 'extn' */
+#define OLDWORLD_EXTENSIONS_OFF 0x65787444u     /* 'extD': Extensions (Disabled) */
+
+/* The folder of one of these types on a volume with a System Folder. Its name
+ * depends on the system's language: the System file has it ('fld#' 0).
+ * Without that, the English name is looked for. */
+bool oldworld_folder(const struct hfsread_volume *v, uint32_t type, struct hfsread_file *folder);
 
 /* Check the startup System Folder even when it has no ROM file, or the
  * user supplied --rom. An explicit boot-device or C selection takes
